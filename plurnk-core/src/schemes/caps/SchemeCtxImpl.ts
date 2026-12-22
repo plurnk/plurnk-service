@@ -54,7 +54,12 @@ export default class SchemeCtxImpl implements SchemeCtx {
         this.sessionId = ctx.sessionId;
         this.loopId = ctx.loopId;
         this.turnId = ctx.turnId;
-        this.writer = ctx.writer;
+        this.writer =
+            ctx.writer === "client" &&
+            typeof ctx.client?.actor === "string" &&
+            ctx.client.actor.startsWith("schedule://")
+                ? "_plurnk"
+                : ctx.writer;
         this.signal = ctx.signal;
         this.logEntryId = ctx.logEntryId;
         this.#editPrecondition = options.editPrecondition ?? null;

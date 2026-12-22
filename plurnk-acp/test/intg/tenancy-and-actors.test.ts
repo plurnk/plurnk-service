@@ -12,7 +12,11 @@ import {
     type SessionUpdate as SessionUpdateType,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
-import type { CredentialFace, VerifiedBearerClaims } from "@plurnk/plurnk-contracts";
+import type {
+    CredentialFace,
+    SessionRepliedNotification,
+    VerifiedBearerClaims,
+} from "@plurnk/plurnk-contracts";
 import { WsConstructor, waitFor } from "../harness.ts";
 import { bindListener, openTestDatabase, SERVICE } from "./_helpers.ts";
 
@@ -500,6 +504,401 @@ test(
             } else {
                 process.env.PLURNK_ACTORS_POLICY = prevActorsPolicy;
             }
+            await daemon.stop();
+            await http.close();
+            await db.close();
+        }
+    },
+);
+
+test(
+    "{§notifications} {§message-completion} {§acp-actor-directory} {§acp-actor-isolation} {§acp-daemon-client}: cold Watch session/replied parity across reply attachments, attachment-only and data-only completions, proactive model and schedule:// acp://<id> sends, and ElicitationGateController.targetActor",
+    { timeout: 30_000 },
+    async () => {
+        await import(join(SERVICE, "test/setup.ts"));
+        const [
+            { default: Daemon },
+            { mcpMockTurn },
+            { waitForDb },
+            { Mock },
+            { PlurnkAcpClient },
+            { NotificationsClient },
+            { Validator },
+        ] = await Promise.all([
+            import(join(SERVICE, "src/server/Daemon.ts")),
+            import(join(SERVICE, "test/intg/_mock.ts")),
+            import(join(SERVICE, "test/intg/_rpc.ts")),
+            import("@plurnk/plurnk-providers"),
+            import("../../src/client.ts"),
+            import("@plurnk/plurnk-client-kit"),
+            import("@plurnk/plurnk-contracts"),
+        ]);
+
+        const db = await openTestDatabase();
+        const http = await bindListener();
+        const daemon = new Daemon({
+            db,
+            http,
+            nodeModulesPath: join(SERVICE, "node_modules"),
+            provider: new Mock({
+                contextWindow: 32768,
+                responses: [
+                    // Loop 1 (Alice): question (verifies ElicitationGateController.targetActor), then proactive model send to Bob with attachment + reply to Alice with attachment
+                    mcpMockTurn(
+                        'await plurnk.question({ message: "Confirm format?", requestedSchema: { type: "object", properties: { fmt: { type: "string" } }, required: ["fmt"] } });',
+                    ),
+                    mcpMockTurn(
+                        [
+                            'await plurnk.send({ target: "acp://bob-id", text: "Private copy for Bob", attachments: ["workspace:///report.txt"] });',
+                            'await plurnk.done({ text: "Public summary ready", attachments: ["workspace:///report.txt"] });',
+                        ].join("\n"),
+                    ),
+                    // Loop 2 (Alice): attachment-only completion (empty text!)
+                    mcpMockTurn('await plurnk.done({ text: "", attachments: ["workspace:///badge.txt"] });'),
+                    // Loop 3 (Alice, outputSchema): short structured data completion (`hasData: true`)
+                    mcpMockTurn('await plurnk.done({ data: { approved: true, score: 9 } });'),
+                ],
+            }),
+        });
+
+        const tokens = new Map<string, VerifiedBearerClaims>([
+            [
+                "steward-room",
+                {
+                    subject: "steward-id",
+                    handle: "steward",
+                    scopes: ["openid", "acp"],
+                    expiresAt: Date.now() + 60_000,
+                },
+            ],
+            [
+                "alice-room",
+                {
+                    subject: "alice-id",
+                    handle: "alice",
+                    name: "Alice",
+                    scopes: ["openid", "actor:room"],
+                    expiresAt: Date.now() + 60_000,
+                },
+            ],
+            [
+                "bob-room",
+                {
+                    subject: "bob-id",
+                    handle: "bob",
+                    name: "Bob",
+                    scopes: ["openid", "actor:room"],
+                    expiresAt: Date.now() + 60_000,
+                },
+            ],
+        ]);
+
+        const stewardReplied: SessionRepliedNotification[] = [];
+        const aliceReplied: SessionRepliedNotification[] = [];
+        const bobReplied: SessionRepliedNotification[] = [];
+
+        let stewardWatch: InstanceType<typeof NotificationsClient> | null = null;
+        let aliceWatch: InstanceType<typeof NotificationsClient> | null = null;
+        let bobWatch: InstanceType<typeof NotificationsClient> | null = null;
+        let stewardClient: InstanceType<typeof PlurnkAcpClient> | null = null;
+
+        try {
+            await daemon.start();
+            const port = http.httpAddress().port;
+            const origin = `http://127.0.0.1:${port}`;
+            daemon.credentials.publish({
+                issuer: () => origin,
+                scopesSupported: ["openid", "acp", "actor:room"],
+                verify: async (token: string) => tokens.get(token) ?? null,
+            });
+
+            const observedTargetActors: Array<unknown> = [];
+            stewardClient = new PlurnkAcpClient({
+                url: `${origin}/acp`,
+                transport: "websocket",
+                token: "steward-room",
+                WebSocket: WsConstructor,
+                onElicitationGate: (gate) => {
+                    observedTargetActors.push(gate.targetActor);
+                    gate.accept({ fmt: "txt" });
+                },
+            });
+            await stewardClient.connect();
+
+            const createdWs = await stewardClient.action("workspace.create", {
+                name: "room",
+                projectRoot: null,
+            });
+            const workspaceId = createdWs.workspaceId;
+
+            const ensured = await stewardClient.ensureSession({
+                cwd: "/",
+                workspaceName: "room",
+                sessionName: "chat",
+            });
+            const sessionCoord = ensured.sessionId;
+            const sessionsList = await daemon.listSessions(workspaceId);
+            const chatSession = sessionsList.find((s: { name: string }) => s.name === "chat");
+            assert.ok(chatSession !== undefined);
+            const sessionId = chatSession.id;
+
+            // Open cold Watch SSE streams for Steward, Alice (actor:room), and Bob (actor:room)
+            let stewardSnapReady = false;
+            let aliceSnapReady = false;
+            let bobSnapReady = false;
+            stewardWatch = new NotificationsClient({
+                url: origin,
+                workspace: "room",
+                token: "steward-room",
+                onSnapshot: () => {
+                    stewardSnapReady = true;
+                },
+                onNotification: (n) => {
+                    if (n.event === "session/replied") stewardReplied.push(n.data);
+                },
+            });
+            aliceWatch = new NotificationsClient({
+                url: origin,
+                workspace: "room",
+                token: "alice-room",
+                onSnapshot: () => {
+                    aliceSnapReady = true;
+                },
+                onNotification: (n) => {
+                    if (n.event === "session/replied") aliceReplied.push(n.data);
+                },
+            });
+            bobWatch = new NotificationsClient({
+                url: origin,
+                workspace: "room",
+                token: "bob-room",
+                onSnapshot: () => {
+                    bobSnapReady = true;
+                },
+                onNotification: (n) => {
+                    if (n.event === "session/replied") bobReplied.push(n.data);
+                },
+            });
+            stewardWatch.start();
+            aliceWatch.start();
+            bobWatch.start();
+            await waitFor(() => stewardSnapReady && aliceSnapReady && bobSnapReady);
+
+            await stewardClient.writeEntry({
+                workspace: "room",
+                target: "workspace:///report.txt",
+                body: "Q4 revenue: 42\n",
+                contentType: "text/plain",
+            });
+            await stewardClient.writeEntry({
+                workspace: "room",
+                target: "workspace:///badge.txt",
+                body: "GOLD_BADGE\n",
+                contentType: "text/plain",
+            });
+
+            // Loop 1: Steward delegates prompt as Alice; model asks Alice a question, sends proactive DM + attachment to Bob, and finishes with attachment for Alice
+            await stewardClient.prompt({
+                sessionId: sessionCoord,
+                prompt: [{ type: "text", text: "Prepare Q4 summary." }],
+                _meta: {
+                    plurnk: {
+                        messageId: "tg-msg-101",
+                        actor: { id: "alice-id", handle: "alice", name: "Alice" },
+                    },
+                },
+            });
+
+            await waitForDb(
+                () => daemon.listSessionLoops({ workspaceId, sessionId }),
+                (loops: Array<{ sequence: number; terminalResult: { status: number } | null }>) =>
+                    loops.some((l) => l.sequence === 1 && l.terminalResult?.status === 200),
+            );
+            assert.deepEqual(observedTargetActors, [{ id: "alice-id", handle: "alice", name: "Alice" }]);
+
+            await waitFor(() => stewardReplied.length >= 2 && aliceReplied.length >= 1 && bobReplied.length >= 1);
+
+            const bobProactive = stewardReplied.find((r) => r.target === "acp://bob-id");
+            assert.ok(bobProactive !== undefined);
+            assert.equal(bobProactive.op, "send");
+            assert.equal(bobProactive.origin, "model");
+            assert.equal(bobProactive.reply.excerpt, "Private copy for Bob");
+            assert.deepEqual(bobProactive.repliedToActors, [{ id: "bob-id", handle: "bob-id" }]);
+            assert.equal(bobProactive.attachments?.length, 1);
+            assert.match(bobProactive.attachments?.[0]?.uri ?? "", /^plurnk:\/\/\/messages\/chat\//u);
+
+            const aliceRoomReply = stewardReplied.find((r) => r.op === "done" && r.loopSeq === 1);
+            assert.ok(aliceRoomReply !== undefined);
+            assert.equal(aliceRoomReply.target, undefined);
+            assert.equal(aliceRoomReply.origin, "model");
+            assert.equal(aliceRoomReply.originMessageId, "tg-msg-101");
+            assert.equal(aliceRoomReply.attachments?.length, 1);
+
+            // Delete workspace:///report.txt and verify cold Watch immutable snapshot `att.uri` STILL downloads intact!
+            await stewardClient.deleteEntry({
+                workspace: "room",
+                target: "workspace:///report.txt",
+            });
+            const aliceAtt = aliceRoomReply.attachments?.[0];
+            assert.ok(aliceAtt !== undefined);
+            const snapshotBytes = await stewardClient.readEntry({
+                workspace: "room",
+                target: aliceAtt.uri,
+            });
+            assert.equal(snapshotBytes.notModified, false);
+            assert.equal(new TextDecoder().decode(snapshotBytes.bytes), "Q4 revenue: 42\n");
+            const bobAtt = bobProactive.attachments?.[0];
+            assert.ok(bobAtt !== undefined);
+            const bobSnapshotBytes = await stewardClient.readEntry({
+                workspace: "room",
+                target: bobAtt.uri,
+            });
+            assert.equal(bobSnapshotBytes.notModified, false);
+            assert.equal(new TextDecoder().decode(bobSnapshotBytes.bytes), "Q4 revenue: 42\n");
+
+            // Actor isolation on cold Watch: Alice saw ONLY her reply, Bob saw ONLY his proactive send
+            assert.equal(aliceReplied.length, 1);
+            assert.equal(aliceReplied[0]?.reply.excerpt, "Public summary ready");
+            assert.equal(bobReplied.length, 1);
+            assert.equal(bobReplied[0]?.target, "acp://bob-id");
+
+            // Loop 2: Attachment-only completion (empty text) emits session/replied and updates overview reply
+            await stewardClient.prompt({
+                sessionId: sessionCoord,
+                prompt: [{ type: "text", text: "Send my badge attachment only." }],
+                _meta: {
+                    plurnk: {
+                        messageId: "tg-msg-102",
+                        actor: { id: "alice-id", handle: "alice", name: "Alice" },
+                    },
+                },
+            });
+            await waitFor(() => stewardReplied.some((r) => r.loopSeq === 2 && r.op === "done"));
+            const badgeReply = stewardReplied.find((r) => r.loopSeq === 2 && r.op === "done");
+            assert.ok(badgeReply !== undefined);
+            assert.equal(badgeReply.reply.excerpt, "");
+            const badgeAtt = badgeReply.attachments?.[0];
+            assert.ok(badgeAtt !== undefined);
+            assert.equal(badgeAtt.name, "badge.txt");
+            const badgeDownload = await stewardClient.readEntry({
+                workspace: "room",
+                target: badgeAtt.uri,
+            });
+            assert.equal(badgeDownload.notModified, false);
+            assert.equal(new TextDecoder().decode(badgeDownload.bytes), "GOLD_BADGE\n");
+
+            // Loop 3: Structured `outputSchema` completion sets `hasData: true` even when continued === false
+            await stewardClient.prompt({
+                sessionId: sessionCoord,
+                prompt: [{ type: "text", text: "Return structured verdict." }],
+                _meta: {
+                    plurnk: {
+                        messageId: "tg-msg-103",
+                        actor: { id: "alice-id", handle: "alice", name: "Alice" },
+                        outputSchema: {
+                            type: "object",
+                            properties: {
+                                approved: { type: "boolean" },
+                                score: { type: "integer" },
+                            },
+                            required: ["approved", "score"],
+                        },
+                    },
+                },
+            });
+            await waitFor(() => stewardReplied.some((r) => r.loopSeq === 3 && r.op === "done"));
+            const dataReply = stewardReplied.find((r) => r.loopSeq === 3 && r.op === "done");
+            assert.ok(dataReply !== undefined);
+            assert.equal(dataReply.hasData, true);
+            const rawEntryRead = await stewardClient.action(
+                "entry.read",
+                { target: dataReply.uri },
+                { workspace: "room", session: "chat" },
+            );
+            const entryRead = Validator.assertEntryReadResult(rawEntryRead);
+            assert.equal(entryRead.status, 200);
+            assert.deepEqual(JSON.parse(entryRead.entry?.channels.json?.content ?? "{}"), {
+                approved: true,
+                score: 9,
+            });
+
+            // Zero-token `_plurnk` scheduled macro `run` sending to `acp://alice-id` with attachment succeeds (no 403!) and emits cold Watch `session/replied` WITHOUT overwriting `#chat`'s overview reply!
+            await stewardClient.writeEntry({
+                workspace: "room",
+                target: "workspace:///worksheet.txt",
+                body: "2 + 2 = 4\n",
+                contentType: "text/plain",
+            });
+            await stewardClient.schedule.add({
+                workspace: "room",
+                alias: "math-reminder",
+                rule: "manual",
+                run: [
+                    {
+                        server: "plurnk",
+                        tool: "send",
+                        aside: "remind alice",
+                        arguments: {
+                            target: "acp://alice-id",
+                            text: "Time for math!",
+                            attachments: ["workspace:///worksheet.txt"],
+                        },
+                    },
+                ],
+            });
+            const runRes = await stewardClient.schedule.run({
+                workspace: "room",
+                alias: "math-reminder",
+            });
+            assert.equal(runRes.status, "open");
+
+            await waitFor(() =>
+                stewardReplied.some(
+                    (r) => r.origin === "_plurnk" && r.target === "acp://alice-id",
+                ) &&
+                aliceReplied.some(
+                    (r) => r.origin === "_plurnk" && r.target === "acp://alice-id",
+                ),
+            );
+            const schedDirect = aliceReplied.find(
+                (r) => r.origin === "_plurnk" && r.target === "acp://alice-id",
+            );
+            assert.ok(schedDirect !== undefined);
+            assert.equal(schedDirect.sessionName, "_plurnk");
+            assert.equal(schedDirect.reply.excerpt, "Time for math!");
+            assert.equal(schedDirect.attachments?.length, 1);
+            const schedAtt = schedDirect.attachments?.[0];
+            assert.ok(schedAtt !== undefined);
+            const worksheetBytes = await stewardClient.readEntry({
+                workspace: "room",
+                target: schedAtt.uri,
+            });
+            assert.equal(worksheetBytes.notModified, false);
+            assert.equal(new TextDecoder().decode(worksheetBytes.bytes), "2 + 2 = 4\n");
+
+            // Bob still did NOT receive Alice's scheduled proactive DM on his isolated Watch stream!
+            assert.equal(bobReplied.length, 1);
+
+            // Public `#chat` overview reply remained Loop 3's structured verdict (not overwritten by `_plurnk` or `acp://` direct sends)
+            const overviewAfter = await daemon.readSessionOverview({
+                workspaceId,
+                limit: 10,
+                excerptChars: 240,
+            });
+            const chatOverview = overviewAfter.sessions.find((s: { name: string }) => s.name === "chat");
+            assert.equal(chatOverview?.reply?.id, dataReply.reply.id);
+
+            // Interactive client `op.exec` trying to send directly to `acp://alice-id` STILL fails 403 send-forbidden!
+            const clientForbidden = await stewardClient.action("op.exec", {
+                workspace: "room",
+                text: 'await plurnk.send({ target: "acp://alice-id", text: "spoof" });',
+            });
+            assert.equal(clientForbidden.results[0]?.status, 403);
+        } finally {
+            stewardWatch?.close();
+            aliceWatch?.close();
+            bobWatch?.close();
+            stewardClient?.close();
             await daemon.stop();
             await http.close();
             await db.close();

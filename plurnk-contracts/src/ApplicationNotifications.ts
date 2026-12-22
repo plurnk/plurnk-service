@@ -219,6 +219,14 @@ export interface SessionPolicyNotification {
     readonly capabilityScope?: readonly string[] | null;
 }
 
+export interface SessionRepliedAttachment {
+    readonly uri: string;
+    readonly name: string;
+    readonly mimeType: string;
+    readonly contentHash: string;
+    readonly target?: string;
+}
+
 export interface SessionRepliedNotification {
     readonly workspaceId?: number;
     readonly sessionId: number;
@@ -227,8 +235,12 @@ export interface SessionRepliedNotification {
     readonly loopId: number;
     readonly loopSeq: number;
     readonly op: "send" | "done" | "fail";
+    readonly origin?: ApplicationSessionOrigin;
+    readonly target?: string;
     readonly uri: string;
     readonly reply: ApplicationSessionReply;
+    readonly hasData?: boolean;
+    readonly attachments?: readonly SessionRepliedAttachment[];
     readonly repliedToActors?: readonly ExteriorActorProfile[];
     readonly repliedToMessageIds?: readonly string[];
     readonly originMessageId?: string;

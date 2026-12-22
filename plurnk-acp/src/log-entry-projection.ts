@@ -482,7 +482,10 @@ export const isResponseMessage = (
               : null
         : null;
     const proactiveRuntimeAcpSend =
-        entry.origin === "_plurnk" &&
+        (entry.origin === "_plurnk" ||
+            (entry.origin === "client" &&
+                typeof entry.source === "string" &&
+                entry.source.startsWith("schedule://"))) &&
         entry.op === "send" &&
         attrs.kind !== "message" &&
         typeof entry.answering !== "string" &&

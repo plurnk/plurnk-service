@@ -531,7 +531,15 @@ export default class NotificationsEndpoint implements DaemonModule {
                             Array.isArray(notification.data.repliedToActors) &&
                             notification.data.repliedToActors.some((actor) => matchesCallerActor(actor));
                         if (!allowed) return null;
-                        if (notification.sessionId !== null) {
+                        if (
+                            notification.sessionId !== null &&
+                            notification.data.origin !== "_plurnk" &&
+                            notification.data.sessionName !== "_plurnk" &&
+                            !(
+                                typeof notification.data.target === "string" &&
+                                notification.data.target.startsWith("acp://")
+                            )
+                        ) {
                             trustedSessionReplies.set(notification.sessionId, notification.data.reply);
                         }
                         return notification;

@@ -6,11 +6,15 @@ import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import {
+    addressOf,
+    buildMessageAttachmentResourceUri,
     excerptOf,
     extractMessageId,
     isRecord,
     type ApplicationDaemonPolicy,
+    type ApplicationSessionOrigin,
     type Notice,
+    type SessionRepliedAttachment,
     type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import type { ShareExportDownload, ShareExportFormat } from "@plurnk/plurnk-contracts/port";
@@ -53,8 +57,12 @@ export const emitCommittedLogEntry = async (
 ): Promise<void> => {
     const entry = await LogEntry.fetchLogEntry(db, logEntryId);
     notifications.emitRuntimeStream(workspaceId, "log/entry", { entry });
+    const isProactiveAcpSend =
+        entry.op === "send" &&
+        entry.scheme === "acp" &&
+        (entry.pathname === null || entry.pathname === "" || entry.pathname === "/");
     if (
-        entry.origin !== "model" ||
+        (entry.origin !== "model" && !isProactiveAcpSend) ||
         entry.state !== "resolved" ||
         entry.statusRx >= 400 ||
         (entry.op !== "send" && entry.op !== "done" && entry.op !== "fail")
@@ -74,6 +82,60 @@ export const emitCommittedLogEntry = async (
     if (row === undefined || (row.replyCompletion !== 200 && row.replyCompletion !== 499)) {
         return;
     }
+    const effectiveOrigin: ApplicationSessionOrigin = entry.origin === "model" ? "model" : "_plurnk";
+    const rawDirectTarget = isProactiveAcpSend
+        ? (addressOf(entry) ??
+          (isRecord(entry.rx) &&
+          Array.isArray(entry.rx.repliedTo) &&
+          typeof entry.rx.repliedTo[0] === "string"
+              ? entry.rx.repliedTo[0]
+              : null))
+        : null;
+    const directTarget =
+        typeof rawDirectTarget === "string" && rawDirectTarget.startsWith("acp://")
+            ? rawDirectTarget
+            : undefined;
+    const hasData = isRecord(entry.rx) && Object.hasOwn(entry.rx, "data") && entry.rx.data !== undefined;
+    const rawAttachments =
+        isRecord(entry.rx) && Array.isArray(entry.rx.attachments)
+            ? entry.rx.attachments.filter(isRecord)
+            : [];
+    const attachments: SessionRepliedAttachment[] = rawAttachments.flatMap((item, index) => {
+        const name =
+            typeof item.name === "string" && item.name.trim().length > 0
+                ? item.name.trim()
+                : `attachment-${index}`;
+        const mimeType =
+            typeof item.mediaType === "string" && item.mediaType.trim().length > 0
+                ? item.mediaType.trim()
+                : typeof item.mimeType === "string" && item.mimeType.trim().length > 0
+                  ? item.mimeType.trim()
+                  : "application/octet-stream";
+        const contentHash =
+            typeof item.contentHash === "string" && item.contentHash.trim().length > 0
+                ? item.contentHash.trim()
+                : null;
+        if (contentHash === null) return [];
+        const target =
+            typeof item.target === "string" && item.target.trim().length > 0
+                ? item.target.trim()
+                : undefined;
+        return [
+            {
+                uri: buildMessageAttachmentResourceUri(
+                    row.sessionName,
+                    entry.loopId,
+                    entry.id,
+                    index,
+                    name,
+                ),
+                name,
+                mimeType,
+                contentHash,
+                ...(target !== undefined ? { target } : {}),
+            },
+        ];
+    });
     const repliedToMessageIds =
         entry.repliedToSources !== undefined && entry.repliedToSources.length > 0
             ? entry.repliedToSources
@@ -89,6 +151,8 @@ export const emitCommittedLogEntry = async (
         loopId: entry.loopId,
         loopSeq: entry.loopSeq,
         op: entry.op,
+        origin: effectiveOrigin,
+        ...(directTarget !== undefined ? { target: directTarget } : {}),
         uri: `log:///${row.replyCoordinate}/${entry.op}`,
         reply: {
             id: row.id,
@@ -97,6 +161,8 @@ export const emitCommittedLogEntry = async (
             at: Date.parse(row.replyAt),
             ...excerptOf(row.words ?? "", NotificationsEndpoint.excerptChars()),
         },
+        ...(hasData ? { hasData: true } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
         ...(entry.repliedToActors !== undefined && entry.repliedToActors.length > 0
             ? { repliedToActors: entry.repliedToActors }
             : {}),

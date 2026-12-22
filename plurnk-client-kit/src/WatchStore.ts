@@ -620,7 +620,12 @@ export const reduceWatchNotification = (
             };
         }
         case "session/replied": {
-            if (wsId === null) {
+            if (
+                wsId === null ||
+                envelope.data.origin === "_plurnk" ||
+                envelope.data.sessionName === "_plurnk" ||
+                (typeof envelope.data.target === "string" && envelope.data.target.startsWith("acp://"))
+            ) {
                 return { state: { ...state, lastEventId: nextLastId }, changed: false, resyncRequired: false };
             }
             const key = watchSessionKey(wsId, envelope.data.sessionId);

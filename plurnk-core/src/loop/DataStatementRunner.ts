@@ -214,7 +214,7 @@ export default class DataStatementRunner {
                 },
             );
         }
-        if (statement.op === "send" && statement.attachments !== null && schemeName !== "session" && schemeName !== "message" && schemeName !== "http" && schemeName !== "https" && schemeName !== "ws" && schemeName !== "wss") {
+        if (statement.op === "send" && statement.attachments !== null && schemeName !== "session" && schemeName !== "message" && schemeName !== "acp" && schemeName !== "http" && schemeName !== "https" && schemeName !== "ws" && schemeName !== "wss") {
             return this.#failure(
                 "attachments-unsupported",
                 400,

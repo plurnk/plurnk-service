@@ -534,3 +534,131 @@ test("{§application-session-observation} reduceWatchNotification handles worksp
     assert.equal(deleted.state.workspaces.has(1), false);
     assert.equal(deleted.state.sessions.size, 0);
 });
+
+test("{§application-session-observation} {§notifications} reduceWatchNotification preserves room reply overview across proactive model and _plurnk acp://<id> sends", () => {
+    let state = hydrateWatchState({
+        epoch: "e2",
+        latestId: 10,
+        workspaces: [{ id: 1, name: "room", projectRoot: null, projectLabel: null }],
+        sessions: [
+            {
+                workspaceId: 1,
+                id: 1,
+                name: "chat",
+                parentSessionId: null,
+                parentName: null,
+                parentOrigin: null,
+                kind: "root",
+                lifecycle: "idle",
+                gates: 0,
+                reply: {
+                    id: 100,
+                    coordinate: "1/1/1",
+                    completion: 200,
+                    at: 1000,
+                    excerpt: "Public standup summary",
+                    continued: false,
+                },
+            },
+        ],
+        proposals: [],
+        interactions: [],
+        omitted: 3,
+    });
+
+    // 1. Standard room reply with attachments + hasData updates WatchSession.reply
+    const roomUpdated = reduceWatchNotification(
+        state,
+        toDaemonNotification(11, 1, "session/replied", {
+            sessionId: 1,
+            workspaceName: "room",
+            sessionName: "chat",
+            loopId: 2,
+            loopSeq: 2,
+            op: "done",
+            origin: "model",
+            uri: "log:///2/1/1/done",
+            reply: {
+                id: 110,
+                coordinate: "2/1/1",
+                completion: 200,
+                at: 2000,
+                excerpt: "",
+                continued: false,
+            },
+            hasData: true,
+            attachments: [
+                {
+                    uri: "plurnk:///messages/chat/2/110/0/chart.png",
+                    name: "chart.png",
+                    mimeType: "image/png",
+                    contentHash: "a".repeat(64),
+                    target: "workspace:///chart.png",
+                },
+            ],
+        }),
+    );
+    assert.equal(roomUpdated.changed, true);
+    assert.equal(roomUpdated.resyncRequired, false);
+    assert.equal(roomUpdated.state.sessions.get("1:1")?.reply?.id, 110);
+    state = roomUpdated.state;
+
+    // 2. Proactive model send to acp://<id> leaves public room reply unchanged
+    const modelDirect = reduceWatchNotification(
+        state,
+        toDaemonNotification(12, 1, "session/replied", {
+            sessionId: 1,
+            workspaceName: "room",
+            sessionName: "chat",
+            loopId: 3,
+            loopSeq: 3,
+            op: "send",
+            origin: "model",
+            target: "acp://alice",
+            uri: "log:///3/1/1/send",
+            reply: {
+                id: 120,
+                coordinate: "3/1/1",
+                completion: 200,
+                at: 3000,
+                excerpt: "Private DM to Alice",
+                continued: false,
+            },
+            repliedToActors: [{ id: "alice", handle: "alice" }],
+        }),
+    );
+    assert.equal(modelDirect.changed, false);
+    assert.equal(modelDirect.resyncRequired, false);
+    assert.equal(modelDirect.state.lastEventId, 12);
+    assert.equal(modelDirect.state.sessions.get("1:1")?.reply?.id, 110);
+    state = modelDirect.state;
+
+    // 3. Proactive _plurnk scheduled send on _plurnk runtime session does not trigger resyncRequired even with omitted > 0
+    const runtimeDirect = reduceWatchNotification(
+        state,
+        toDaemonNotification(13, 1, "session/replied", {
+            sessionId: 999,
+            workspaceName: "room",
+            sessionName: "_plurnk",
+            loopId: 4,
+            loopSeq: 1,
+            op: "send",
+            origin: "_plurnk",
+            target: "acp://bob",
+            uri: "log:///1/1/1/send",
+            reply: {
+                id: 130,
+                coordinate: "1/1/1",
+                completion: 200,
+                at: 4000,
+                excerpt: "Scheduled reminder for Bob",
+                continued: false,
+            },
+            repliedToActors: [{ id: "bob", handle: "bob" }],
+        }),
+    );
+    assert.equal(runtimeDirect.changed, false);
+    assert.equal(runtimeDirect.resyncRequired, false);
+    assert.equal(runtimeDirect.state.lastEventId, 13);
+    assert.equal(runtimeDirect.state.sessions.get("1:1")?.reply?.id, 110);
+});
