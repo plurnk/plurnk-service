@@ -40,8 +40,9 @@ extensions included in the default installation. The terminal client is a separa
   at most 100 characters citing `(#N)`, no body. The drill runs the pushed commit in a throwaway
   worktree with this checkout's `node_modules` copied whole, so run `npm install` after a change to
   the workspaces or the lockfile; the working tree may stay dirty and be edited while it runs.
-  GitHub (`origin`, `https://github.com/plurnk/plurnk-service`) is canonical ({§release-finalization}); there is no
-  hosted CI, so `.githooks/pre-push` is the gate.
+  GitHub (`origin`, `https://github.com/plurnk/plurnk-service`) is canonical ({§release-finalization}); `.githooks/pre-push`
+  gates pushes locally, `.github/workflows/ci.yml` runs zero-secret read-only verification (`permissions: { contents: read }`),
+  and all release signing and publishing authority stays strictly local.
 - **The clients are part of the gate.** The drill's conformance phases boot the built service and check
   both the terminal client checkout (`../plurnk`, or `PLURNK_CLIENT_CHECKOUT`) and the web module
   checkout (`../plurnk-web`, or `PLURNK_WEB_CHECKOUT`) against it

@@ -7,6 +7,8 @@
 // verification age budget (`budgetDays`), manifest/lockfile alignment, and explicit prerelease
 // prefix tracking (`trackPrefix`, e.g. `0.2.` for `@modelcontextprotocol/conformance`).
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import { usage } from "./lib/usage.mjs";
@@ -410,6 +412,26 @@ if (import.meta.main) {
             if (err.stdout) process.stdout.write(err.stdout);
             if (err.stderr) process.stderr.write(err.stderr);
             process.exit(1);
+        }
+    }
+
+    const siblingParent = path.resolve(process.cwd(), "..");
+    if (
+        existsSync(path.join(siblingParent, "homebrew-tap", "Formula", "plurnk.rb"))
+        || existsSync(path.join(siblingParent, "plurnk-omarchy", "manifest.json"))
+    ) {
+        try {
+            const { checkDistributionDrift } = await import("./lib/release-distro.mjs");
+            const distro = await checkDistributionDrift();
+            if (distro.violations.length > 0) {
+                console.error(`deps-preflight FAILED — ${distro.violations.length} distribution recipe drift issue(s):`);
+                for (const v of distro.violations) console.error(`  ${v}`);
+                process.exit(1);
+            }
+        } catch (cause) {
+            const text = `${cause?.message ?? ""}\n${String(cause?.cause ?? "")}`;
+            if (!UNREACHABLE_RE.test(text)) throw cause;
+            console.warn(`deps-preflight: registry UNREACHABLE during distro drift check — continuing offline.\n${text.trim().slice(0, 300)}`);
         }
     }
 

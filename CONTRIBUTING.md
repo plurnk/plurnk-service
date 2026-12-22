@@ -49,7 +49,7 @@ The deterministic gate requires Node/npm, Git, POSIX `sh`, and `pgrep`/`pkill`. 
 
 ## Development workflow
 
-Issues, pull requests, `main`, and releases are canonical on GitHub (`plurnk/plurnk-service`, `(#N)` in commit subjects). There is no hosted CI; `.githooks` checks branch and commit conventions, enforces GPG signatures and `npm test` on canonical `main` and tag pushes, and leaves fork remotes and feature branches unblocked.
+Issues, pull requests, `main`, and releases are canonical on GitHub (`plurnk/plurnk-service`, `(#N)` in commit subjects). `.githooks` checks branch and commit conventions, enforces GPG signatures and `npm test` on canonical `main` and tag pushes, and leaves fork remotes and feature branches unblocked; `.github/workflows/ci.yml` runs strictly read-only, zero-secret verification (`permissions: { contents: read }`) on pull requests and `main`, while all signing and release authority stays local.
 
 ## Changes
 
@@ -83,7 +83,7 @@ npm run release:publish -- /path/to/new-release-artifacts
 
 Name every unpublished dependency candidate passed to `release:check`; remaining dependencies resolve from the registry. Registry versions are immutable: if `release:version` picks a previously published version, advance to the next patch across the manifest, internal ranges, and changelog heading, then run `npm install --package-lock-only`. Releases shipping SQLite migrations register their version and schema hash in `plurnk-core/test/intg/machine-process.test.ts` and head each migration `-- Released in <version> and frozen ({§db-migrations})`.
 
-`release:check` builds and gates source, packs tarballs, and tests an installed composition, retaining exact archives and dependency provenance. `release:publish` publishes dependencies before consumers, verifies registry-installed packages, creates signed release tags (`v<version>` for products, `<package-name>@<version>` for monorepo packages) on `origin`, and publishes GitHub Release records with signed checksums ({§release-finalization}). On interruption, rerun against **the same artifact directory** ({§release-candidate-graph}), or run `npm run release:finalize -- /path/to/qualified-release-artifacts` to repair missing tags or GitHub release records after registry upload. After new product tags, regenerate the root changelog with `npm run changelog -- --write`.
+`release:check` builds and gates source, packs tarballs, and tests an installed composition, retaining exact archives and dependency provenance. `release:publish` publishes dependencies before consumers, verifies registry-installed packages, creates signed release tags (`v<version>` for products, `<package-name>@<version>` for monorepo packages) on `origin`, publishes GitHub Release records with signed checksums, publishes GHCR OCI images/features, and synchronizes sibling `../homebrew-tap` and `../plurnk-omarchy` packaging recipes ({§release-finalization}). On interruption, rerun against **the same artifact directory** ({§release-candidate-graph}), or run `npm run release:finalize -- /path/to/qualified-release-artifacts` to repair missing tags, GitHub release records, GHCR OCI tags, or downstream packaging commits after registry upload. After new product tags, regenerate the root changelog with `npm run changelog -- --write`.
 
 ### Major releases
 
