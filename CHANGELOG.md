@@ -8,6 +8,61 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.1.0 — 2026-12-22
+
+Features:
+
+- acp: adopt @agentclientprotocol/sdk 2.16.0 Token Usage RFD (#704)
+- parser: normalize peer MCP URI-retrieval and catalog probes under RENO (#702)
+- release: enforce compose major parity and publish multi-arch GHCR OCI (#701)
+- core: add plurnk-service backup online WAL snapshot CLI (#701)
+- meta: add PLURNK_SERVICE_EXTENSIONS third-party extension allowlist (#701)
+- add SCIM actor merge, typed schedule list, bare DTSTART, and scheduleEnvDefaults (#700)
+- watch: align cold Watch session/replied parity and targetActor (#699)
+- providers: adopt pi-ai 1.11.0 schema_enforcement_failed retry and relock (#698)
+- skills: materialize SEP-2640 MCP skill assets lazily on demand (#698)
+- mcp: add lazy SEP-2640 skill manifest fetchers and retry cold servers (#698)
+- modules: add coldOutcomes hook to FunctionalityAdapter for cold list projection (#698)
+- contracts: add schedule capabilities, public SCIM projection, and event delivery (#698)
+- acp: add MCP declaredSkills and events.watch to PlurnkActionMap (#692)
+- schedule: unify attenuated session principal authority on schedule (#693)
+- acp: add embedded application SDK helpers and PlurnkActorSession (#697)
+- schedule: add RFC 8984 obligations, review wakeups, and event triggers (#693)
+- acp: add workspace /entries CAS, entry-changed Watch, and reply media (#696)
+- mcp: add declarative SEP-2640 PLURNK_MCP\_\<alias>\_SKILLS activation (#692)
+- modules: forward principal identity and action guards to family adapters (#693)
+- contracts: add entry CAS, MCP skills, and schedule/entry Watch schemas (#696)
+- schedule: add ./rules subpath and RFC 5545 VALUE=DATE calendar rules (#693)
+- acp: add SCIM 2.0 actors, 3-role tenancy isolation, and causal gates (#695)
+- core: add migration 042, 3-role tenancy, module entries, and causal gates (#695)
+- mcp: stamp causal plurnkActors and resolve symbolic workspace scopes (#691)
+- personas: add declarative capability scopes and session visibility (#687)
+- auth: admit local operator WAG assertions and SCIM profile claims (#688)
+- contracts: add symbolic scopes, actor tenancy, SCIM User, and module entries (#695)
+
+Fixes:
+
+- core: include compact parameter signature in single-tool summary witnesses (#703)
+- core: preserve dormant residency state with coldOutcomes detail (#698)
+- acp: harden PlurnkActorSession, Steward delegation, and public SCIM peers (#698)
+- core: propagate event wakeups, cold outcomes, schedule scopes, and message origin (#698)
+- schedule: harden obligations, midnight expiry, DST dates, and schedule scopes (#698)
+- parser: preserve done text alongside data and normalize self-target (#695)
+- core: preserve entry on channel kill, gate mcp-skills refresh, and trim policy event (#695)
+- schedule: reject empty object as DeclarativeSchedule definition (#693)
+- mcp: allow anonymous HTTP MCP connections under daemon auth (#692)
+
+Refactors:
+
+- schedule: pass action context directly to status transition guard (#698)
+- core: place deriveLogOriginMessageId in sql layer for organ order (#698)
+- client-kit: remove app-specific streak projection from schedule commands (#698)
+- contracts: deduplicate shared attachment URI, HTTP, and identity helpers (#695)
+
+Documentation:
+
+- release: regenerate root CHANGELOG.md for v14.0.0 (#686)
+
 ## 14.0.0 — 2026-12-20
 
 Breaking:
