@@ -15,7 +15,6 @@ const OCI_INDEX_ACCEPT = [
 ].join(", ");
 const DEVCONTAINER_CONFIG_MEDIA_TYPE = "application/vnd.devcontainers";
 const DEVCONTAINER_LAYER_MEDIA_TYPE = "application/vnd.devcontainers.layer.v1+tar";
-const MULTIARCH_BUILDER = "plurnk-multiarch";
 const SERVICE_OCI_REPO = "plurnk/plurnk-service";
 const DEVCONTAINER_OCI_REPO = "plurnk/devcontainer-features/plurnk";
 
@@ -185,18 +184,15 @@ export const publishServiceOciImage = async (
     if (!hasArm64Binfmt()) {
         await run("docker", ["run", "--privileged", "--rm", "tonistiigi/binfmt", "--install", "arm64"], root);
     }
-    try {
-        await run("docker", ["buildx", "inspect", MULTIARCH_BUILDER], root);
-    } catch {
-        await run("docker", ["buildx", "create", "--name", MULTIARCH_BUILDER, "--driver", "docker-container", "--bootstrap"], root);
-    }
 
     const commitEpoch = (await run("git", ["show", "-s", "--format=%ct", revision], root)).trim();
     const scratch = await mkdtemp(path.join(tmpdir(), "plurnk-oci-service-"));
+    const dockerConfigDir = path.join(scratch, "docker-config");
+    const dockerEnv = { ...process.env, DOCKER_CONFIG: dockerConfigDir };
+    let builder = null;
     try {
         const archiveTar = path.join(scratch, "source.tar");
         const contextDir = path.join(scratch, "context");
-        const dockerConfigDir = path.join(scratch, "docker-config");
         await mkdir(contextDir, { recursive: true });
         await mkdir(dockerConfigDir, { recursive: true, mode: 0o700 });
         await chmod(dockerConfigDir, 0o700);
@@ -204,7 +200,17 @@ export const publishServiceOciImage = async (
         await run("git", ["archive", "--format=tar", "--output", archiveTar, revision], root);
         await run("tar", ["-xf", archiveTar, "-C", contextDir], root);
 
-        const dockerEnv = { ...process.env, DOCKER_CONFIG: dockerConfigDir };
+        builder = (
+            await loginDocker(
+                "docker",
+                ["buildx", "create", "--driver", "docker-container", "--bootstrap"],
+                { cwd: root, env: dockerEnv },
+            )
+        ).trim();
+        if (!builder) {
+            throw new Error("docker buildx create returned an empty builder name");
+        }
+
         await loginDocker("docker", ["login", "ghcr.io", "-u", login, "--password-stdin"], {
             cwd: root,
             env: dockerEnv,
@@ -218,7 +224,7 @@ export const publishServiceOciImage = async (
                 "buildx",
                 "build",
                 "--builder",
-                MULTIARCH_BUILDER,
+                builder,
                 "--platform",
                 "linux/amd64,linux/arm64",
                 "--build-arg",
@@ -236,6 +242,12 @@ export const publishServiceOciImage = async (
             { cwd: root, env: dockerEnv },
         );
     } finally {
+        if (builder) {
+            await loginDocker("docker", ["buildx", "rm", "-f", builder], {
+                cwd: root,
+                env: dockerEnv,
+            }).catch(() => {});
+        }
         await rm(scratch, { recursive: true, force: true });
     }
     return { image: `ghcr.io/${SERVICE_OCI_REPO}`, tags, built: true };

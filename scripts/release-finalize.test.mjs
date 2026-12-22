@@ -1233,15 +1233,26 @@ test("{§release-finalization} publishServiceOciImage builds multi-arch images f
         if (cmd === "tar") return "";
         if (cmd === "gh" && args[0] === "api") return "wikitopian";
         if (cmd === "gh" && args[0] === "auth") return "gho_ephemeral_token";
-        if (cmd === "docker" && args[0] === "buildx" && args[1] === "inspect") throw new Error("missing builder");
-        if (cmd === "docker" && args[0] === "buildx" && args[1] === "create") return "plurnk-multiarch";
         throw new Error(`unexpected run: ${cmd} ${args.join(" ")}`);
     };
 
+    let failBuildOnce = true;
     const loginDocker = async (cmd, args, opts) => {
-        dockerCalls.push({ cmd, args, hasDockerConfig: Boolean(opts.env?.DOCKER_CONFIG), stdinLen: (opts.stdin ?? "").length });
+        dockerCalls.push({
+            cmd,
+            args,
+            dockerConfig: opts.env?.DOCKER_CONFIG ?? null,
+            stdinLen: (opts.stdin ?? "").length,
+        });
         assert.equal(args.some((a) => a.includes("gho_ephemeral_token")), false, "token must never appear in argv");
+        if (args[0] === "buildx" && args[1] === "create") {
+            return "ephemeral-builder-1\n";
+        }
         if (args[0] === "buildx" && args[1] === "build") {
+            if (failBuildOnce) {
+                failBuildOnce = false;
+                throw new Error("simulated transient buildx push failure");
+            }
             for (const tag of ["14.1.0", "14.1", "14", "latest"]) {
                 manifests.set(tag, {
                     contentType: "application/vnd.oci.image.index.v1+json",
@@ -1253,16 +1264,38 @@ test("{§release-finalization} publishServiceOciImage builds multi-arch images f
         return "";
     };
 
+    // Failed build still tears down the ephemeral builder under the same isolated DOCKER_CONFIG.
+    await assert.rejects(
+        publishServiceOciImage(
+            { root: "/repo", version: "14.1.0", commit: COMMIT },
+            { run, fetchImpl: mockFetch, loginDocker, hasArm64Binfmt: () => true },
+        ),
+        /simulated transient buildx push failure/,
+    );
+    assert.equal(dockerCalls.length, 4);
+    assert.deepEqual(dockerCalls[0].args, ["buildx", "create", "--driver", "docker-container", "--bootstrap"]);
+    assert.deepEqual(dockerCalls[3].args, ["buildx", "rm", "-f", "ephemeral-builder-1"]);
+    assert.ok(dockerCalls[0].dockerConfig, "DOCKER_CONFIG must be set");
+    for (const call of dockerCalls) {
+        assert.equal(call.dockerConfig, dockerCalls[0].dockerConfig, "all docker/buildx invocations share the ephemeral DOCKER_CONFIG");
+    }
+
+    dockerCalls.length = 0;
     const built = await publishServiceOciImage(
         { root: "/repo", version: "14.1.0", commit: COMMIT },
         { run, fetchImpl: mockFetch, loginDocker, hasArm64Binfmt: () => true },
     );
     assert.equal(built.built, true);
-    assert.equal(dockerCalls.length, 2);
-    assert.deepEqual(dockerCalls[0].args, ["login", "ghcr.io", "-u", "wikitopian", "--password-stdin"]);
-    assert.equal(dockerCalls[0].hasDockerConfig, true);
-    assert.ok(dockerCalls[1].args.includes("linux/amd64,linux/arm64"));
-    assert.ok(dockerCalls[1].args.includes("ghcr.io/plurnk/plurnk-service:14"));
+    assert.equal(dockerCalls.length, 4);
+    assert.deepEqual(dockerCalls[0].args, ["buildx", "create", "--driver", "docker-container", "--bootstrap"]);
+    assert.deepEqual(dockerCalls[1].args, ["login", "ghcr.io", "-u", "wikitopian", "--password-stdin"]);
+    assert.ok(dockerCalls[2].args.includes("ephemeral-builder-1"));
+    assert.ok(dockerCalls[2].args.includes("linux/amd64,linux/arm64"));
+    assert.ok(dockerCalls[2].args.includes("ghcr.io/plurnk/plurnk-service:14"));
+    assert.deepEqual(dockerCalls[3].args, ["buildx", "rm", "-f", "ephemeral-builder-1"]);
+    for (const call of dockerCalls) {
+        assert.equal(call.dockerConfig, dockerCalls[0].dockerConfig);
+    }
 
     // Idempotent retry when :14 drifted repairs only :14 via registry PUT without invoking docker buildx.
     manifests.delete("14");
