@@ -58,12 +58,12 @@ import {
     resolveSessionBinding,
     selectBoundSessionForTarget,
     throwAcpInsufficientScope,
-    toAcpUsage,
     toRequestError,
     tryListProviders,
     workspaceScopeTarget,
     type BoundSession,
 } from "../sessions.ts";
+import { toAcpCost, toAcpCumulativeUsage } from "../translator/UsageAndNotice.ts";
 import {
     cancelSubtreeWork,
     emitCancelledIdleBeforeUnbind,
@@ -676,10 +676,33 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 }
             }
 
-            const resumeUsage =
-                isolatedActorId !== undefined || spend === null
-                    ? null
-                    : toAcpUsage(spend.usage ?? spend.knownUsage);
+            if (isolatedActorId === undefined) {
+                const resumeCumulativeUsage = spend !== null ? toAcpCumulativeUsage(spend) : null;
+                const resumeCost = toAcpCost(spend);
+                const resumeUsed =
+                    budget !== null ? (budget.contextTokens ?? budget.curationWeight ?? null) : null;
+                const resumeSize =
+                    budget !== null ? (budget.contextCapacity ?? budget.curationBudget ?? null) : null;
+                const hasCalibratedBudget = resumeUsed !== null && resumeSize !== null && resumeSize > 0;
+                const hasSettledTokens =
+                    resumeCumulativeUsage !== null &&
+                    (resumeCumulativeUsage.totalTokens > 0 ||
+                        (isRecord(spend) && Array.isArray(spend.requests) && spend.requests.length > 0));
+                if (hasCalibratedBudget || hasSettledTokens || (resumeCost !== undefined && resumeCost.amount > 0)) {
+                    notifyPeerSession(peer, bound.acpSessionId, {
+                        sessionUpdate: "usage_update",
+                        ...(hasCalibratedBudget ? { used: resumeUsed, size: resumeSize } : {}),
+                        ...(resumeCost !== undefined ? { cost: resumeCost } : {}),
+                        ...(resumeCumulativeUsage !== null ? { cumulativeUsage: resumeCumulativeUsage } : {}),
+                        _meta: {
+                            plurnk: {
+                                ...(budget !== null ? { budget } : {}),
+                                ...(spend !== null ? { status: { spend } } : {}),
+                            },
+                        },
+                    });
+                }
+            }
 
             const currentState: SessionUpdate = hasPendingAction
                 ? { sessionUpdate: "state_update", state: "requires_action", background: resumeBackground }
@@ -717,7 +740,6 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                           sessionUpdate: "state_update",
                           state: "idle",
                           background: resumeBackground,
-                          ...(resumeUsage !== null ? { usage: resumeUsage } : {}),
                       };
 
             notifyPeerSession(peer, bound.acpSessionId, currentState);

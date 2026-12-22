@@ -331,6 +331,7 @@ export default class ProviderAttemptRunner {
                 // never a second stored fact: a live watcher accrues loop cost per turn.
                 accounting: {
                     requests: attempts.turnWireAccounting.length,
+                    model: attempts.activeProvider.model,
                     costUsd: wire.costUsd,
                     knownCostUsd: wire.knownCostUsd,
                     inputTokens: wire.usage?.inputTokens ?? null,
@@ -341,6 +342,11 @@ export default class ProviderAttemptRunner {
                     knownReasoningTokens: wire.knownUsage?.outputTokenDetails?.reasoningTokens ?? null,
                     cacheReadTokens: wire.usage?.inputTokenDetails?.cacheReadTokens ?? null,
                     knownCacheReadTokens: wire.knownUsage?.inputTokenDetails?.cacheReadTokens ?? null,
+                    cacheWriteTokens: wire.usage?.inputTokenDetails?.cacheWriteTokens ?? null,
+                    knownCacheWriteTokens: wire.knownUsage?.inputTokenDetails?.cacheWriteTokens ?? null,
+                    calls: attempts.turnWireAccounting.flatMap((r) =>
+                        r.usage !== undefined ? [{ model: r.model, usage: r.usage }] : [],
+                    ),
                 },
             });
         }

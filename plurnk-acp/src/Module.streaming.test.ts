@@ -290,6 +290,31 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                     },
                 });
                 h.port.emitEvent(1, "notice/event", {
+                    sessionId: 1,
+                    loopId: 1,
+                    notice: {
+                        source: "engine:turn",
+                        kind: "turn_generated",
+                        level: "info",
+                        accounting: {
+                            requests: 1,
+                            model: "claude-sonnet-4-6",
+                            calls: [
+                                {
+                                    model: "claude-sonnet-4-6",
+                                    usage: {
+                                        inputTokens: 100,
+                                        outputTokens: 50,
+                                        totalTokens: 150,
+                                        inputTokenDetails: { cacheReadTokens: 20 },
+                                        outputTokenDetails: { reasoningTokens: 10 },
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                });
+                h.port.emitEvent(1, "notice/event", {
                     sessionId: 2,
                     loopId: 2,
                     notice: {
@@ -459,8 +484,21 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                     ),
                 );
                 assert.ok(
+                    updates.some(
+                        (u) =>
+                            SessionUpdate.isTokenUsage(u) &&
+                            u.model === "claude-sonnet-4-6" &&
+                            u.usage.totalTokens === 150 &&
+                            u.usage.inputTokens === 100 &&
+                            u.usage.outputTokens === 50 &&
+                            u.usage.thoughtTokens === 10 &&
+                            u.usage.cachedReadTokens === 20,
+                    ),
+                    "live turn_generated accounting emits standard ACP v2 token_usage",
+                );
+                assert.ok(
                     updates.some((u) => {
-                        if (u.sessionUpdate !== "usage_update") return false;
+                        if (!SessionUpdate.isUsageUpdate(u)) return false;
                         const plurnk = (
                             u._meta as
                                 | {
@@ -472,6 +510,7 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                                 | undefined
                         )?.plurnk;
                         return (
+                            u.cumulativeUsage?.totalTokens === 150 &&
                             plurnk?.budget?.curationWeight === 420 &&
                             plurnk?.budget?.curationBudget === 4000 &&
                             plurnk?.budget?.contextTokens === 840 &&

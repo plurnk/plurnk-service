@@ -53,7 +53,6 @@ import {
     resolveSessionBinding,
     throwAcpInsufficientScope,
     throwSessionNotFound,
-    toAcpUsage,
     toRequestError,
     tryListProviders,
     workspaceScopeTarget,
@@ -309,7 +308,7 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
             if (!isOpen) {
                 return { status: "saved" };
             }
-            const [loops, proposals, interactions, workspaceSessions, streams, spend] = await Promise.all([
+            const [loops, proposals, interactions, workspaceSessions, streams] = await Promise.all([
                 seam.listSessionLoops({ workspaceId: target.workspaceId, sessionId: target.session.id }),
                 isolatedActorId !== undefined ? Promise.resolve([]) : seam.pendingProposals(target.workspaceId),
                 seam.pendingClientInteractions(target.workspaceId),
@@ -317,9 +316,6 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                 isolatedActorId !== undefined
                     ? Promise.resolve([])
                     : seam.readStreams({ workspaceId: target.workspaceId, sessionId: target.session.id }),
-                isolatedActorId !== undefined
-                    ? Promise.resolve(null)
-                    : seam.sessionAccounting({ workspaceId: target.workspaceId, sessionId: target.session.id }),
             ]);
             const hasPendingProposal =
                 isolatedActorId === undefined &&
@@ -350,8 +346,6 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                           proposals,
                           interactions,
                       );
-            const idleUsage =
-                spend !== null ? toAcpUsage(spend.usage ?? spend.knownUsage) : null;
             const state: StateUpdate =
                 hasPendingProposal || hasPendingInteraction
                     ? { state: "requires_action", background }
@@ -360,7 +354,6 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                       : {
                             state: "idle",
                             background,
-                            ...(idleUsage !== null ? { usage: idleUsage } : {}),
                         };
             return { status: "open", state };
         } catch (err) {
@@ -388,11 +381,23 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                 ctx.params._meta,
                 rt.activeScopes(),
             );
+            const previousTitle = target.session.title ?? null;
             const updated = await seam.setSessionTitle({
                 workspaceId: target.workspaceId,
                 sessionId: target.session.id,
                 title: rawTitle.trim(),
             });
+            if (previousTitle === updated.title) {
+                rt.host.broadcastSessionUpdate(target.workspaceId, target.session.id, (s) => [
+                    {
+                        sessionId: s.acpSessionId,
+                        update: {
+                            sessionUpdate: "session_info_update",
+                            title: updated.title,
+                        },
+                    },
+                ]);
+            }
             return { title: updated.title };
         } catch (err) {
             throw toRequestError(err);

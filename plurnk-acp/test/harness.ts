@@ -1395,9 +1395,12 @@ export const createHarness = async (options?: {
         setSessionTitle: async ({ workspaceId, sessionId, title }) => {
             const normalized = title.trim();
             const w = sessions.find((item) => item.id === sessionId);
+            const prev = w?.title ?? null;
             if (w) w.title = normalized;
             const res = { id: sessionId, title: normalized };
-            port.emitEvent(workspaceId, "session/titled", res);
+            if (prev !== normalized) {
+                port.emitEvent(workspaceId, "session/titled", res);
+            }
             return res;
         },
         rewindSession: async ({ cursorId }) => ({

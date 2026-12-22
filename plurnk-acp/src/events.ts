@@ -44,6 +44,7 @@ import {
     type AcpPeer,
     type BoundSession,
 } from "./sessions.ts";
+import { toAcpCost, toAcpCumulativeUsage } from "./translator/UsageAndNotice.ts";
 
 const isLogEntryPayload = (v: unknown): v is Parameters<SessionTranslator["logEntry"]>[0] => isRecord(v);
 const isReasoningEvent = (v: unknown): v is ReasoningEventNotification =>
@@ -770,12 +771,27 @@ export const dispatchDaemonEvent = (
                             seam.pendingClientInteractions(workspaceId),
                         ])
                             .then(([, spend, proposals, interactions]) => {
+                                if (session.isolatedActorId === undefined) {
+                                    const cumulativeUsage = toAcpCumulativeUsage(spend);
+                                    const cost = toAcpCost(spend);
+                                    if (
+                                        cumulativeUsage !== null &&
+                                        (cumulativeUsage.totalTokens > 0 ||
+                                            (isRecord(spend) && Array.isArray(spend.requests) && spend.requests.length > 0))
+                                    ) {
+                                        notifyPeerSession(peer, session.acpSessionId, {
+                                            sessionUpdate: "usage_update",
+                                            ...(cost !== undefined ? { cost } : {}),
+                                            cumulativeUsage,
+                                        });
+                                    }
+                                }
                                 notifyPeerSession(peer, session.acpSessionId, {
                                     sessionUpdate: "_plurnk_telemetry",
                                     _meta: {
                                         plurnk: {
                                             status: {
-                                                spend,
+                                                ...(session.isolatedActorId === undefined ? { spend } : {}),
                                                 descendants: buildSessionDescendants(
                                                     sessions,
                                                     proposals,
@@ -1416,12 +1432,27 @@ export const dispatchRuntimeStreamEvent = (
                                 seam.pendingClientInteractions(workspaceId),
                             ])
                                 .then(([spend, proposals, interactions]) => {
+                                    if (session.isolatedActorId === undefined) {
+                                        const cumulativeUsage = toAcpCumulativeUsage(spend);
+                                        const cost = toAcpCost(spend);
+                                        if (
+                                            cumulativeUsage !== null &&
+                                            (cumulativeUsage.totalTokens > 0 ||
+                                                (isRecord(spend) && Array.isArray(spend.requests) && spend.requests.length > 0))
+                                        ) {
+                                            notifyPeerSession(peer, session.acpSessionId, {
+                                                sessionUpdate: "usage_update",
+                                                ...(cost !== undefined ? { cost } : {}),
+                                                cumulativeUsage,
+                                            });
+                                        }
+                                    }
                                     notifyPeerSession(peer, session.acpSessionId, {
                                         sessionUpdate: "_plurnk_telemetry",
                                         _meta: {
                                             plurnk: {
                                                 status: {
-                                                    spend,
+                                                    ...(session.isolatedActorId === undefined ? { spend } : {}),
                                                     descendants: buildSessionDescendants(
                                                         sessions,
                                                         proposals,
