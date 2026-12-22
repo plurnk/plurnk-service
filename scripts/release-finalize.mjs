@@ -6,14 +6,15 @@ import { promisify } from "node:util";
 import { canonicalForgeOrigin } from "./lib/release-authority.mjs";
 import { readCandidate, readJson } from "./lib/release-candidate.mjs";
 import { viewManifest } from "./lib/npm-json.mjs";
+import { publishCandidateDistro } from "./lib/release-distro.mjs";
 import { publishCandidateOci } from "./lib/release-oci.mjs";
 import { usage } from "./lib/usage.mjs";
 
 usage(import.meta, `
 usage: npm run release:finalize -- <artifact-directory>
-Creates the tags, signed SHA256SUMS, GitHub release records, and GHCR OCI images/features a qualified, published artifact directory is still missing ({§release-finalization}); publishes nothing to the npm registry.
+Creates the tags, signed SHA256SUMS, GitHub release records, GHCR OCI images/features, and sibling distro packaging commits a qualified, published artifact directory is still missing ({§release-finalization}); publishes nothing to the npm registry.
 Reads: the retained qualification evidence and the registry's view of each package.
-Writes: signed tags on origin, signed SHA256SUMS, GitHub release records and assets, and GHCR OCI packages.
+Writes: signed tags on origin, signed SHA256SUMS, GitHub release records and assets, GHCR OCI packages, and sibling homebrew-tap / plurnk-omarchy updates.
 `);
 
 const exec = promisify(execFile);
@@ -146,7 +147,7 @@ export const finalizeCandidate = async (
     { packages },
     directory,
     run = output,
-    { publishOci = publishCandidateOci } = {},
+    { publishOci = publishCandidateOci, publishDistro = publishCandidateDistro } = {},
 ) => {
     // The successful registry-installed verification writes this evidence last.
     const installed = await readJson(path.join(directory, "registry-lock.json"));
@@ -178,6 +179,7 @@ export const finalizeCandidate = async (
         await finalizeRelease({ ...item, tagName, record, notes, composition, assets }, run);
     }
     await publishOci(packages, { run });
+    await publishDistro(packages, { run });
 };
 
 if (import.meta.main) {

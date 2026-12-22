@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, appendFile, chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,6 +19,7 @@ import { probeInstalledDaemon } from "./lib/release-daemon-probe.mjs";
 import { candidateGraph, publicationOrder } from "./lib/release-package-graph.mjs";
 import { assertPublishedArtifact, publishCandidates, registryPackage } from "./lib/release-registry.mjs";
 import { publishDevcontainerFeatureOci, publishServiceOciImage, releaseVersionTags } from "./lib/release-oci.mjs";
+import { checkDistributionDrift, fetchPublishedCliTarballMeta, inspectDistroPinStatus, publishCandidateDistro } from "./lib/release-distro.mjs";
 import { assertReleaseHosting, finalizeRelease, packageReleaseNotes, prepareSignedReleaseAssets } from "./release-finalize.mjs";
 
 const exec = promisify(execFile);
@@ -1382,5 +1384,143 @@ test("{§release-finalization} publishDevcontainerFeatureOci packages uncompress
         const meta = JSON.parse(man.annotations["dev.containers.metadata"]);
         assert.equal(meta.id, "plurnk");
         assert.equal(meta.version, "14.1.0");
+    }
+});
+
+test("{§release-candidate-graph} {§release-finalization} publishCandidateDistro and checkDistributionDrift keep homebrew-tap and plurnk-omarchy synchronized with @plurnk/plurnk", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "plurnk-distro-test-"));
+    try {
+        const cliRoot = join(scratch, "plurnk");
+        const serviceRoot = join(scratch, "plurnk-service");
+        const tapRoot = join(scratch, "homebrew-tap");
+        const omarchyRoot = join(scratch, "plurnk-omarchy");
+        await mkdir(join(tapRoot, "Formula"), { recursive: true });
+        await mkdir(join(omarchyRoot, "packaging", "omarchy-pkgs", "pkgbuilds", "plurnk"), { recursive: true });
+        await mkdir(join(omarchyRoot, "packaging", "aur", "plurnk-bin"), { recursive: true });
+        await mkdir(cliRoot, { recursive: true });
+        await mkdir(serviceRoot, { recursive: true });
+
+        const payload = Buffer.from("synthetic-cli-14-1-0-tarball", "utf8");
+        const sha1 = createHash("sha1").update(payload).digest("hex");
+        const sha512 = `sha512-${createHash("sha512").update(payload).digest("base64")}`;
+        const sha256 = createHash("sha256").update(payload).digest("hex");
+        const wrongSha = "0".repeat(64);
+        const tarballUrl = "https://registry.npmjs.org/@plurnk/plurnk/-/plurnk-14.1.0.tgz";
+
+        const mockFetch = async (url) => {
+            if (String(url).endsWith("/latest") || String(url).endsWith("/14.1.0")) {
+                return new Response(
+                    JSON.stringify({
+                        version: "14.1.0",
+                        dist: { tarball: tarballUrl, shasum: sha1, integrity: sha512 },
+                    }),
+                    { status: 200 },
+                );
+            }
+            if (String(url) === tarballUrl) {
+                return new Response(payload, { status: 200 });
+            }
+            throw new Error(`unexpected distro fetch: ${String(url)}`);
+        };
+
+        const fetched = await fetchPublishedCliTarballMeta("14.1.0", mockFetch);
+        assert.equal(fetched.version, "14.1.0");
+        assert.equal(fetched.sha256, sha256);
+
+        const writeTap = async (ver, sum) => {
+            await writeFile(
+                join(tapRoot, "Formula", "plurnk.rb"),
+                `class Plurnk < Formula\n  url "https://registry.npmjs.org/@plurnk/plurnk/-/plurnk-${ver}.tgz"\n  sha256 "${sum}"\nend\n`,
+                "utf8",
+            );
+        };
+        const writeOmarchy = async (ver, sum) => {
+            await writeFile(join(omarchyRoot, "manifest.json"), '{"schemaVersion":1,"id":"plurnk.omarchy"}\n', "utf8");
+            const pkgbuildText = `pkgname=plurnk\npkgver=${ver}\nsha256sums=('${sum}')\n`;
+            await writeFile(join(omarchyRoot, "packaging/omarchy-pkgs/pkgbuilds/plurnk/PKGBUILD"), pkgbuildText, "utf8");
+            await writeFile(join(omarchyRoot, "packaging/aur/plurnk-bin/PKGBUILD"), pkgbuildText, "utf8");
+            await writeFile(
+                join(omarchyRoot, "packaging/aur/plurnk-bin/.SRCINFO"),
+                `pkgbase = plurnk-bin\n\tpkgver = ${ver}\n\tprovides = plurnk=${ver}\n\tsha256sums = ${sum}\n`,
+                "utf8",
+            );
+        };
+
+        await writeTap("13.0.0", wrongSha);
+        await writeOmarchy("12.0.0", wrongSha);
+
+        const initialDrift = await checkDistributionDrift({ monorepoRoot: serviceRoot, fetchImpl: mockFetch });
+        assert.deepEqual(initialDrift.checkedRepos, ["homebrew-tap", "plurnk-omarchy"]);
+        assert.equal(initialDrift.violations.length, 4);
+
+        const calls = [];
+        let dirtyTap = true;
+        const run = async (cmd, args, cwd) => {
+            calls.push({ cmd, args, repo: path.basename(cwd) });
+            const repo = path.basename(cwd);
+            if (cmd === "git" && args[0] === "remote" && args[1] === "get-url" && args[2] === "origin") {
+                return `git@github.com:plurnk/${repo}.git`;
+            }
+            if (cmd === "git" && args[0] === "remote" && args[1] === "get-url" && args[2] === "gitea") {
+                return `ssh://git@ssh.possumtech.com/plurnk/${repo}.git`;
+            }
+            if (cmd === "git" && args[0] === "status") {
+                if (repo === "homebrew-tap" && dirtyTap) return " M Formula/plurnk.rb";
+                return "";
+            }
+            if (cmd === "git" && args[0] === "branch" && args[1] === "--show-current") return "main";
+            if (cmd === "node" && args[0] === "scripts/update-formula.mjs") {
+                await writeTap(args[1], sha256);
+                return "";
+            }
+            if (cmd === "node" && args[0] === "scripts/update-pkgbuilds.mjs") {
+                await writeOmarchy(args[1], sha256);
+                return "";
+            }
+            return "";
+        };
+
+        // Fail closed if a sibling distro checkout has uncommitted edits.
+        await assert.rejects(
+            publishCandidateDistro(
+                [{ repo: "plurnk", name: "@plurnk/plurnk", version: "14.1.0", root: cliRoot }],
+                { run, monorepoRoot: serviceRoot, fetchImpl: mockFetch },
+            ),
+            /homebrew-tap: working tree is dirty/,
+        );
+
+        dirtyTap = false;
+        calls.length = 0;
+        const published = await publishCandidateDistro(
+            [{ repo: "plurnk", name: "@plurnk/plurnk", version: "14.1.0", root: cliRoot }],
+            { run, monorepoRoot: serviceRoot, fetchImpl: mockFetch },
+        );
+        assert.equal(published.length, 2);
+        assert.equal(published[0].updated, true);
+        assert.equal(published[1].updated, true);
+        assert.ok(calls.some((c) => c.repo === "homebrew-tap" && c.cmd === "git" && c.args[0] === "commit" && c.args.includes("-S")));
+        assert.ok(calls.some((c) => c.repo === "plurnk-omarchy" && c.cmd === "./scripts/check.sh"));
+
+        const postSyncDrift = await inspectDistroPinStatus({
+            homebrewRoot: tapRoot,
+            omarchyRoot,
+            expectedVersion: "14.1.0",
+            expectedSha256: sha256,
+        });
+        assert.deepEqual(postSyncDrift.violations, []);
+
+        // Idempotent retry performs no branch creation, commit, or push.
+        calls.length = 0;
+        const retried = await publishCandidateDistro(
+            [{ repo: "plurnk", name: "@plurnk/plurnk", version: "14.1.0", root: cliRoot }],
+            { run, monorepoRoot: serviceRoot, fetchImpl: mockFetch },
+        );
+        assert.deepEqual(retried, [
+            { repo: "homebrew-tap", version: "14.1.0", updated: false },
+            { repo: "plurnk-omarchy", version: "14.1.0", updated: false },
+        ]);
+        assert.equal(calls.some((c) => c.args[0] === "commit" || c.args[0] === "push"), false);
+    } finally {
+        await rm(scratch, { recursive: true, force: true });
     }
 });
