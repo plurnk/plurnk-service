@@ -1,6 +1,6 @@
 services:
   plurnk-service:
-    image: ghcr.io/plurnk/plurnk-service:12
+    image: ghcr.io/plurnk/plurnk-service:14
     build:
       context: .
     init: true

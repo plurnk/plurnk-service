@@ -17,6 +17,7 @@ import { auditProduction, verifyConsumer } from "./lib/release-consumer.mjs";
 import { probeInstalledDaemon } from "./lib/release-daemon-probe.mjs";
 import { candidateGraph, publicationOrder } from "./lib/release-package-graph.mjs";
 import { assertPublishedArtifact, publishCandidates, registryPackage } from "./lib/release-registry.mjs";
+import { publishDevcontainerFeatureOci, publishServiceOciImage, releaseVersionTags } from "./lib/release-oci.mjs";
 import { assertReleaseHosting, finalizeRelease, packageReleaseNotes, prepareSignedReleaseAssets } from "./release-finalize.mjs";
 
 const exec = promisify(execFile);
@@ -1182,4 +1183,171 @@ test("{§release-candidate-graph} registry visibility remains bounded and names 
         /example leaf: published but the registry never served 1\.8\.0/,
     );
     assert.equal(attempts, 3);
+});
+
+test("{§release-finalization} publishServiceOciImage builds multi-arch images from git archive with ephemeral DOCKER_CONFIG and repairs missing floating tags idempotently", async () => {
+    assert.deepEqual(releaseVersionTags("14.1.0"), ["14.1.0", "14.1", "14", "latest"]);
+
+    const runCalls = [];
+    const dockerCalls = [];
+    const manifests = new Map();
+
+    const mockFetch = async (url, init = {}) => {
+        const parsed = new URL(url);
+        if (parsed.pathname === "/token") {
+            return new Response(JSON.stringify({ token: "ghcr-bearer" }), { status: 200 });
+        }
+        const match = /^\/v2\/plurnk\/plurnk-service\/manifests\/([^/]+)$/u.exec(parsed.pathname);
+        if (match !== null) {
+            const ref = match[1];
+            if ((init.method ?? "GET") === "PUT") {
+                manifests.set(ref, {
+                    contentType: init.headers?.["Content-Type"] ?? "application/vnd.oci.image.index.v1+json",
+                    body: Buffer.from(init.body),
+                    digest: "sha256:index1410",
+                });
+                return new Response("", { status: 201 });
+            }
+            const found = manifests.get(ref);
+            if (!found) return new Response("", { status: 404 });
+            return new Response(found.body, {
+                status: 200,
+                headers: {
+                    "content-type": found.contentType,
+                    "docker-content-digest": found.digest,
+                },
+            });
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+    };
+
+    const run = async (cmd, args) => {
+        runCalls.push([cmd, ...args]);
+        if (cmd === "git" && args[0] === "rev-parse") return COMMIT;
+        if (cmd === "git" && args[0] === "show") return "1796601600";
+        if (cmd === "git" && args[0] === "archive") {
+            const outIdx = args.indexOf("--output");
+            await writeFile(args[outIdx + 1], "");
+            return "";
+        }
+        if (cmd === "tar") return "";
+        if (cmd === "gh" && args[0] === "api") return "wikitopian";
+        if (cmd === "gh" && args[0] === "auth") return "gho_ephemeral_token";
+        if (cmd === "docker" && args[0] === "buildx" && args[1] === "inspect") throw new Error("missing builder");
+        if (cmd === "docker" && args[0] === "buildx" && args[1] === "create") return "plurnk-multiarch";
+        throw new Error(`unexpected run: ${cmd} ${args.join(" ")}`);
+    };
+
+    const loginDocker = async (cmd, args, opts) => {
+        dockerCalls.push({ cmd, args, hasDockerConfig: Boolean(opts.env?.DOCKER_CONFIG), stdinLen: (opts.stdin ?? "").length });
+        assert.equal(args.some((a) => a.includes("gho_ephemeral_token")), false, "token must never appear in argv");
+        if (args[0] === "buildx" && args[1] === "build") {
+            for (const tag of ["14.1.0", "14.1", "14", "latest"]) {
+                manifests.set(tag, {
+                    contentType: "application/vnd.oci.image.index.v1+json",
+                    body: Buffer.from("{\"schemaVersion\":2}"),
+                    digest: "sha256:index1410",
+                });
+            }
+        }
+        return "";
+    };
+
+    const built = await publishServiceOciImage(
+        { root: "/repo", version: "14.1.0", commit: COMMIT },
+        { run, fetchImpl: mockFetch, loginDocker, hasArm64Binfmt: () => true },
+    );
+    assert.equal(built.built, true);
+    assert.equal(dockerCalls.length, 2);
+    assert.deepEqual(dockerCalls[0].args, ["login", "ghcr.io", "-u", "wikitopian", "--password-stdin"]);
+    assert.equal(dockerCalls[0].hasDockerConfig, true);
+    assert.ok(dockerCalls[1].args.includes("linux/amd64,linux/arm64"));
+    assert.ok(dockerCalls[1].args.includes("ghcr.io/plurnk/plurnk-service:14"));
+
+    // Idempotent retry when :14 drifted repairs only :14 via registry PUT without invoking docker buildx.
+    manifests.delete("14");
+    dockerCalls.length = 0;
+    const repaired = await publishServiceOciImage(
+        { root: "/repo", version: "14.1.0", commit: COMMIT },
+        { run, fetchImpl: mockFetch, loginDocker, hasArm64Binfmt: () => true },
+    );
+    assert.equal(repaired.built, false);
+    assert.equal(dockerCalls.length, 0);
+    assert.equal(manifests.get("14")?.digest, "sha256:index1410");
+});
+
+test("{§release-finalization} publishDevcontainerFeatureOci packages uncompressed feature layer and publishes standard devcontainer OCI manifests", async () => {
+    const blobs = new Map();
+    const manifests = new Map();
+
+    const mockFetch = async (url, init = {}) => {
+        const parsed = new URL(url);
+        if (parsed.pathname === "/token") {
+            return new Response(JSON.stringify({ token: "ghcr-dc-bearer" }), { status: 200 });
+        }
+        const blobHead = /^\/v2\/plurnk\/devcontainer-features\/plurnk\/blobs\/(sha256:[0-9a-f]+)$/u.exec(parsed.pathname);
+        if (blobHead !== null && init.method === "HEAD") {
+            return new Response("", { status: blobs.has(blobHead[1]) ? 200 : 404 });
+        }
+        if (parsed.pathname === "/v2/plurnk/devcontainer-features/plurnk/blobs/uploads/" && init.method === "POST") {
+            return new Response("", {
+                status: 202,
+                headers: { location: "https://ghcr.io/v2/plurnk/devcontainer-features/plurnk/blobs/uploads/u1" },
+            });
+        }
+        if (parsed.pathname.endsWith("/blobs/uploads/u1") && init.method === "PUT") {
+            const digest = parsed.searchParams.get("digest");
+            blobs.set(digest, Buffer.from(init.body));
+            return new Response("", { status: 201 });
+        }
+        const manMatch = /^\/v2\/plurnk\/devcontainer-features\/plurnk\/manifests\/([^/]+)$/u.exec(parsed.pathname);
+        if (manMatch !== null) {
+            const ref = manMatch[1];
+            if ((init.method ?? "GET") === "PUT") {
+                manifests.set(ref, JSON.parse(Buffer.from(init.body).toString("utf8")));
+                return new Response("", { status: 201 });
+            }
+            const existing = manifests.get(ref);
+            if (!existing) return new Response("", { status: 404 });
+            const raw = Buffer.from(JSON.stringify(existing, null, 2));
+            return new Response(raw, { status: 200 });
+        }
+        throw new Error(`unexpected devcontainer fetch: ${init.method ?? "GET"} ${url}`);
+    };
+
+    const run = async (cmd, args, cwd) => {
+        if (cmd === "git" && args[0] === "rev-parse") return COMMIT;
+        if (cmd === "git" && args[0] === "show" && args[1].endsWith(":devcontainer/plurnk/devcontainer-feature.json")) {
+            return JSON.stringify({ id: "plurnk", version: "1.0.0", name: "Plurnk" });
+        }
+        if (cmd === "git" && args[0] === "show" && args[1].endsWith(":devcontainer/plurnk/install.sh")) {
+            return "#!/bin/sh\nset -eu\necho install\n";
+        }
+        if (cmd === "git" && args[0] === "show") return "1796601600";
+        if (cmd === "tar") {
+            await exec("tar", args, { cwd: repoRoot });
+            return "";
+        }
+        if (cmd === "gh" && args[0] === "api") return "wikitopian";
+        if (cmd === "gh" && args[0] === "auth") return "gho_ephemeral_token";
+        throw new Error(`unexpected command in devcontainer test: ${cmd} ${args.join(" ")} (${cwd})`);
+    };
+
+    const result = await publishDevcontainerFeatureOci(
+        { root: "/plurnk-cli", version: "14.1.0", commit: COMMIT },
+        { run, fetchImpl: mockFetch },
+    );
+    assert.ok(result !== null);
+    assert.deepEqual(result.tags, ["14.1.0", "14.1", "14", "latest"]);
+    for (const tag of ["14.1.0", "14.1", "14", "latest"]) {
+        const man = manifests.get(tag);
+        assert.ok(man, `missing tag ${tag}`);
+        assert.equal(man.config.mediaType, "application/vnd.devcontainers");
+        assert.equal(man.layers[0].mediaType, "application/vnd.devcontainers.layer.v1+tar");
+        assert.equal(man.layers[0].annotations["org.opencontainers.image.title"], "devcontainer-feature-plurnk.tgz");
+        assert.equal(man.annotations["com.github.package.type"], "devcontainer_feature");
+        const meta = JSON.parse(man.annotations["dev.containers.metadata"]);
+        assert.equal(meta.id, "plurnk");
+        assert.equal(meta.version, "14.1.0");
+    }
 });
