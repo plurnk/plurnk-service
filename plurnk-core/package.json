@@ -111,9 +111,9 @@
         "@plurnk/plurnk-skills": "14.1.0",
         "@possumtech/sqlrite": "^7.0.0",
         "diff": "^9.0.0",
-        "glob": "^15.0.9",
+        "glob": "^15.0.10",
         "lib0": "^0.2.121",
-        "minimatch": "^11.0.21",
+        "minimatch": "^11.0.22",
         "y-protocols": "^1.0.7",
         "yjs": "^13.6.33"
     },
