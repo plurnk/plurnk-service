@@ -1,6 +1,4 @@
-import path from "node:path";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { isRecord } from "@plurnk/plurnk-contracts";
 import Meta from "@plurnk/plurnk-meta";
 import type { ExtensionAttribution } from "@plurnk/plurnk-meta";
 import DocFile from "./DocFile.ts";
@@ -104,16 +102,13 @@ export default class Discover {
         // Self-reference resolution: the subpath resolves through the package's OWN export
         // map anchored at its root — conditions apply (plurnk-dev → src in a workspace
         // checkout; dist when published), and a package needn't be installed to resolve.
-        let href: string;
-        try {
-            const selfRequire = createRequire(path.join(dir, "package.json"));
-            href = pathToFileURL(selfRequire.resolve(`${packageName}${rel.slice(1)}`)).href;
-        } catch (cause) {
-            throw new Error(`exec runtimes function unloadable: ${packageName} -> ${rel}`, { cause });
-        }
         let mod: Record<string, unknown>;
         try {
-            mod = await import(href);
+            const loaded = await Meta.importPackageFromDir(dir, packageName, rel);
+            if (!isRecord(loaded)) {
+                throw new Error("module did not evaluate to an object");
+            }
+            mod = loaded;
         } catch (cause) {
             throw new Error(`exec runtimes function unloadable: ${packageName} -> ${rel}`, { cause });
         }

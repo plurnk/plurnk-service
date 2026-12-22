@@ -33,7 +33,7 @@ const isProviderExtension = (value: unknown): value is ProviderExtension =>
 // by real callers: the module importer (tests exercise the bespoke path without
 // a real package on disk) and the discovery scan (tests inject a fixed map).
 type ImportModule = (specifier: string) => Promise<unknown>;
-const importModule: ImportModule = (specifier) => import(specifier);
+const importModule: ImportModule = (specifier) => Meta.importPackage(specifier);
 type DiscoveryInput = Omit<Discovery, "packageAttributions"> & {
     packageAttributions?: Discovery["packageAttributions"];
 };
@@ -42,10 +42,20 @@ type DiscoverFn = (options?: DiscoverOptions) => Promise<DiscoveryInput>;
 // The node_modules scan is filesystem work that never changes within a process,
 // so it runs once and the result is memoized. A long-lived daemon pays one scan
 // at first bespoke instantiation; every later run reuses it.
-let discoveredCache: DiscoveryInput | null = null;
-const providerPackages = async (discoverFn: DiscoverFn): Promise<DiscoveryInput> => {
-    discoveredCache ??= await discoverFn();
-    return discoveredCache;
+let discoveredCache: { key: string; value: DiscoveryInput } | null = null;
+const providerPackages = async (
+    discoverFn: DiscoverFn,
+    env: NodeJS.ProcessEnv,
+): Promise<DiscoveryInput> => {
+    if (discoverFn !== discover) {
+        return await discoverFn({ env });
+    }
+    const extensionsRaw = env.PLURNK_SERVICE_EXTENSIONS;
+    const key = extensionsRaw === undefined ? "" : extensionsRaw;
+    if (discoveredCache === null || discoveredCache.key !== key) {
+        discoveredCache = { key, value: await discoverFn({ env }) };
+    }
+    return discoveredCache.value;
 };
 
 // Catalog and explicit declarations are authoritative. Discovery is the
@@ -70,7 +80,7 @@ export const instantiateProvider = async (
     if (name === "openai" || (customAdapter !== undefined && isCompatibleAdapter(customAdapter))) {
         return compatibleProviderFromEnv(env, model, baseUrl, name);
     }
-    const { registry, packageAttributions = new Map() } = await providerPackages(discoverFn);
+    const { registry, packageAttributions = new Map() } = await providerPackages(discoverFn, env);
     const specifier = registry.get(name);
     if (specifier === undefined) {
         throw new Error(`unknown provider "${name}": absent from models.dev, operator declarations, local adapters, and installed provider extensions`);

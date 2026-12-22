@@ -6,8 +6,15 @@
 // The pure selector helpers live in
 // @plurnk/plurnk-providers as framework-grade env parsing.
 
-import { candidatesOfSpec, InferenceAdmission, instantiateProvider as instantiateFrameworkProvider, parseEffort, PROVIDERS_KNOBS, resolveActiveRoute, scopeEnvToAlias, UnsupportedEffortError } from "@plurnk/plurnk-providers";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import Meta from "@plurnk/plurnk-meta";
+import { candidatesOfSpec, discover as discoverProviders, InferenceAdmission, instantiateProvider as instantiateFrameworkProvider, parseEffort, PROVIDERS_KNOBS, resolveActiveRoute, scopeEnvToAlias, UnsupportedEffortError } from "@plurnk/plurnk-providers";
 import type { Provider, ProviderSpec, Effort } from "@plurnk/plurnk-providers";
+
+const INSTALLED_DISCOVERY_CWD = dirname(
+    Meta.nearestNodeModules(dirname(fileURLToPath(import.meta.url))) ?? resolve(process.cwd(), "node_modules"),
+);
 
 export default class ProviderInstantiate {
     static #generation = 0;
@@ -196,8 +203,8 @@ export default class ProviderInstantiate {
             route.provider,
             env,
             route.model,
-            undefined,
-            undefined,
+            (specifier) => Meta.importPackage(specifier, INSTALLED_DISCOVERY_CWD),
+            (opts) => discoverProviders({ ...opts, cwd: INSTALLED_DISCOVERY_CWD, env }),
             route.baseUrl,
             // #construct already materialized the alias-scoped environment.
             undefined,

@@ -21,21 +21,23 @@ import type {
 export type DiscoverOptions = {
     cwd?: string;                  // defaults to process.cwd()
     packageDirs?: string[];        // explicit dirs skip the node_modules scan (tests)
+    env?: Readonly<Record<string, string | undefined>>;
 };
 
 // name → package specifier.
 export type Discovery = {
-    registry: Map<string, string>; // first-party providers, eligible to instantiate
+    registry: Map<string, string>; // admitted providers, eligible to instantiate
     packageAttributions: PackageAttributions;
 };
 
 export const discover = async (options: DiscoverOptions = {}): Promise<Discovery> => {
-    const dirs = options.packageDirs ?? await Meta.resolvedPackageDirs(options.cwd ?? process.cwd());
+    const env = options.env ?? process.env;
+    const dirs = options.packageDirs ?? await Meta.resolvedPackageDirs(options.cwd ?? process.cwd(), { env });
 
     const registry = new Map<string, string>();
     const packageAttributions = new Map<string, ExtensionAttribution>();
     for (const dir of dirs) {
-        const info = await readProviderInfo(dir);
+        const info = await readProviderInfo(dir, env);
         if (info === null) continue;
         const existing = registry.get(info.name);
         if (existing !== undefined) {
@@ -55,8 +57,11 @@ export const discover = async (options: DiscoverOptions = {}): Promise<Discovery
 // anything that isn't one ({§extension-discovery}).
 type ProviderInfo = { name: string; packageName: string; attribution: unknown };
 
-const readProviderInfo = async (dir: string): Promise<ProviderInfo | null> => {
-    const manifest = await Meta.readManifest(dir, "provider");
+const readProviderInfo = async (
+    dir: string,
+    env: Readonly<Record<string, string | undefined>>,
+): Promise<ProviderInfo | null> => {
+    const manifest = await Meta.readManifest(dir, "provider", { env });
     if (manifest === null) return null;
     const { packageName, plurnk: plurnkRec } = manifest;
     if (typeof plurnkRec.name !== "string" || plurnkRec.name === "") return null;

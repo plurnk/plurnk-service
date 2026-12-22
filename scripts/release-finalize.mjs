@@ -6,13 +6,14 @@ import { promisify } from "node:util";
 import { canonicalForgeOrigin } from "./lib/release-authority.mjs";
 import { readCandidate, readJson } from "./lib/release-candidate.mjs";
 import { viewManifest } from "./lib/npm-json.mjs";
+import { publishCandidateOci } from "./lib/release-oci.mjs";
 import { usage } from "./lib/usage.mjs";
 
 usage(import.meta, `
 usage: npm run release:finalize -- <artifact-directory>
-Creates the tags, signed SHA256SUMS, and GitHub release records a qualified, published artifact directory is still missing ({§release-finalization}); publishes nothing to the registry.
+Creates the tags, signed SHA256SUMS, GitHub release records, and GHCR OCI images/features a qualified, published artifact directory is still missing ({§release-finalization}); publishes nothing to the npm registry.
 Reads: the retained qualification evidence and the registry's view of each package.
-Writes: signed tags on origin, signed SHA256SUMS, GitHub release records and assets.
+Writes: signed tags on origin, signed SHA256SUMS, GitHub release records and assets, and GHCR OCI packages.
 `);
 
 const exec = promisify(execFile);
@@ -141,7 +142,12 @@ export const finalizeRelease = async ({ root, repo, packageFile, version, commit
     ], root);
 };
 
-export const finalizeCandidate = async ({ packages }, directory, run = output) => {
+export const finalizeCandidate = async (
+    { packages },
+    directory,
+    run = output,
+    { publishOci = publishCandidateOci } = {},
+) => {
     // The successful registry-installed verification writes this evidence last.
     const installed = await readJson(path.join(directory, "registry-lock.json"));
     for (const { name, version } of packages) {
@@ -171,6 +177,7 @@ export const finalizeCandidate = async ({ packages }, directory, run = output) =
         }
         await finalizeRelease({ ...item, tagName, record, notes, composition, assets }, run);
     }
+    await publishOci(packages, { run });
 };
 
 if (import.meta.main) {

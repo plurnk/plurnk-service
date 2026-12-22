@@ -221,7 +221,7 @@ export default class ExecutorRegistry {
         return Meta.composeAttributions(...lists);
     }
 
-    static async build({ probeTimeoutMs, cwd, discoverFn, load = (name: string): Promise<unknown> => import(name) }: {
+    static async build({ probeTimeoutMs, cwd, discoverFn, load }: {
         probeTimeoutMs?: number;
         cwd?: string;   // discovery root — the dir whose node_modules holds the exec extensions
         discoverFn?: () => Promise<{
@@ -230,6 +230,7 @@ export default class ExecutorRegistry {
         }>;
         load?: (name: string) => Promise<unknown>;
     } = {}): Promise<ExecutorRegistry> {
+        const resolvePackage = load ?? ((name: string): Promise<unknown> => Meta.importPackage(name, cwd ?? process.cwd()));
         const {
             registry: discovered,
             packageAttributions = new Map(),
@@ -254,7 +255,7 @@ export default class ExecutorRegistry {
             try {
                 const timeoutMs = probeTimeoutMs ?? ExecutorRegistry.validateConfiguration();
                 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- {§executor-role}: an installed runtime package's default export constructs its Executor; the host binds to the contract
-                const mod = await load(info.packageName) as { default: new (metadata: ExecutorMetadata) => Executor };
+                const mod = await resolvePackage(info.packageName) as { default: new (metadata: ExecutorMetadata) => Executor };
                 const executor = new mod.default({ runtime: info.runtime, glyph: info.glyph });
                 const availability = await ExecutorRegistry.#probe(executor, timeoutMs);
                 return [info.runtime, { ...declaration, executor, available: availability.available, detail: availability.detail }];

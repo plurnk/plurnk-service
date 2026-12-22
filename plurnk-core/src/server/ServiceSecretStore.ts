@@ -41,6 +41,10 @@ export default class ServiceSecretStore {
         return this.#filePath;
     }
 
+    get keyPath(): string {
+        return this.#keyPath;
+    }
+
     #enqueue<T>(work: () => Promise<T>): Promise<T> {
         const task = this.#queue.catch(() => undefined).then(work);
         this.#queue = task.then(() => undefined, () => undefined);

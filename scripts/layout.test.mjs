@@ -262,10 +262,12 @@ test("{§scripts-layout} cross-package clone audit filters intra-package duplica
     assert.ok(crossPackage.every(({ firstFile, secondFile }) => firstFile.name.split("/")[0] !== secondFile.name.split("/")[0]));
 });
 
-test("{§release-candidate-graph} server.json, agent.json, and .well-known/security.txt stay synchronized with plurnk-core release metadata", async () => {
+test("{§release-candidate-graph} server.json, agent.json, docker-compose.yml, and .well-known/security.txt stay synchronized with plurnk-core release metadata", async () => {
     const corePkg = JSON.parse(await readFile(new URL("plurnk-core/package.json", rootUrl), "utf8"));
+    const coreMajor = String(corePkg.version).split(".")[0];
     const serverJson = JSON.parse(await readFile(new URL("server.json", rootUrl), "utf8"));
     const agentJson = JSON.parse(await readFile(new URL("agent.json", rootUrl), "utf8"));
+    const composeYaml = await readFile(new URL("docker-compose.yml", rootUrl), "utf8");
     const securityTxt = await readFile(new URL(".well-known/security.txt", rootUrl), "utf8");
 
     assert.equal(serverJson.version, corePkg.version);
@@ -284,6 +286,7 @@ test("{§release-candidate-graph} server.json, agent.json, and .well-known/secur
     assert.match(agentJson.id, /^[a-z][a-z0-9-]*$/u);
     assert.equal(agentJson.distribution?.npx?.package, "@plurnk/plurnk");
     assert.deepEqual(agentJson.distribution?.npx?.args, ["acp"]);
+    assert.match(composeYaml, new RegExp(`^\\s*image:\\s*ghcr\\.io/plurnk/plurnk-service:${coreMajor}\\s*$`, "mu"));
 
     assert.match(securityTxt, /^Contact:\s*https:\/\//mu);
     const expires = /^Expires:\s*(\S+)\s*$/mu.exec(securityTxt)?.[1] ?? "";

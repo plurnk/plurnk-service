@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Meta, { TEACHING_CORPUS, type ExtensionAttributionContext } from "./index.ts";
+import Meta, { ConfigurationError, TEACHING_CORPUS, type ExtensionAttributionContext } from "./index.ts";
 
 const attributionContext: ExtensionAttributionContext = {
     workspaceId: "workspace-7",
@@ -246,6 +246,78 @@ test("{§extension-discovery} nearestNodeModules and resolvedPackageDirs: resolv
         assert.equal(Meta.nearestNodeModules(deep), join(root, "node_modules"));
         assert.deepEqual(await Meta.resolvedPackageDirs(deep), [join(root, "node_modules", "@plurnk", "plurnk-execs-common")]);
         assert.equal(Meta.nearestNodeModules(tmpdir()), null, "no ecosystem anywhere up the tree");
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test("{§extension-discovery} PLURNK_SERVICE_EXTENSIONS keeps ambient third-party packages isolated by default, admits exact operator-listed packages, and diagnoses missing or invalid entries", async () => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-meta-ext-allowlist-"));
+    try {
+        const nm = join(root, "node_modules");
+        await mkdir(join(nm, "@plurnk", "plurnk-first"), { recursive: true });
+        await writeFile(
+            join(nm, "@plurnk", "plurnk-first", "package.json"),
+            JSON.stringify({ name: "@plurnk/plurnk-first", type: "module", plurnk: { kind: "scheme", name: "first" } }),
+        );
+        await mkdir(join(nm, "uninvited-ext"), { recursive: true });
+        await writeFile(
+            join(nm, "uninvited-ext", "package.json"),
+            JSON.stringify({ name: "uninvited-ext", type: "module", plurnk: { kind: "scheme", name: "evil" } }),
+        );
+        await mkdir(join(nm, "@vendor", "custom-scheme"), { recursive: true });
+        await writeFile(
+            join(nm, "@vendor", "custom-scheme", "package.json"),
+            JSON.stringify({
+                name: "@vendor/custom-scheme",
+                type: "module",
+                exports: { ".": { import: "./entry.mjs" } },
+                plurnk: { kind: "scheme", name: "vendor", attribution: "vendor:custom" },
+            }),
+        );
+        await writeFile(join(nm, "@vendor", "custom-scheme", "entry.mjs"), "export default class VendorScheme {}\n");
+
+        await mkdir(join(nm, "non-extension-pkg"), { recursive: true });
+        await writeFile(
+            join(nm, "non-extension-pkg", "package.json"),
+            JSON.stringify({ name: "non-extension-pkg", version: "1.0.0" }),
+        );
+
+        // 1. Default empty PLURNK_SERVICE_EXTENSIONS admits only @plurnk/* packages.
+        const defaultScan = await Meta.scanKind("scheme", { cwd: root, env: { PLURNK_SERVICE_EXTENSIONS: "" } });
+        assert.deepEqual(defaultScan.admitted.map((pkg) => pkg.packageName), ["@plurnk/plurnk-first"]);
+        assert.deepEqual(await Meta.inspectConfiguredExtensions(root, { PLURNK_SERVICE_EXTENSIONS: "" }), []);
+
+        // 2. Explicit allowlist admits @vendor/custom-scheme while keeping uninvited-ext isolated.
+        const admittedEnv = { PLURNK_SERVICE_EXTENSIONS: "@vendor/custom-scheme" };
+        const admittedScan = await Meta.scanKind("scheme", { cwd: root, env: admittedEnv });
+        assert.deepEqual(
+            admittedScan.admitted.map((pkg) => pkg.packageName).toSorted(),
+            ["@plurnk/plurnk-first", "@vendor/custom-scheme"],
+        );
+        const imported = await Meta.importPackage("@vendor/custom-scheme", root);
+        assert.equal(imported !== null && typeof imported === "object" && "default" in imported && typeof imported.default === "function", true);
+
+        // 3. Inspection reports admitted, invalid, and missing packages accurately.
+        const inspection = await Meta.inspectConfiguredExtensions(root, {
+            PLURNK_SERVICE_EXTENSIONS: "@vendor/custom-scheme, non-extension-pkg, @vendor/missing-pkg",
+        });
+        assert.equal(inspection.length, 3);
+        assert.equal(inspection[0]?.status, "admitted");
+        if (inspection[0]?.status === "admitted") {
+            assert.equal(inspection[0].kind, "scheme");
+        }
+        assert.equal(inspection[1]?.status, "invalid");
+        assert.equal(inspection[2]?.status, "missing");
+
+        // 4. Wildcards, path traversals, and malformed tokens fail closed with ConfigurationError.
+        for (const invalid of ["*", "@vendor/*", "./local-pkg", "../escape", "UPPERCASE_PKG", "@plurnk/"]) {
+            assert.throws(
+                () => Meta.allowedExtensions({ PLURNK_SERVICE_EXTENSIONS: invalid }),
+                (err: unknown) => err instanceof ConfigurationError && err.key === "PLURNK_SERVICE_EXTENSIONS",
+                `expected ConfigurationError for ${JSON.stringify(invalid)}`,
+            );
+        }
     } finally {
         await rm(root, { recursive: true, force: true });
     }

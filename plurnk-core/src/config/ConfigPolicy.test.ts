@@ -14,6 +14,7 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
         "PLURNK_SERVICE_DB_PATH",
         "PLURNK_SERVICE_STATE_ROOT",
         "PLURNK_SERVICE_AUTO_VACUUM",
+        "PLURNK_SERVICE_EXTENSIONS",
         "PLURNK_SERVICE_SQLITE_TIMEOUT_MS",
         "PLURNK_SERVICE_SQLITE_READERS",
         "PLURNK_SERVICE_SQLITE_JOURNAL_SIZE_LIMIT",

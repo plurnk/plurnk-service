@@ -34,6 +34,7 @@ import ServiceUpdater from "./server/ServiceUpdater.ts";
 import {
     loadPersistedServiceEntriesSync,
     resolveEffectiveEntries,
+    runBackupCli,
     runConfigCheck,
     runConfigEdit,
     runConfigSet,
@@ -235,7 +236,10 @@ export default class Service {
         ]);
         DaemonClass.validateConfiguration();
         DaemonClass.validateWorkspaceConfiguration();
-        await ServiceModules.validateConfiguration(workspacePaths(Service.#hostPaths, process.cwd()).configurationRoots.map(({ directory }) => directory));
+        await ServiceModules.validateConfiguration(
+            workspacePaths(Service.#hostPaths, process.cwd()).configurationRoots.map(({ directory }) => directory),
+            dirname(Service.#installedNodeModules()),
+        );
     }
 
     static async #ensureOperatorConfig(): Promise<void> {
@@ -881,6 +885,7 @@ export default class Service {
             operatorFiles: Service.#operatorFiles(),
             explicitFiles: Service.#envFileArgs().map(({ path }) => resolve(Service.#hostPaths.expandUserPath(path))),
             configFile: Service.#configFileArg(),
+            discoveryCwd: dirname(Service.#installedNodeModules()),
             entries: Service.#resolvedEntries(),
             assertRouteReady: (route, env, key) => Service.assertRouteReady(route, env, key),
             formatModelRoute: (route) => Service.#formatModelRoute(route),
@@ -950,6 +955,7 @@ export default class Service {
                 config: { type: "string" },
                 days: { type: "string" },
                 tz: { type: "string" },
+                force: { type: "boolean" },
                 json: { type: "boolean" },
                 workspace: { type: "string" },
                 requiem: { type: "boolean" },
@@ -1123,6 +1129,28 @@ export default class Service {
                 timeZone: typeof rawTz === "string" ? rawTz.trim() : undefined,
                 json: values.json === true,
             });
+        } else if (command === "backup") {
+            if (positionals.length < 2 || positionals.length > 3) {
+                Service.#die(64, `backup takes [<source.db>] <dest.db>\n\n${usage}`);
+            }
+            const sourceDbPath = positionals.length === 3
+                ? positionals[1]
+                : Service.#hostPaths.configuredDatabasePath();
+            const destDbPath = positionals.length === 3 ? positionals[2] : positionals[1];
+            const timeout = Service.#sqliteKnob("PLURNK_SERVICE_SQLITE_TIMEOUT_MS");
+            if (timeout !== undefined && timeout < 0) {
+                Service.#die(78, `PLURNK_SERVICE_SQLITE_TIMEOUT_MS must be a non-negative integer, got ${timeout}`);
+            }
+            handler = async () => {
+                runBackupCli({
+                    sourceDbPath,
+                    destDbPath,
+                    force: values.force === true,
+                    json: values.json === true,
+                    hostPaths: Service.#hostPaths,
+                    ...(timeout === undefined ? {} : { sqliteTimeoutMs: timeout }),
+                });
+            };
         } else if (command === "share") {
             if (positionals.length > 3) Service.#die(64, `unexpected arguments: ${positionals.slice(3).join(" ")}`);
             const workspace = values.workspace;

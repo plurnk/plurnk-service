@@ -510,7 +510,7 @@ export default class SchemeRegistry {
             // {§extension-discovery} — a multi-scheme package names each scheme's export (`plurnk.schemes[].export`);
             // absent = the classic single default export. A declared export that isn't a constructor
             // fails the boot hard — a manifest naming a missing class is a misdeclaration, not a skip.
-            const mod: unknown = await import(packageName);
+            const mod: unknown = await Meta.importPackage(packageName, cwd);
             const Handler = isRecord(mod) ? mod[exportName ?? "default"] : undefined;
             if (typeof Handler !== "function") throw new Error(`external scheme '${name}' (${packageName}): export '${exportName ?? "default"}' is not a constructor`);
             if (checksEnabled(Handler) && !Handler.enabled()) continue;

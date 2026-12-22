@@ -40,15 +40,6 @@ const resolveStageOneSystemRoot = ({
     return hasSystemRoot(defaultRoots);
 };
 
-const BIND_TIME_EXACT = new Set([
-    "PLURNK_HOST",
-    "PLURNK_PORT",
-    "PLURNK_SOCKET",
-    "PLURNK_SERVICE_DB_PATH",
-    "PLURNK_SERVICE_STATE_ROOT",
-    "PLURNK_SERVICE_AUTO_VACUUM",
-]);
-
 export interface EnvFileSpec {
     readonly path: string;
     readonly required: boolean;
@@ -377,7 +368,7 @@ export default class OperatorEnvCascade {
     pinBindTimeValues(): void {
         const pinned = new Map<string, PinnedValue>();
         const keys = new Set<string>([
-            ...BIND_TIME_EXACT,
+            ...OperatorConfig.BIND_TIME_KEYS,
             ...[...this.#defaultsMap.keys()].filter((k) => OperatorEnvCascade.isBindTimeKey(k)),
             ...Object.keys(this.#env).filter((k) => OperatorEnvCascade.isBindTimeKey(k)),
         ]);

@@ -127,6 +127,7 @@ const BIND_TIME_EXACT = new Set([
     "PLURNK_SERVICE_DB_PATH",
     "PLURNK_SERVICE_STATE_ROOT",
     "PLURNK_SERVICE_AUTO_VACUUM",
+    "PLURNK_SERVICE_EXTENSIONS",
 ]);
 
 const exists = async (path: string): Promise<boolean> => access(path, constants.F_OK)
@@ -139,6 +140,8 @@ const exists = async (path: string): Promise<boolean> => access(path, constants.
 // {§operator-config-precedence} — the user owns this one ordinary dotenv file.
 // Package defaults remain package-owned and are projected on demand.
 export default class OperatorConfig {
+    static readonly BIND_TIME_KEYS: ReadonlySet<string> = BIND_TIME_EXACT;
+
     static isBindTimeKey(key: string): boolean {
         return BIND_TIME_EXACT.has(key) || key.startsWith("PLURNK_SERVICE_SQLITE_") || key.startsWith("PLURNK_AUTH_");
     }

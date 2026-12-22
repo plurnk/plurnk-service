@@ -19,13 +19,13 @@ The package owns the authored defaults and exact membership below. Consumers own
 
 ## §extension-discovery 2. Installed Extension Discovery and Kinds
 
-Enumeration (`Meta.packageDirs`) is symlink-aware across Node's ancestor resolution chain; the nearest package with a given name wins, and `Meta.resolvedPackageDirs` narrows extension scans to `@plurnk/*` packages.
+Enumeration (`Meta.packageDirs`) is symlink-aware across Node's ancestor resolution chain; the nearest package with a given name wins, and `Meta.resolvedPackageDirs` narrows extension scans to first-party `@plurnk/*` packages plus exact third-party npm package names authorized in host-only `PLURNK_SERVICE_EXTENSIONS` (`Meta.allowedExtensions`, default empty; wildcards and relative paths fail closed with `ConfigurationError`).
 
 | Surface | Contract |
 | --- | --- |
-| Layer ownership | `plurnk-meta` owns Node package enumeration, first-party `@plurnk/*` admission, exact `kind` identity, and attribution normalization. Each kind's framework owns kind-field validation, deterministic ordering/collisions, and code loading. The composed host arbitrates cross-kind collisions. |
+| Layer ownership | `plurnk-meta` owns Node package enumeration, `@plurnk/*` + `PLURNK_SERVICE_EXTENSIONS` package admission (`Meta.isAdmittedExtensionPackage`), operator extension inspection (`Meta.inspectConfiguredExtensions`), package import resolution (`Meta.importPackage` / `Meta.importPackageFromDir`), exact `kind` identity, and attribution normalization. Each kind's framework owns kind-field validation, deterministic ordering/collisions, and code loading. The composed host arbitrates cross-kind collisions. |
 | `plurnk.kind` values | `"exec"` (`runtimes[]` or `runtimesModule`), `"mimetype"` (`handlers[]`), `"module"` (optional `export` subpath defaulting to `"./module"`), `"provider"` (singular `name`), `"scheme"` (`schemes[]` or singular `name` shorthand). |
-| Manifest read (`Meta.readManifest(dir, kind?)`) | Reads `package.json#plurnk` for `@plurnk/*` packages (`packageName` = npm `name`). Returns `null` for missing/malformed manifests, non-objects, non-`@plurnk/*` or unnamed packages, absent declarations, or other kinds; propagates `AbortSignal` aborts. |
+| Manifest read (`Meta.readManifest(dir, kind?)`) | Reads `package.json#plurnk` for `@plurnk/*` packages and packages listed in `PLURNK_SERVICE_EXTENSIONS` (`packageName` = npm `name`). Returns `null` for missing/malformed manifests, non-objects, unadmitted or unnamed packages, absent declarations, or other kinds; propagates `AbortSignal` aborts. |
 | Attribution (`plurnk.attribution` / `attributions(context)`) | Static `plurnk.attribution` (`string \| string[] \| null`) and optional synchronous runtime `attributions({ workspaceId, sessionId, primarySessionId, loop, turn, attempt })` normalize via `Meta.normalizeAttribution` / `Meta.runtimeAttribution` into readonly ordered lists (`packageAttributions`). Tags starting with `@plurnk/` are reserved to `@plurnk/*` packages; malformed declarations or thrown functions fail at the package boundary. The host flattens, deduplicates, and sorts tags as an opaque folksonomy. |
 
 ## §env-knob 3. Environment Knobs, Resource Projection, and Error Detail

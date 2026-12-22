@@ -1,8 +1,10 @@
 // {§operator-config-precedence} {§share}
 // `plurnk-service` CLI subcommands for configuration inspection/mutation, forensic share, and requiem interviews.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { isRecord } from "@plurnk/plurnk-contracts";
+import Meta, { ConfigurationError } from "@plurnk/plurnk-meta";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { SqlRiteSync } from "@possumtech/sqlrite";
 import { parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute, type ProviderSpec } from "@plurnk/plurnk-providers";
@@ -202,10 +204,18 @@ export const runConfigStatus = async (args: {
     readonly operatorFiles: readonly string[];
     readonly explicitFiles: readonly string[];
     readonly configFile: string | null;
+    readonly discoveryCwd: string;
     readonly entries: readonly ResolvedCliConfigEntry[];
     readonly assertRouteReady: (route: ProviderSpec, env: NodeJS.ProcessEnv, key: "PLURNK_MODEL" | "PLURNK_MODEL_CHILD") => void;
     readonly formatModelRoute: (route: ProviderSpec | null) => string;
 }): Promise<void> => {
+    const extensions = await args.diagnostics.capture("extensions", () =>
+        Meta.inspectConfiguredExtensions(args.discoveryCwd, process.env)) ?? [];
+    for (const entry of extensions) {
+        if (entry.status === "missing" || entry.status === "invalid") {
+            args.diagnostics.record("extensions", new ConfigurationError("PLURNK_SERVICE_EXTENSIONS", entry.detail));
+        }
+    }
     const aliases = await args.diagnostics.capture("model-aliases", () => parseAliasesFromEnv());
     const active = await args.diagnostics.capture("model", () => resolveActiveRoute());
     const child = await args.diagnostics.capture("model-child", () => resolveChildRoute());
@@ -241,6 +251,7 @@ export const runConfigStatus = async (args: {
             launchd: launchdAgent,
             model: modelText,
             declaredAliases: aliases === null ? null : aliases.map(({ alias }) => alias),
+            extensions,
             templates: {
                 installGuide: Paths.installGuide,
                 systemdUnit: Paths.systemdUnit,
@@ -277,6 +288,13 @@ export const runConfigStatus = async (args: {
             "  service tier (plurnk.db + encrypted secrets)",
             `model: ${modelText}`,
             `declared aliases: ${aliases === null ? "unavailable" : aliases.length === 0 ? "none" : aliases.map(({ alias }) => alias).join(", ")}`,
+            ...(extensions.length === 0
+                ? []
+                : [
+                    `extensions: ${extensions.map((entry) => entry.status === "admitted"
+                        ? `${entry.packageName} (${entry.kind})`
+                        : `${entry.packageName} (${entry.status})`).join(", ")}`,
+                ]),
             `database: ${args.dbPath}`,
             ...(overridden.length === 0
                 ? ["overrides: none"]
@@ -428,6 +446,115 @@ export const runUsageCli = async (args: {
     } else {
         process.stdout.write(`${formatServiceUsageReport(status)}\n`);
     }
+};
+
+// {§share} {§installation} Permission-hardened (`0600`), WAL-consistent online `VACUUM INTO` database backup.
+export interface BackupResult {
+    readonly source: string;
+    readonly destination: string;
+    readonly bytes: number;
+    readonly mode: "0600";
+    readonly integrity: "ok";
+    readonly externalFiles: readonly string[];
+    readonly stateDir: string;
+}
+
+export const runBackupCli = (args: {
+    readonly sourceDbPath: string;
+    readonly destDbPath: string;
+    readonly force: boolean;
+    readonly json: boolean;
+    readonly hostPaths: HostPaths;
+    readonly sqliteTimeoutMs?: number;
+}): BackupResult => {
+    const source = resolve(args.hostPaths.expandUserPath(args.sourceDbPath));
+    const destination = resolve(args.hostPaths.expandUserPath(args.destDbPath));
+    if (!existsSync(source)) {
+        throw new Error(`no database at ${source}`);
+    }
+    const sourceReal = realpathSync(source);
+    if (
+        destination === source
+        || destination === `${source}-wal`
+        || destination === `${source}-shm`
+        || (existsSync(destination) && realpathSync(destination) === sourceReal)
+    ) {
+        throw new Error(`backup destination ${destination} must differ from source database ${source}`);
+    }
+    if (existsSync(destination)) {
+        if (statSync(destination).isDirectory()) {
+            throw new Error(`backup destination ${destination} is a directory; pass a target .db file path`);
+        }
+        if (!args.force) {
+            throw new Error(`${destination} already exists (pass --force to overwrite)`);
+        }
+    }
+    const parent = dirname(destination);
+    mkdirSync(parent, { recursive: true, mode: 0o700 });
+    const stageDir = mkdtempSync(join(parent, ".plurnk-backup-"));
+    chmodSync(stageDir, 0o700);
+    const stageFile = join(stageDir, "backup.db");
+    try {
+        const backupSqlDir = join(import.meta.dirname, "backup");
+        const db = new SqlRiteSync({
+            path: source,
+            dir: [backupSqlDir],
+            ...(args.sqliteTimeoutMs === undefined ? {} : { timeout: args.sqliteTimeoutMs }),
+        });
+        try {
+            db.backup_snapshot.run({ path: stageFile });
+        } finally {
+            db.close();
+        }
+        chmodSync(stageFile, 0o600);
+        const verifyDb = new SqlRiteSync({
+            path: stageFile,
+            readOnly: true,
+            dir: [backupSqlDir],
+        });
+        try {
+            const row = verifyDb.backup_quick_check.get<Record<string, unknown>>({});
+            const status = isRecord(row) ? row.quick_check : undefined;
+            if (status !== "ok") {
+                throw new Error(`backup integrity check failed on ${stageFile}: ${JSON.stringify(status ?? "unknown")}`);
+            }
+        } finally {
+            verifyDb.close();
+        }
+        renameSync(stageFile, destination);
+        chmodSync(destination, 0o600);
+    } finally {
+        rmSync(stageDir, { recursive: true, force: true });
+    }
+    const bytes = statSync(destination).size;
+    const secretStore = new ServiceSecretStore(args.hostPaths);
+    const externalFiles = [
+        args.hostPaths.configFile,
+        args.hostPaths.localConfigFile,
+        secretStore.filePath,
+        secretStore.keyPath,
+    ].filter((filePath) => existsSync(filePath));
+    const result: BackupResult = {
+        source,
+        destination,
+        bytes,
+        mode: "0600",
+        integrity: "ok",
+        externalFiles,
+        stateDir: args.hostPaths.stateDir,
+    };
+    if (args.json) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    } else {
+        process.stdout.write(`backup: ${destination} (${bytes} bytes, mode 0600, integrity ok)\n`);
+        const externalDetail = externalFiles.length > 0
+            ? `${externalFiles.join(", ")}; module state under ${args.hostPaths.stateDir}`
+            : `operator .env and encrypted secrets under ${args.hostPaths.stateDir}`;
+        process.stderr.write(
+            `backup: project files and external state (${externalDetail}) live outside plurnk.db and back up separately.\n`,
+        );
+    }
+    return result;
 };
 
 // {§host-resource-cache} Offline operator prebuild/validation for the shared read-only host.db cache (#1712).

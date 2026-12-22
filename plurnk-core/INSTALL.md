@@ -23,11 +23,21 @@ Templates ship in `@plurnk/plurnk-service` (`plurnk-service config` prints their
 | Linux / WSL2 user unit (`~/.config/systemd/user/plurnk.service`) | Inherits `0600` `~/.config/environment.d/*.conf` or uses encrypted `config-secrets.enc`. Run `loginctl enable-linger "$USER"` to survive logout. |
 | Socket activation & idle exit (`~/.config/systemd/user/plurnk.socket`) | Enable `plurnk.socket` (`LISTEN_FDS=1` fd 3) and set `PLURNK_SERVICE_IDLE_EXIT_SEC` (e.g. `300`) to checkpoint WAL and exit `0` when quiescent (`GET /quiescence`); pending `review` proposals and `question` gates persist. `PLURNK_SERVICE_IDLE_SCHEDULE_MODE=hold` keeps the daemon resident for armed schedules (`delegate` exits beyond `PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC` and publishes `nextWakeAt`). |
 | macOS `launchd` user agent (`~/Library/LaunchAgents/plurnk.plist`) | Copy `plurnk.plist` to `~/Library/LaunchAgents/` and load with `launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/plurnk.plist`. Store API keys via `plurnk-service config set <KEY>`, as `launchd` does not read `~/.zprofile`. |
-| Hot-reload vs. restart | `.env`, `.env.local`, `conf.d`, and `--config` reload automatically at turn/capability/`/health` boundaries or via `plurnk-service reload` (`SIGHUP`). Bind-time and storage keys (`PLURNK_HOST`, `PLURNK_PORT`, `PLURNK_SOCKET`, `PLURNK_SERVICE_DB_PATH`, `PLURNK_SERVICE_STATE_ROOT`, `PLURNK_SERVICE_AUTO_VACUUM`, `PLURNK_SERVICE_SQLITE_*`, `PLURNK_AUTH_*`) require `restart`. |
+| Hot-reload vs. restart | `.env`, `.env.local`, `conf.d`, and `--config` reload automatically at turn/capability/`/health` boundaries or via `plurnk-service reload` (`SIGHUP`). Bind-time and storage keys (`PLURNK_HOST`, `PLURNK_PORT`, `PLURNK_SOCKET`, `PLURNK_SERVICE_DB_PATH`, `PLURNK_SERVICE_STATE_ROOT`, `PLURNK_SERVICE_AUTO_VACUUM`, `PLURNK_SERVICE_EXTENSIONS`, `PLURNK_SERVICE_SQLITE_*`, `PLURNK_AUTH_*`) require `restart`. |
 | Network & Unix socket exposure | Bind a local proxy socket with `PLURNK_SOCKET=/path/to/plurnk.sock`, or set `PLURNK_HOST=0.0.0.0` on a trusted LAN. Front untrusted networks with a TLS authenticating proxy (Caddy, `oauth2-proxy`, Cloudflare Access, Authelia, Tailscale Serve, or [`plurnk.nginx.conf`](./plurnk.nginx.conf)) and/or `PLURNK_AUTH_ISSUER` + `PLURNK_AUTH_CLIENT_ID` + `PLURNK_AUTH_USERS`. `/health` returns `200` `{"status":"pass"}` (`503` while starting). |
 | Low-memory hosts | `plurnk.service` sets `NODE_OPTIONS=--max-semi-space-size=4` and `MALLOC_ARENA_MAX=2`; idle workspaces cool under `PLURNK_SERVICE_WORKSPACE_WARM_{MS,MAX}`. On tightly constrained hosts, add `--max-old-space-size=128` and `PLURNK_SERVICE_SQLITE_WORKER=0` (requires `PLURNK_SERVICE_SQLITE_READERS=0`). |
-| OCI / Docker (`Dockerfile`, `docker-compose.yml`) | `docker compose up -d --build` binds `127.0.0.1:1066`, persists state under `/var/lib/plurnk`, mounts projects under `/workspaces`, and sets `PLURNK_SERVICE_UPDATEABLE=0` and `PLURNK_SERVICE_ROOTS=project,plurnk,global,system`. Mount drop-ins at `/etc/xdg/plurnk/{conf.d,mcp.d}` and pass secrets via `PLURNK_PROVIDERS_PROVIDER_<ID>_API_KEY_FILE=/run/secrets/<name>` or `plurnk-service config set <KEY>`. |
-| Package managers & ACPv2 clients | Install via `brew install plurnk/tap/plurnk` (`brew services start plurnk`), Arch/AUR (`PREFIX=/usr DESTDIR="$pkgdir"`), or Dev Containers (`devcontainer/plurnk`). Any ACPv2 client or editor (Zed, `@agentclientprotocol/sdk`, or `plurnk acp` over `stdio`) connects to `/acp`. |
+| OCI / Docker (`Dockerfile`, `docker-compose.yml`) | `docker compose up -d` runs `ghcr.io/plurnk/plurnk-service:14` (`--build` builds locally), binds `127.0.0.1:1066`, persists state under `/var/lib/plurnk`, mounts projects under `/workspaces`, and sets `PLURNK_SERVICE_UPDATEABLE=0` and `PLURNK_SERVICE_ROOTS=project,plurnk,global,system`. Mount drop-ins at `/etc/xdg/plurnk/{conf.d,mcp.d}` and pass secrets via `PLURNK_PROVIDERS_PROVIDER_<ID>_API_KEY_FILE=/run/secrets/<name>` or `plurnk-service config set <KEY>`. |
+| Package managers & ACPv2 clients | Install via `brew install plurnk/tap/plurnk` (`brew services start plurnk`), Arch/AUR (`PREFIX=/usr DESTDIR="$pkgdir"`), or Dev Containers (`ghcr.io/plurnk/devcontainer-features/plurnk:14`). Any ACPv2 client or editor (Zed, `@agentclientprotocol/sdk`, or `plurnk acp` over `stdio`) connects to `/acp`. |
+
+### Cluster orchestrators (Kubernetes, Nomad, Swarm)
+
+`ghcr.io/plurnk/plurnk-service` publishes multi-arch (`linux/amd64`, `linux/arm64`) OCI images speaking standard HTTP/WebSocket probes without a bespoke Helm chart:
+
+| Concern | Requirement |
+| --- | --- |
+| Single-writer SQLite WAL | Run one exclusive writer per `plurnk.db`: use a `StatefulSet` with `replicas: 1` (or a `Deployment` with `strategy.type: Recreate`) backed by `ReadWriteOnce` block/NVMe storage mounted at `/var/lib/plurnk`. Never use `RollingUpdate` writer overlap or share one `plurnk.db` across pods over `ReadWriteMany` NFS/SMB. |
+| Probes & graceful WAL shutdown | Point startup/readiness probes at unauthenticated `GET /health` (`200` `{"status":"pass"}`, `503` while starting) and optional drain checks at authenticated `GET /quiescence`. Set `terminationGracePeriodSeconds` strictly above `PLURNK_SERVICE_STOP_TIMEOUT_MS` (default `30000` ms, e.g. `45` seconds) so active turns park and the final SQLite WAL `TRUNCATE` checkpoint finishes before `SIGKILL`. |
+| Horizontal scale | Scale horizontally by sharding workspaces or tenants across independent `plurnk-service` pods (each owning its own `ReadWriteOnce` `plurnk.db`), federated across pods and gateways over `/acp`, `/mcp`, and `GET /notifications`. |
 
 ### XDG & discovery paths
 
@@ -72,21 +82,13 @@ Host TLS CAs (`NODE_USE_SYSTEM_CA=0` opts out), `NODE_EXTRA_CA_CERTS`, and `HTTP
 
 ## Backup and restore
 
-Snapshot `plurnk.db` safely while running or stopped using SQLite `VACUUM INTO` (never copy `.db` without consistent WAL handling):
+Snapshot `plurnk.db` safely while running or stopped using `plurnk-service backup` (which performs an atomic `0600` SQLite `VACUUM INTO` snapshot plus `PRAGMA quick_check` verification; never copy `.db` directly without WAL handling):
 
 ```sh
-(
-  umask 077
-  node --input-type=module -e '
-    import { DatabaseSync } from "node:sqlite";
-    const db = new DatabaseSync(process.argv[1], { readOnly: true });
-    try { db.prepare("VACUUM INTO ?").run(process.argv[2]); }
-    finally { db.close(); }
-  ' "${XDG_DATA_HOME:-$HOME/.local/share}/plurnk/plurnk.db" "$HOME/plurnk-backup.db"
-)
+plurnk-service backup ~/plurnk-backup.db   # or: plurnk daemon backup ~/plurnk-backup.db (--force overwrites, --json emits JSON)
 ```
 
-- **Restore:** `plurnk-service stop`, move the old `.db`, `-wal`, and `-shm` files aside together, place the backup at `PLURNK_SERVICE_DB_PATH`, and start the same or newer version. Project files, `.env`, `config-secrets.enc`, and encrypted MCP secrets/OAuth grants live outside `plurnk.db` and back up separately; armed schedules rearm from the present.
+- **Restore:** `plurnk-service stop`, move the old `.db`, `-wal`, and `-shm` files aside together, place the backup at `PLURNK_SERVICE_DB_PATH`, and start the same or newer version. Project files, `.env`, `config-secrets.enc` (and `.config-key`), and encrypted MCP secrets/OAuth grants live outside `plurnk.db` and back up separately; armed schedules rearm from the present.
 - **Durability, vacuum & retention:** `PLURNK_SERVICE_SQLITE_SYNCHRONOUS` defaults to `NORMAL` (`FULL` syncs every commit); `PLURNK_SERVICE_AUTO_VACUUM` defaults to `incremental` (`none` keeps freed pages in-file; changes rewrite the DB on next start). `PLURNK_SERVICE_RETAIN_*` expires old packet/call/stream payloads while preserving messages, receipts, and accounting. `plurnk-service share` exports diagnostic digests, not restorable backups.
 
 ## Manual and shell completions
@@ -108,4 +110,4 @@ Relative to `$(npm root -g)/@plurnk/plurnk-service`:
 | Session model, effort, child model | Persisted per session (`/model`, `/effort`, `/child`). |
 | Functionality (`mcp`, `skills`, `personas`, `schedule`, `members`, `env`) | Managed at service, workspace, and session (`env`) scopes (`list`, `discover`, `add`, `replace`, `enable`, `disable`, `remove`). Whole definitions override lower layers: `session` (`env`) > `workspace` > `service` > `PLURNK_<FAMILY>_<alias>` env > project `.agents/` > `$XDG_CONFIG_HOME/plurnk/` > `$XDG_CONFIG_HOME/agents/` > `~/.agents/` > `$XDG_CONFIG_DIRS/`. Outbound MCP supports interactive OAuth and encrypted per-server secrets at both service and workspace scope. |
 | Proposals & permissions | `PLURNK_SERVICE_PROPOSALS` (plus per-workspace policy and standing `allow_always` / `reject_always` rules), `PLURNK_SERVICE_EFFECT_{HOST,READ,PURE}`, and `PLURNK_SERVICE_HOST_EFFECT_BURST_{MAX,WINDOW_SEC,RESET_SEC}`. |
-| Extensions & integrations | ACPv2 `/acp` clients, `/mcp` hosts, `/notifications` SSE consumers, and first-party `@plurnk/*` extensions and modules ([ARCHITECTURE.md § Extensibility](https://github.com/plurnk/plurnk-service/blob/main/ARCHITECTURE.md#extensibility)). |
+| Extensions & integrations | ACPv2 `/acp` clients, `/mcp` hosts, `/notifications` SSE consumers, first-party `@plurnk/*` extensions/modules, and operator-authorized third-party extension packages listed in host-only `PLURNK_SERVICE_EXTENSIONS` ([ARCHITECTURE.md § Extensibility](https://github.com/plurnk/plurnk-service/blob/main/ARCHITECTURE.md#extensibility)). |

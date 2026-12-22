@@ -88,11 +88,15 @@ for (const dir of dirs) {
 
 if (dirs.includes("plurnk-core")) {
     const coreManifest = manifests.get("plurnk-core");
+    const coreMajor = String(coreManifest.version ?? "").split(".")[0];
     const serverJsonPath = path.join(root, "server.json");
     const agentJsonPath = path.join(root, "agent.json");
+    const composePath = path.join(root, "docker-compose.yml");
     const securityTxtPath = path.join(root, ".well-known", "security.txt");
     const serverJson = JSON.parse(await readFile(serverJsonPath, "utf8"));
     const agentJson = JSON.parse(await readFile(agentJsonPath, "utf8"));
+    let composeYaml = await readFile(composePath, "utf8");
+    const expectedComposeImage = `ghcr.io/plurnk/plurnk-service:${coreMajor}`;
     if (values.write) {
         serverJson.version = coreManifest.version;
         if (Array.isArray(serverJson.packages)) {
@@ -103,8 +107,17 @@ if (dirs.includes("plurnk-core")) {
             }
         }
         agentJson.version = coreManifest.version;
+        composeYaml = composeYaml.replace(
+            /^(\s*image:\s*)ghcr\.io\/plurnk\/plurnk-service:\S+/mu,
+            `$1${expectedComposeImage}`,
+        );
         await writeFile(serverJsonPath, `${JSON.stringify(serverJson, null, 4)}\n`);
         await writeFile(agentJsonPath, `${JSON.stringify(agentJson, null, 4)}\n`);
+        await writeFile(composePath, composeYaml);
+    }
+    const composeImageMatch = /^\s*image:\s*(ghcr\.io\/plurnk\/plurnk-service:\S+)\s*$/mu.exec(composeYaml);
+    if (composeImageMatch?.[1] !== expectedComposeImage) {
+        violations.push(`docker-compose.yml: image must match plurnk-core major (${expectedComposeImage}); got ${JSON.stringify(composeImageMatch?.[1] ?? null)}`);
     }
     if (serverJson.version !== coreManifest.version) {
         violations.push(`server.json: version must match plurnk-core (${coreManifest.version}); got ${JSON.stringify(serverJson.version ?? null)}`);
