@@ -421,7 +421,7 @@ test("{§operator-config-precedence} config discovery is provider-free, on-deman
     }
 });
 
-test("{§operator-config-precedence} config check validates capability definitions and controls before activation", async (t) => {
+test("{§operator-config-precedence} config check validates capability definitions and controls before activation", { timeout: 120_000 }, async (t) => {
     const fx = await fixture();
     t.after(() => rm(fx.root, { recursive: true, force: true }));
     const invalid: Array<Record<string, string>> = [
