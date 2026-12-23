@@ -2,7 +2,7 @@ import test, { describe, it } from "node:test";
 import { htmlToMarkdown } from "./htmlToMarkdown.ts";
 import assert from "node:assert/strict";
 import TextHtml from "./TextHtml.ts";
-import { parseHTML } from "linkedom";
+import { JSDOM } from "jsdom";
 import { domToMarkdown } from "./domToMarkdown.ts";
 import { assertQueryEvidenceConformance } from "@plurnk/plurnk-mimetypes/conformance";
 import { TextCoordinates } from "@plurnk/plurnk-mimetypes";
@@ -386,7 +386,7 @@ describe("{§html-readable-text} content is the page's reading Markdown, never r
         assert.ok(/(^|\n)#{1,6} /.test(md), "ATX heading marker present");
         assert.ok(md.includes("First list item"), "list content present");
         assert.ok(/(^|\n)-\s+/.test(md), "markdown bullet marker present");
-        assert.ok(md.includes("[ExampleLink](https://example.com)"), "markdown link present");
+        assert.ok(md.includes("[ExampleLink](https://example.com/)"), "markdown link present");
     });
 
     it("{§html-readable-text} wraps projected prose at the configured default", () => {
@@ -465,8 +465,12 @@ describe("{§mimetype-content} toText is the raw markup; the projection is conte
 
 
 const md = (html: string): string => {
-    const { document } = parseHTML(`<html><body>${html}</body></html>`);
-    return domToMarkdown(document.documentElement);
+    const dom = new JSDOM(`<html><body>${html}</body></html>`);
+    try {
+        return domToMarkdown(dom.window.document.documentElement);
+    } finally {
+        dom.window.close();
+    }
 };
 
 test("{§html-readable-text} prose escaping never fabricates markdown structure", () => {
