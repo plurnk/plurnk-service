@@ -56,7 +56,7 @@ const makePolicy = (overrides = {}) => ({
                 ref: "main",
                 pinned: "537c03d0815f422ce2b347651185164d53abbd32",
                 disposition: "implementing",
-                issue: "https://github.com/plurnk/plurnk-service/issues/663",
+                issue: "https://repo.possumtech.com/plurnk/plurnk-service/issues/1785",
                 verifiedAt: "2026-12-17",
                 budgetDays: 14,
             },
@@ -83,7 +83,7 @@ const makePolicy = (overrides = {}) => ({
                 tagPrefix: "schema-v2.",
                 pinned: "schema-v2.0.0-beta.8",
                 disposition: "implementing",
-                issue: "https://github.com/plurnk/plurnk-service/issues/667",
+                issue: "https://repo.possumtech.com/plurnk/plurnk-service/issues/1786",
                 verifiedAt: "2026-12-17",
                 budgetDays: 14,
             },
@@ -177,7 +177,7 @@ test("{§standards-watcher} evaluateStandardsLocal enforces schema, freshness bu
     assert.ok(witnessViolations.some((v) => v.includes("nonexistent-tag")));
     assert.ok(witnessViolations.some((v) => v.includes("missing/file.test.ts")));
     assert.ok(witnessViolations.some((v) => v.includes("40-hex commit SHA")));
-    assert.ok(witnessViolations.some((v) => v.includes("canonical GitHub issue URL")));
+    assert.ok(witnessViolations.some((v) => v.includes("canonical Forge issue URL")));
     assert.ok(witnessViolations.some((v) => v.includes("must start with 'schema-v2.'")));
     assert.ok(witnessViolations.some((v) => v.includes("non-empty rationale")));
     assert.ok(witnessViolations.some((v) => v.includes("non-empty reevaluateOn")));

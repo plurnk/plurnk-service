@@ -151,8 +151,7 @@ const syncOneDistroRepo = async ({
 
     const origin = (await run("git", ["remote", "get-url", "origin"], targetRoot)).trim();
     const expectedOrigin = canonicalForgeOrigin(repo);
-    const expectedHttps = `https://github.com/plurnk/${repo}.git`;
-    if (origin !== expectedOrigin && origin !== expectedHttps) {
+    if (origin !== expectedOrigin) {
         throw new Error(`${repo}: noncanonical origin ${origin} (expected ${expectedOrigin})`);
     }
     const dirty = (await run("git", ["status", "--porcelain"], targetRoot)).trim();
@@ -192,16 +191,8 @@ const syncOneDistroRepo = async ({
     }
 
     await run("git", ["push", "origin", "main"], targetRoot);
-    let hasGitea = false;
-    try {
-        const giteaUrl = (await run("git", ["remote", "get-url", "gitea"], targetRoot)).trim();
-        hasGitea = giteaUrl.length > 0;
-    } catch {
-        hasGitea = false;
-    }
-    if (hasGitea) {
-        await run("git", ["push", "--no-verify", "gitea", "origin/main:refs/heads/main"], targetRoot);
-    }
+    // {§release-finalization}: the canonical push owns verification; the public mirror follows it.
+    await run("git", ["push", "--no-verify", "github", "origin/main:refs/heads/main"], targetRoot);
     return { repo, version, sha256, updated: true };
 };
 

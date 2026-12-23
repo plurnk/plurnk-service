@@ -53,10 +53,9 @@ test("{§release-finalization} missing or ambiguous package release notes fail q
     await assert.rejects(packageReleaseNotes(record, async () => { throw failure; }), (cause) => cause === failure);
 });
 
-const finalizationFixture = ({ tag = false, release = false, registry = "1.2.3", remoteTag, permission = true, releaseTag = "v1.2.3" } = {}) => {
+const finalizationFixture = ({ tag = false, release = false, registry = "1.2.3", remoteTag, remoteTags = { origin: remoteTag, github: remoteTag }, permission = true, releaseTag = "v1.2.3", mirrorMain = COMMIT } = {}) => {
     const calls = [];
     const manifest = { name: "@plurnk/plurnk-service", version: "1.2.3" };
-    let originTag = remoteTag;
     const run = async (command, args) => {
         calls.push([command, ...args]);
         const line = args.join(" ");
@@ -67,20 +66,23 @@ const finalizationFixture = ({ tag = false, release = false, registry = "1.2.3",
             if (args[1] === "create") { release = true; return `https://github.com/plurnk/plurnk-service/releases/tag/${releaseTag}`; }
         }
         if (command === "git") {
-            if (line === "remote get-url origin") return "git@github.com:plurnk/plurnk-service.git";
+            if (line === "remote get-url origin") return "ssh://git@ssh.possumtech.com/plurnk/plurnk-service.git";
+            if (line === "remote get-url github") return "git@github.com:plurnk/plurnk-service.git";
             if (args[0] === "show") return JSON.stringify(manifest);
             if (args[0] === "rev-parse") return args[1].endsWith("^{commit}") ? COMMIT : "b".repeat(40);
             if (line === `tag --list ${releaseTag}`) return tag ? releaseTag : "";
             if (args[0] === "ls-remote") {
                 if (args.includes("refs/heads/main")) {
+                    if (args[1] === "github") return mirrorMain ? `${mirrorMain}\trefs/heads/main` : "";
                     return `${COMMIT}\trefs/heads/main`;
                 }
-                return originTag ? `${originTag}\trefs/tags/${releaseTag}` : "";
+                return remoteTags[args[1]] ? `${remoteTags[args[1]]}\trefs/tags/${releaseTag}` : "";
             }
             if (args[0] === "tag" && args[1] === "-s") { tag = true; return ""; }
             if (args[0] === "fetch") return "";
             if (args[0] === "push") {
-                originTag = "b".repeat(40);
+                if (args.some((arg) => arg.endsWith(":refs/heads/main"))) { mirrorMain = COMMIT; return ""; }
+                remoteTags[args.includes("origin") ? "origin" : "github"] = "b".repeat(40);
                 return "";
             }
             if (args[0] === "verify-commit" || args[0] === "verify-tag" || args[0] === "merge-base") return "";
@@ -95,19 +97,50 @@ test("{§release-finalization} release hosting refuses missing GitHub write auth
     await assert.rejects(assertReleaseHosting("/release-fixture", "plurnk-service", run), /GitHub.*write/);
 });
 
-test("{§release-finalization} finalization signs the exact published commit, pushes the tag to origin, then creates a verified-tag release", async () => {
+test("{§release-finalization} finalization signs the exact published commit, pushes tags, then creates a verified-tag release", async () => {
     const { calls, run, options } = finalizationFixture();
     await finalizeRelease(options, run);
     const sign = calls.findIndex((c) => c[0] === "git" && c[1] === "tag" && c[2] === "-s");
     assert.ok(sign >= 0);
     assert.ok(calls[sign].includes(COMMIT));
     const origin = calls.findIndex((c) => c.includes("push") && c.includes("origin"));
+    const mirror = calls.findIndex((c) => c.includes("push") && c.includes("github"));
     const create = calls.findIndex((c) => c[0] === "gh" && c[2] === "create");
-    assert.ok(sign < origin && origin < create);
+    assert.ok(sign < origin && origin < mirror && mirror < create);
     assert.ok(calls[create].includes("--verify-tag"));
     assert.ok(calls[create].includes(options.notes));
     assert.ok(!calls.some((c) => c[0] === "npm" && c.includes("publish")));
     assert.ok(!calls.some((c) => c.includes("--force")));
+});
+
+test("{§release-finalization} finalization brings a stale mirror's main to the canonical main before any record, and leaves a current one alone", async () => {
+    for (const mirrorMain of ["e".repeat(40), ""]) {
+        const { calls, run, options } = finalizationFixture({ mirrorMain });
+        await finalizeRelease(options, run);
+        const carry = calls.findIndex((c) => c[0] === "git" && c[1] === "push" && c.includes(`${COMMIT}:refs/heads/main`));
+        const create = calls.findIndex((c) => c[0] === "gh" && c[2] === "create");
+        assert.ok(carry >= 0 && carry < create, `the mirror is carried before the record (${mirrorMain || "missing"})`);
+        assert.deepEqual(calls[carry], ["git", "push", "--no-verify", "github", `${COMMIT}:refs/heads/main`]);
+        assert.ok(!calls.some((c) => c.includes("--force")));
+    }
+    const current = finalizationFixture();
+    await finalizeRelease(current.options, current.run);
+    assert.ok(!current.calls.some((c) => c[1] === "push" && c.some((arg) => arg.endsWith(":refs/heads/main"))), "a current mirror is not pushed");
+});
+
+test("{§release-finalization} a mirror that cannot fast-forward stops publication with no record written", async () => {
+    const { calls, run, options } = finalizationFixture({ mirrorMain: "e".repeat(40) });
+    await assert.rejects(finalizeRelease(options, async (cmd, args, root) => {
+        if (cmd === "git" && args[0] === "push" && args.some((arg) => arg.endsWith(":refs/heads/main"))) throw new Error("rejected: non-fast-forward");
+        return run(cmd, args, root);
+    }), /non-fast-forward/);
+    assert.ok(!calls.some((c) => c[0] === "gh" && c[2] === "create"));
+    const silentMirror = finalizationFixture({ mirrorMain: "e".repeat(40) });
+    await assert.rejects(finalizeRelease(silentMirror.options, async (cmd, args, root) => {
+        if (cmd === "git" && args[0] === "push" && args.some((arg) => arg.endsWith(":refs/heads/main"))) return "";
+        return silentMirror.run(cmd, args, root);
+    }), /mirror main is/);
+    assert.ok(!silentMirror.calls.some((c) => c[0] === "gh" && c[2] === "create"));
 });
 
 test("{§release-finalization} repair requires an existing signed tag, not today's HEAD", async () => {
@@ -144,12 +177,18 @@ test("{§release-finalization} repeating finalization keeps tags and existing re
     assert.ok(!calls.some((c) => c.includes("push") || c.includes("create") || c.includes("edit") || c.includes("-s")));
 });
 
-test("{§release-finalization} repair pushes only a missing origin tag, retaining verification", async () => {
-    for (const remoteTag of [undefined, "b".repeat(40)]) {
-        const { run, options, calls } = finalizationFixture({ tag: true, remoteTag });
+test("{§release-finalization} repair pushes only missing tags, retaining verification on both remotes", async () => {
+    for (const missing of ["origin", "github", undefined]) {
+        const remoteTags = { origin: "b".repeat(40), github: "b".repeat(40) };
+        if (missing !== undefined) delete remoteTags[missing];
+        const { run, options, calls } = finalizationFixture({ tag: true, remoteTags });
         await finalizeRelease({ ...options, commit: undefined }, run);
         const pushes = calls.filter((c) => c.includes("push"));
-        assert.deepEqual(pushes, remoteTag === undefined ? [["git", "push", "origin", "refs/tags/v1.2.3"]] : []);
+        assert.deepEqual(pushes, missing === undefined ? [] : [
+            missing === "origin"
+                ? ["git", "push", "origin", "refs/tags/v1.2.3"]
+                : ["git", "push", "--no-verify", "github", "refs/tags/v1.2.3"],
+        ]);
         assert.ok(calls.some((c) => c[1] === "verify-tag"));
         assert.ok(calls.some((c) => c[0] === "gh" && c[2] === "create"));
     }
@@ -291,7 +330,7 @@ test("{§release-finalization} release notes are derived from the exact tagged r
         await git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "feat: not released yet");
         const notes = await releaseNotes(root, "v1.1.0", "plurnk-service");
         assert.match(notes, /parser: retained correction/);
-        assert.match(notes, /\[#12\]\(https:\/\/github.com\/plurnk\/plurnk-service\/issues\/12\)/);
+        assert.match(notes, /\[#12\]\(https:\/\/repo.possumtech.com\/plurnk\/plurnk-service\/issues\/12\)/);
         assert.doesNotMatch(notes, /earlier release|not released yet/);
     } finally {
         await rm(root, { recursive: true, force: true });
@@ -310,14 +349,14 @@ test("{§release-finalization} source identity comes from the canonical reposito
             remoteHead: "abc",
         }), []);
     }
-    for (const origin of [undefined, "plurnk-web", "ssh://git@ssh.possumtech.com/plurnk/plurnk.git", "git@github.com:other/plurnk.git"]) {
+    for (const origin of [undefined, "plurnk-web", "git@github.com:plurnk/plurnk.git", "ssh://git@ssh.possumtech.com/other/plurnk.git"]) {
         assert.throws(() => repositoryName(origin), /noncanonical release origin/);
     }
 });
 
-test("{§release-finalization} canonical release repositories are signed main checkouts synchronized with GitHub", () => {
+test("{§release-finalization} canonical release repositories are signed main checkouts synchronized with PossumTech", () => {
     const origin = canonicalForgeOrigin("plurnk-service");
-    assert.equal(origin, "git@github.com:plurnk/plurnk-service.git");
+    assert.equal(origin, "ssh://git@ssh.possumtech.com/plurnk/plurnk-service.git");
     assert.deepEqual(repositoryAuthorityViolations({
         repo: "plurnk-service",
         origin,
@@ -330,12 +369,12 @@ test("{§release-finalization} canonical release repositories are signed main ch
 test("{§release-finalization} release authority rejects the wrong forge, branch, or remote revision", () => {
     assert.deepEqual(repositoryAuthorityViolations({
         repo: "plurnk-service",
-        origin: "ssh://git@ssh.possumtech.com/plurnk/plurnk-service.git",
+        origin: "git@github.com:plurnk/plurnk-service.git",
         branch: "feat/release",
         head: "abc",
         remoteHead: "def",
     }), [
-        "origin is ssh://git@ssh.possumtech.com/plurnk/plurnk-service.git, expected git@github.com:plurnk/plurnk-service.git",
+        "origin is git@github.com:plurnk/plurnk-service.git, expected ssh://git@ssh.possumtech.com/plurnk/plurnk-service.git",
         "branch is feat/release, expected main",
         "HEAD abc does not equal origin/main def",
     ]);
@@ -1459,9 +1498,6 @@ test("{§release-candidate-graph} {§release-finalization} publishCandidateDistr
             calls.push({ cmd, args, repo: path.basename(cwd) });
             const repo = path.basename(cwd);
             if (cmd === "git" && args[0] === "remote" && args[1] === "get-url" && args[2] === "origin") {
-                return `git@github.com:plurnk/${repo}.git`;
-            }
-            if (cmd === "git" && args[0] === "remote" && args[1] === "get-url" && args[2] === "gitea") {
                 return `ssh://git@ssh.possumtech.com/plurnk/${repo}.git`;
             }
             if (cmd === "git" && args[0] === "status") {
@@ -1500,6 +1536,13 @@ test("{§release-candidate-graph} {§release-finalization} publishCandidateDistr
         assert.equal(published[1].updated, true);
         assert.ok(calls.some((c) => c.repo === "homebrew-tap" && c.cmd === "git" && c.args[0] === "commit" && c.args.includes("-S")));
         assert.ok(calls.some((c) => c.repo === "plurnk-omarchy" && c.cmd === "./scripts/check.sh"));
+        for (const repo of ["homebrew-tap", "plurnk-omarchy"]) {
+            const pushes = calls.filter((c) => c.repo === repo && c.args[0] === "push").map((c) => c.args);
+            assert.deepEqual(pushes, [
+                ["push", "origin", "main"],
+                ["push", "--no-verify", "github", "origin/main:refs/heads/main"],
+            ]);
+        }
 
         const postSyncDrift = await inspectDistroPinStatus({
             homebrewRoot: tapRoot,

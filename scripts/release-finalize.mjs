@@ -14,7 +14,7 @@ usage(import.meta, `
 usage: npm run release:finalize -- <artifact-directory>
 Creates the tags, signed SHA256SUMS, GitHub release records, GHCR OCI images/features, and sibling distro packaging commits a qualified, published artifact directory is still missing ({§release-finalization}); publishes nothing to the npm registry.
 Reads: the retained qualification evidence and the registry's view of each package.
-Writes: signed tags on origin, signed SHA256SUMS, GitHub release records and assets, GHCR OCI packages, and sibling homebrew-tap / plurnk-omarchy updates.
+Writes: signed tags on the canonical forge and the mirror, the mirror's main, signed SHA256SUMS, GitHub release records and assets, GHCR OCI packages, and sibling homebrew-tap / plurnk-omarchy updates.
 `);
 
 const exec = promisify(execFile);
@@ -35,6 +35,10 @@ export const packageReleaseNotes = async ({ root, packageFile, version, commit }
 export const assertReleaseHosting = async (root, repo, run = output) => {
     const origin = await run("git", ["remote", "get-url", "origin"], root);
     if (origin !== canonicalForgeOrigin(repo)) throw new Error(`${repo}: noncanonical release origin ${origin}`);
+    const github = await run("git", ["remote", "get-url", "github"], root);
+    if (![`git@github.com:plurnk/${repo}.git`, `https://github.com/plurnk/${repo}.git`].includes(github)) {
+        throw new Error(`${repo}: unexpected GitHub mirror ${github}`);
+    }
     const hosting = JSON.parse(await run("gh", ["api", `repos/plurnk/${repo}`], root));
     if (hosting.permissions?.push !== true) throw new Error(`${repo}: GitHub release write permission unavailable`);
 };
@@ -113,10 +117,25 @@ export const finalizeRelease = async ({ root, repo, packageFile, version, commit
     }
     await git("verify-tag", tag);
     const tagObject = await git("rev-parse", `refs/tags/${tag}`);
-    const remoteObject = (await git("ls-remote", "origin", `refs/tags/${tag}`)).split(/\s/)[0];
-    if (remoteObject && remoteObject !== tagObject) throw new Error(`${repo}: conflicting origin tag ${tag}`);
-    if (!remoteObject) {
-        await git("push", "origin", `refs/tags/${tag}`);
+    const missingTags = [];
+    for (const remote of ["origin", "github"]) {
+        const remoteObject = (await git("ls-remote", remote, `refs/tags/${tag}`)).split(/\s/)[0];
+        if (remoteObject && remoteObject !== tagObject) throw new Error(`${repo}: conflicting ${remote} tag ${tag}`);
+        if (!remoteObject) missingTags.push(remote);
+    }
+    for (const remote of missingTags) {
+        // The canonical push owns verification; the public mirror runs only read-only CI.
+        await git("push", ...(remote === "github" ? ["--no-verify"] : []), remote, `refs/tags/${tag}`);
+    }
+    // {§release-finalization}: the mirror's main carries the release before any record names it. The
+    // canonical main holds the revision (checked above); the mirror follows it by fast-forward alone,
+    // and one that cannot is a stop, never a force.
+    const mirrorMain = (await git("ls-remote", "github", "refs/heads/main")).split(/\s/)[0];
+    if (mirrorMain !== main) {
+        await git("fetch", "origin", "refs/heads/main");
+        await git("push", "--no-verify", "github", `${main}:refs/heads/main`);
+        const carried = (await git("ls-remote", "github", "refs/heads/main")).split(/\s/)[0];
+        if (carried !== main) throw new Error(`${repo}: GitHub mirror main is ${carried || "missing"} after the push, not ${main}`);
     }
     if (!record) return;
 

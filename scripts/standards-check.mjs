@@ -22,7 +22,7 @@ const run = promisify(execFile);
 const DAY_MS = 86_400_000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const SHA_RE = /^[0-9a-f]{40}$/u;
-const ISSUE_URL_RE = /^https:\/\/github\.com\/plurnk\/[a-z0-9._-]+\/issues\/\d+$/u;
+const ISSUE_URL_RE = /^https:\/\/repo\.possumtech\.com\/plurnk\/[a-z0-9._-]+\/issues\/\d+$/u;
 const SPEC_HEADING_RE = /^#{2,4}\s+§([a-z0-9-]+)\s+\S/gmu;
 const DISPOSITIONS = new Set(["adopted", "implementing", "excluded"]);
 const SEP_STATUSES = new Set(["final", "accepted", "in-review"]);
@@ -107,7 +107,7 @@ const validateDisposition = async (label, entry, declaredSpecTags, fileExists, v
         }
     } else if (disposition === "implementing") {
         if (!ISSUE_URL_RE.test(String(entry.issue ?? ""))) {
-            violations.push(`${label}: implementing standard requires a canonical GitHub issue URL (https://github.com/plurnk/<repo>/issues/<N>)`);
+            violations.push(`${label}: implementing standard requires a canonical Forge issue URL (https://repo.possumtech.com/plurnk/<repo>/issues/<N>)`);
         }
     } else if (disposition === "excluded") {
         if (!isNonEmptyString(entry.rationale)) {
