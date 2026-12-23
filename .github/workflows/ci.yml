@@ -14,10 +14,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Verify
+  lint-and-unit:
+    name: Lint, Audits & Unit
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,5 +44,101 @@ jobs:
       - name: Install dependencies and build workspaces
         run: npm ci
 
-      - name: Run deterministic drill gate
-        run: npm test
+      - name: Run lint, static audits, unit suites, and offline deps check
+        run: |
+          npm run test:lint
+          npm run direction:check
+          npm run audit:clones
+          npm run test:unit
+          npm run deps:check
+          npm run report:floor
+
+  intg-workspaces:
+    name: Integration (Workspaces)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+
+      - name: Align pinned npm version
+        run: |
+          if [ "$(npm -v)" != "12.2.3" ]; then
+            npm install -g npm@12.2.3
+          fi
+
+      - name: Install dependencies and build workspaces
+        run: npm ci
+
+      - name: Run non-core workspace integration suites
+        run: |
+          for ws in $(jq -r '.workspaces[] | select(. != "plurnk-core")' package.json); do
+            npm run test:intg --workspace "$ws" --if-present
+          done
+
+  intg-core:
+    name: Integration (Core ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install POSIX verification tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mandoc zsh fish shellcheck
+
+      - name: Set up Node 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+
+      - name: Align pinned npm version
+        run: |
+          if [ "$(npm -v)" != "12.2.3" ]; then
+            npm install -g npm@12.2.3
+          fi
+
+      - name: Install dependencies and build workspaces
+        run: npm ci
+
+      - name: Run plurnk-core integration shard ${{ matrix.shard }}/4
+        run: |
+          cd plurnk-core
+          mapfile -t all_files < <(printf '%s\n' test/intg/*.test.ts | LC_ALL=C sort)
+          shard_files=()
+          shard_idx=$(( ${{ matrix.shard }} - 1 ))
+          for i in "${!all_files[@]}"; do
+            if (( i % 4 == shard_idx )); then
+              shard_files+=("${all_files[$i]}")
+            fi
+          done
+          echo "Running shard ${{ matrix.shard }}/4 (${#shard_files[@]} of ${#all_files[@]} files)"
+          test "${#shard_files[@]}" -gt 0
+          export PLURNK_TEST_RUN="$(date -u +%Y%m%dT%H%M%SZ)-s${{ matrix.shard }}"
+          PLURNK_SERVICE_FILES_ITEMS=0 node \
+            --conditions=plurnk-dev \
+            --import=./test/setup.ts \
+            --env-file-if-exists=.env.defaults \
+            --experimental-test-coverage \
+            --test-coverage-include-all \
+            '--test-coverage-include=src/**' \
+            --test \
+            --test-concurrency=4 \
+            --test-timeout=30000 \
+            "${shard_files[@]}"
+          node ../scripts/reclaim-green-run.mjs core
