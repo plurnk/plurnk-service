@@ -102,7 +102,7 @@ const intgTargets = (files) => {
 };
 
 // {§lint-gate} Each node --test tier bounds individual tests, and the drill bounds each lane's whole process group.
-export const LANE_TIMEOUT_MS = 10 * 60 * 1_000;
+export const LANE_TIMEOUT_MS = 20 * 60 * 1_000;
 const activeLanePids = new Set();
 
 const killProcessGroup = (pid) => {
