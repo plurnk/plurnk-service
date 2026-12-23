@@ -8,6 +8,26 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.2.0 — 2026-12-23
+
+Features:
+
+- workspace secrets, custom secret keys, egress guards, and directory writes (#716 #718)
+- release: wire distro packaging into release:finalize + deps:drift and add CI (#708)
+
+Fixes:
+
+- html: adopt parse5-backed jsdom 31.3.0 for Readability DOM extraction (#719)
+- ci: await final loopSeq 1 usage update and pin fixture git author (#717)
+- ci: fetch tags in plurnk-core integration shards (#717)
+- acp: prevent prompt auto-reconnect on mid-flight actor disconnect (#714)
+- drill: raise lane watchdog to 20m for 4-core hosted CI runners (#711)
+- release: create and reap buildx builder inside ephemeral DOCKER_CONFIG (#705)
+
+Documentation:
+
+- release: regenerate root CHANGELOG.md for v14.1.0 (#701)
+
 ## 14.1.0 — 2026-12-22
 
 Features:
