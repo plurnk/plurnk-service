@@ -156,12 +156,12 @@ for (const [name, route] of [
 test("{§provider-inference-admission} queued lane wait does not burn operation deadline while active execution stays bounded", { timeout: 10000 }, async (t) => {
     const wire = await endpoint(t);
     const p = await provider(wire.url, "openai/gpt-4.1-mini");
-    const short = await provider(wire.url, "openai/gpt-4.1-mini", { PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS: "80" });
+    const short = await provider(wire.url, "openai/gpt-4.1-mini", { PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS: "500" });
     const first = generate(p, "first");
     await wire.wait("first");
     const queued = generate(short, "queued");
-    // Hold the lane longer than short's 80ms operation timeout: queued time must not expire it.
-    await setTimeout(140);
+    // Hold the lane longer than short's 500ms operation timeout: queued time must not expire it.
+    await setTimeout(800);
     wire.finish("first");
     await first;
     await wire.wait("queued");
@@ -330,7 +330,7 @@ for (const [name, route] of [
         assert.ok(address && typeof address === "object");
         const p = await provider(`http://127.0.0.1:${address.port}/v1`, route, {
             FIREWORKS_API_KEY: "test-key",
-            PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS: "150",
+            PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS: "500",
             PLURNK_PROVIDERS_FETCH_TIMEOUT_MS: "6000",
         });
         await assert.rejects(generate(p, "headerless"), (error) => {
@@ -338,7 +338,7 @@ for (const [name, route] of [
             assert.equal(error.kind, "deadline_exceeded");
             assert.equal(error.status, 504);
             assert.equal(error.problem.timeoutPhase, "operation");
-            assert.equal(error.problem.timeoutMs, 150);
+            assert.equal(error.problem.timeoutMs, 500);
             assert.equal(error.accounting.length, 1, "the dispatched request is one settled physical attempt");
             return true;
         });

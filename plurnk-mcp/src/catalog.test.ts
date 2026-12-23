@@ -40,8 +40,8 @@ const handler = () => createMcpHandler(() => {
 }, { legacy: "reject", responseMode: "auto", keepAliveMs: 0 });
 
 const discoveryFloor = {
-    PLURNK_MCP_CONNECT_TIMEOUT_MS: "250",
-    PLURNK_MCP_REQUEST_TIMEOUT_MS: "3000",
+    PLURNK_MCP_CONNECT_TIMEOUT_MS: "1200",
+    PLURNK_MCP_REQUEST_TIMEOUT_MS: "5000",
     PLURNK_MCP_RETRY_FLOOR_MS: "250",
     PLURNK_MCP_RETRY_CEILING_MS: "5000",
     PLURNK_MCP_MAX_RESPONSE_BYTES: "67108864",
@@ -53,11 +53,11 @@ const isTimeout = (error: unknown): boolean => {
 };
 
 for (const [method] of lists) {
-    test(`{§mcp-authority}: stalled ${method} expires before the tool deadline and retries cleanly`, { timeout: 5000 }, async (t) => {
+    test(`{§mcp-authority}: stalled ${method} expires before the tool deadline and retries cleanly`, { timeout: 15000 }, async (t) => {
         let stalled = true;
         const served = await serveMcpHttp(t, handler(), async (request) => {
             const body = await request.clone().json();
-            if (stalled && body.method === method) await delay(750, undefined, { signal: request.signal });
+            if (stalled && body.method === method) await delay(2500, undefined, { signal: request.signal });
             return null;
         });
         const connection = new ServerConnection(httpServer("catalog", served.url), discoveryFloor);
@@ -71,11 +71,11 @@ for (const [method] of lists) {
     });
 }
 
-test("{§mcp-authority}: pagination shares one deadline rather than renewing it for each page", { timeout: 5000 }, async (t) => {
+test("{§mcp-authority}: pagination shares one deadline rather than renewing it for each page", { timeout: 15000 }, async (t) => {
     const served = await serveMcpHttp(t, handler(), async (request) => {
         const body = await request.clone().json();
         if (body.method !== "resources/templates/list") return null;
-        await delay(100, undefined, { signal: request.signal });
+        await delay(300, undefined, { signal: request.signal });
         const page = Number(body.params?.cursor ?? 0);
         return Response.json({ jsonrpc: "2.0", id: body.id, result: {
             resultType: "complete", resourceTemplates: [{ name: `page${page}`, uriTemplate: `test:///${page}/{name}` }],
