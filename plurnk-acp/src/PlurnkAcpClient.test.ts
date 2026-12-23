@@ -1097,7 +1097,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                     knownCostUsd: "0",
                 },
             });
-            await new Promise((r) => setTimeout(r, 40));
+            await waitFor(() => !actorSession.getState("kid-leo").thinking);
             assert.equal(mayaSettled, false, "Loop 1 idle state_update must not prematurely settle queued Loop 2 send");
             assert.equal(actorSession.getState("kid-maya").thinking, true);
             assert.equal(actorSession.getState("kid-leo").thinking, false);
