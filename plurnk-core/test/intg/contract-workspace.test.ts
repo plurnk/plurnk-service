@@ -1521,7 +1521,7 @@ test("{§membership} with no git binary on PATH there is no status and no automa
         await execFileP("git", ["init", "-q", "-b", "main"], { cwd: root, env: hermeticGitEnv() });
         await writeFile(join(root, "tracked.md"), "# tracked\n");
         await execFileP("git", ["add", "tracked.md"], { cwd: root, env: hermeticGitEnv() });
-        await execFileP("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--no-verify", "-q", "-m", "seed"], { cwd: root, env: hermeticGitEnv() });
+        await execFileP("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@plurnk.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--no-verify", "-q", "-m", "seed"], { cwd: root, env: hermeticGitEnv() });
         process.env.PLURNK_SERVICE_GIT_ALLOWED = "1";
         const workspaceId = await insertWorkspace(db, `git-absent-${crypto.randomUUID()}`);
         await rootWorkspace(db, workspaceId, root);
@@ -1552,7 +1552,7 @@ test("{§operator-config-workspace-settings} GitState.status reads the working t
         await execFileP("git", ["config", "user.name", "t"], { cwd: root, env: hermeticGitEnv() });
         await writeFile(join(root, "tracked.md"), "# tracked\n");
         await execFileP("git", ["add", "tracked.md"], { cwd: root, env: hermeticGitEnv() });
-        await execFileP("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--no-verify", "-q", "-m", "seed"], { cwd: root, env: hermeticGitEnv() });
+        await execFileP("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@plurnk.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--no-verify", "-q", "-m", "seed"], { cwd: root, env: hermeticGitEnv() });
         await writeFile(join(root, "untracked.txt"), "loose\n");          // 1 untracked
         await writeFile(join(root, "tracked.md"), "# tracked\n\nedit\n");  // 1 unstaged
         await writeFile(join(root, "staged.txt"), "indexed\n");

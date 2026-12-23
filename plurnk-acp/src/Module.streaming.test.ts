@@ -350,11 +350,17 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                         updates.some(
                             (u) =>
                                 SessionUpdate.isUsageUpdate(u) &&
+                                u.cumulativeUsage?.totalTokens === 150 &&
                                 (
                                     u._meta as
                                         | { plurnk?: { budget?: { curationWeight?: unknown } } }
                                         | undefined
-                                )?.plurnk?.budget?.curationWeight === 420,
+                                )?.plurnk?.budget?.curationWeight === 420 &&
+                                (
+                                    u._meta as
+                                        | { plurnk?: { status?: { loopSeq?: unknown } } }
+                                        | undefined
+                                )?.plurnk?.status?.loopSeq === 1,
                         ) &&
                         updates.some(
                             (u) =>
