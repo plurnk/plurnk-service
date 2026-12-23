@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-execs",
-    "version": "14.1.0",
+    "version": "14.2.0",
     "description": "Framework + contract for the @plurnk/plurnk-execs-* runtime executor packages.",
     "keywords": [
         "plurnk",
@@ -51,9 +51,9 @@
         "prepublishOnly": "npm audit --audit-level=moderate && npm test"
     },
     "dependencies": {
-        "@plurnk/plurnk-contracts": "^14.1.0",
-        "@plurnk/plurnk-parser": "^14.1.0",
-        "@plurnk/plurnk-meta": "^14.1.0",
-        "@plurnk/plurnk-schemes": "^14.1.0"
+        "@plurnk/plurnk-contracts": "^14.2.0",
+        "@plurnk/plurnk-parser": "^14.2.0",
+        "@plurnk/plurnk-meta": "^14.2.0",
+        "@plurnk/plurnk-schemes": "^14.2.0"
     }
 }

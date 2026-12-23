@@ -1,5 +1,9 @@
 # @plurnk/plurnk-mimetypes-text-markdown
 
+## 14.2.0
+
+No changes in this release.
+
 ## 14.1.0
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-personas",
-    "version": "14.1.0",
+    "version": "14.2.0",
     "description": "Workspace persona discovery, Functionality family, and persona:// resource trees for Plurnk",
     "keywords": [
         "plurnk",
@@ -48,8 +48,8 @@
         "prepack": "npm run build"
     },
     "dependencies": {
-        "@plurnk/plurnk-agent-skills": "^14.1.0",
-        "@plurnk/plurnk-meta": "^14.1.0"
+        "@plurnk/plurnk-agent-skills": "^14.2.0",
+        "@plurnk/plurnk-meta": "^14.2.0"
     },
     "peerDependencies": {
         "@plurnk/plurnk-contracts": "^14.0.0",

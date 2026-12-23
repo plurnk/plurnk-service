@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-schedule",
-    "version": "14.1.0",
+    "version": "14.2.0",
     "description": "Scheduled messages for Plurnk sessions, on RFC 5545 recurrence rules",
     "type": "module",
     "license": "MIT",
@@ -49,11 +49,11 @@
         "prepublishOnly": "npm audit --audit-level=moderate && npm test"
     },
     "dependencies": {
-        "@plurnk/plurnk-meta": "^14.1.0",
+        "@plurnk/plurnk-meta": "^14.2.0",
         "rrule-temporal": "^2.3.2"
     },
     "devDependencies": {
-        "@plurnk/plurnk-providers": "^14.1.0"
+        "@plurnk/plurnk-providers": "^14.2.0"
     },
     "peerDependencies": {
         "@plurnk/plurnk-contracts": "^14.0.0",
