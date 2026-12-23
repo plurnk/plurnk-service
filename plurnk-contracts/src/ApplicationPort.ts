@@ -111,6 +111,17 @@ export interface HttpHost {
     httpAddress(): { readonly host: string; readonly port: number; readonly socketPath?: string };
 }
 
+/** {§workspace-files} Arguments for `ApplicationPort.writeWorkspaceFile`. */
+export interface WriteWorkspaceFileArgs {
+    readonly workspaceId: number;
+    readonly path: string;
+    readonly content: string;
+    readonly directory?: boolean;
+    readonly expectedRevision?: WorkspaceFileRevision;
+    readonly createOnly?: boolean;
+    readonly actor?: string;
+}
+
 /** {§workspace-files} Streamed download descriptor returned by `ApplicationPort.openWorkspaceFileDownload`. */
 export interface WorkspaceFileDownload {
     readonly path: string;
@@ -281,14 +292,21 @@ export interface ApplicationPort extends HttpHost {
     }): Promise<LogEntryWire[]>;
     /** {§acp-status-descendants} Each alias is the route a session seeded from it gets, its configured effort included. */
     listProviders(): { readonly aliases: Array<ApplicationProviderAlias> };
+    listProviders(args?: {
+        readonly workspaceId?: number;
+    }): { readonly aliases: Array<ApplicationProviderAlias> } | Promise<{ readonly aliases: Array<ApplicationProviderAlias> }>;
     listModels(query: ModelCatalogQuery): ModelCatalogPage;
-    listModelProviders?(): Promise<ModelProvidersResult>;
+    listModels(
+        query: ModelCatalogQuery,
+        args?: { readonly workspaceId?: number },
+    ): ModelCatalogPage | Promise<ModelCatalogPage>;
+    listModelProviders?(args?: { readonly workspaceId?: number }): Promise<ModelProvidersResult>;
     /** {§startup-admission} Explicitly refresh the Models.dev catalog cache when `PLURNK_SERVICE_UPDATEABLE=1`. */
     updateService?(): Promise<ApplicationServiceUpdateResult>;
     createWorkspace(args: {
         readonly name?: string;
         readonly projectRoot?: string | null;
-        readonly config?: Readonly<Record<string, string>>;
+        readonly config?: Readonly<Record<string, string | { readonly value: string; readonly secret?: boolean }>>;
         readonly client?: string;
     }): Promise<ClientEnvelope>;
     /** {§methods-workspace-create} Read-only selection; folder defaults are derived by the daemon. */
@@ -597,15 +615,8 @@ export interface ApplicationPort extends HttpHost {
         readonly workspaceId: number;
         readonly path: string;
     }): Promise<WorkspaceFileReadResult>;
-    /** {§workspace-files} Atomic optimistic-concurrency text write or create of one workspace project file. */
-    writeWorkspaceFile?(args: {
-        readonly workspaceId: number;
-        readonly path: string;
-        readonly content: string;
-        readonly expectedRevision?: WorkspaceFileRevision;
-        readonly createOnly?: boolean;
-        readonly actor?: string;
-    }): Promise<WorkspaceFileWriteResult>;
+    /** {§workspace-files} Atomic optimistic-concurrency text write or directory create in a workspace project root. */
+    writeWorkspaceFile?(args: WriteWorkspaceFileArgs): Promise<WorkspaceFileWriteResult>;
     /** {§workspace-files} Move or rename a writable workspace member project file. */
     moveWorkspaceFile?(args: {
         readonly workspaceId: number;

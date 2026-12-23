@@ -19,41 +19,126 @@ import ExecEnv from "../config/exec-env.ts";
 
 const compareText = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0;
 
-export const isolateServiceEndpointCredentials = (
+export interface TieredEndpointIsolationOptions {
+    readonly serviceOwnedKeys?: ReadonlySet<string>;
+    readonly workspaceOwnedKeys?: ReadonlySet<string>;
+    readonly hostEnv?: NodeJS.ProcessEnv;
+    readonly secretKeys?: ReadonlySet<string>;
+}
+
+export interface TieredEndpointIsolationResult {
+    readonly env: NodeJS.ProcessEnv;
+    readonly governingEndpointKey?: string;
+    readonly requiredScope?: "service" | "workspace";
+    readonly serviceEndpointKey?: string;
+    readonly endpointTier: 0 | 1 | 2;
+}
+
+// {§operator-config-precedence} {§session-model-selection}
+// 3-tier monotonic credential-to-endpoint isolation (`host (0) < service (1) < workspace (2)`)
+// and host-endpoint exemption from client egress confinement (`PLURNK_PROVIDERS_{PUBLIC,HTTPS}_ONLY`).
+export const isolateTieredEndpointCredentials = (
     provider: string,
     alias: string | undefined,
     env: NodeJS.ProcessEnv,
-    serviceOwnedKeys: ReadonlySet<string>,
-    hostEnv: NodeJS.ProcessEnv = env,
-): { readonly env: NodeJS.ProcessEnv; readonly serviceEndpointKey?: string } => {
-    if (serviceOwnedKeys.size === 0) return { env };
+    options: TieredEndpointIsolationOptions = {},
+): TieredEndpointIsolationResult => {
+    const serviceKeys = options.serviceOwnedKeys ?? new Set<string>();
+    const workspaceKeys = options.workspaceOwnedKeys ?? new Set<string>();
+    const hostEnv = options.hostEnv ?? env;
+    const tierOf = (key: string): 0 | 1 | 2 =>
+        workspaceKeys.has(key) ? 2 : serviceKeys.has(key) ? 1 : 0;
+
     const specs = providerCredentialSpecs(provider, env);
     const providerPrefix = provider.replaceAll(/[^a-zA-Z0-9]/gu, "_").toUpperCase();
     const endpointCandidates = [
         alias === undefined ? undefined : `PLURNK_BASEURL_${alias}`,
         specs?.baseUrlKey,
         `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_BASE_URL`,
+        `${providerPrefix}_BASE_URL`,
+        ...(provider === "openai" ? ["OPENAI_BASE_URL", "OPENAI_API_BASE"] : []),
         ...(provider === "ollama" ? ["OLLAMA_BASE_URL", "OLLAMA_HOST"] : []),
     ];
-    const serviceEndpointKey = endpointCandidates.find(
-        (key): key is string =>
-            key !== undefined && serviceOwnedKeys.has(key) && (env[key]?.trim().length ?? 0) > 0,
-    );
-    if (serviceEndpointKey === undefined) return { env };
+    const apiKeyEnvKey = `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_API_KEY_ENV`;
+
+    let endpointTier: 0 | 1 | 2 = 0;
+    let maxTier: 0 | 1 | 2 = 0;
+    let governingKey: string | undefined;
+
+    for (const candidate of endpointCandidates) {
+        if (candidate === undefined || (env[candidate]?.trim().length ?? 0) === 0) continue;
+        const candidateTier = tierOf(candidate);
+        if (candidateTier > endpointTier) {
+            endpointTier = candidateTier;
+        }
+        if (candidateTier > maxTier) {
+            maxTier = candidateTier;
+            governingKey = candidate;
+        }
+    }
+    if ((env[apiKeyEnvKey]?.trim().length ?? 0) > 0) {
+        const indirectionTier = tierOf(apiKeyEnvKey);
+        if (indirectionTier > maxTier) {
+            maxTier = indirectionTier;
+            governingKey = apiKeyEnvKey;
+        }
+    }
+
+    if (endpointTier === 0 && maxTier === 0) {
+        if (env.PLURNK_PROVIDERS_PUBLIC_ONLY !== "1" && env.PLURNK_PROVIDERS_HTTPS_ONLY !== "1") {
+            return { env, endpointTier: 0 };
+        }
+        // Pure host/catalog endpoints remain exempt from client egress confinement, matching PLURNK_MCP_{PUBLIC,HTTPS}_ONLY.
+        return {
+            env: {
+                ...env,
+                PLURNK_PROVIDERS_PUBLIC_ONLY: "0",
+                PLURNK_PROVIDERS_HTTPS_ONLY: "0",
+            },
+            endpointTier: 0,
+        };
+    }
 
     const isolated: NodeJS.ProcessEnv = { ...env };
+    if (endpointTier === 0) {
+        // Pure host/catalog endpoints remain exempt from client egress confinement, matching PLURNK_MCP_{PUBLIC,HTTPS}_ONLY.
+        isolated.PLURNK_PROVIDERS_PUBLIC_ONLY = "0";
+        isolated.PLURNK_PROVIDERS_HTTPS_ONLY = "0";
+    } else {
+        if (hostEnv.PLURNK_PROVIDERS_PUBLIC_ONLY !== undefined) {
+            isolated.PLURNK_PROVIDERS_PUBLIC_ONLY = hostEnv.PLURNK_PROVIDERS_PUBLIC_ONLY;
+        }
+        if (hostEnv.PLURNK_PROVIDERS_HTTPS_ONLY !== undefined) {
+            isolated.PLURNK_PROVIDERS_HTTPS_ONLY = hostEnv.PLURNK_PROVIDERS_HTTPS_ONLY;
+        }
+    }
+
+    if (maxTier === 0) {
+        return { env: isolated, endpointTier };
+    }
+
     const knownCreds = new Set<string>([
         ...ExecEnv.providerCredentialNames(hostEnv),
         ...ExecEnv.providerCredentialNames(env),
         ...(specs?.credentialKeys ?? []),
+        ...(options.secretKeys ?? []),
         `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_API_KEY_FILE`,
     ]);
     for (const credKey of knownCreds) {
-        if (!serviceOwnedKeys.has(credKey)) {
+        if (tierOf(credKey) < maxTier) {
             delete isolated[credKey];
         }
     }
-    return { env: isolated, serviceEndpointKey };
+    const requiredScope: "service" | "workspace" = maxTier === 2 ? "workspace" : "service";
+    return {
+        env: isolated,
+        endpointTier,
+        ...(governingKey === undefined ? {} : {
+            governingEndpointKey: governingKey,
+            requiredScope,
+            ...(maxTier === 1 ? { serviceEndpointKey: governingKey } : {}),
+        }),
+    };
 };
 
 // {§session-model-selection} Core composes the SQLite Models.dev catalog with the
@@ -64,6 +149,8 @@ export const listModelCatalog = (
     env: NodeJS.ProcessEnv = process.env,
     options?: {
         readonly serviceOwnedKeys?: ReadonlySet<string>;
+        readonly workspaceOwnedKeys?: ReadonlySet<string>;
+        readonly secretKeys?: ReadonlySet<string>;
         readonly hostEnv?: NodeJS.ProcessEnv;
         readonly toolCall?: boolean;
     },
@@ -79,16 +166,21 @@ export const listModelCatalog = (
     const availableProviders = new Set<string>();
     const queriedCatalogProviderIds: string[] = [];
     const serviceKeys = options?.serviceOwnedKeys ?? new Set<string>();
+    const workspaceKeys = options?.workspaceOwnedKeys ?? new Set<string>();
     const hostEnv = options?.hostEnv ?? env;
 
     for (const providerInfo of listCatalogProviders({ toolCall })) {
         const provider = providerNameFromCatalogId(providerInfo.id);
-        const { env: effectiveEnv } = isolateServiceEndpointCredentials(
+        const { env: effectiveEnv } = isolateTieredEndpointCredentials(
             provider,
             undefined,
             env,
-            serviceKeys,
-            hostEnv,
+            {
+                serviceOwnedKeys: serviceKeys,
+                workspaceOwnedKeys: workspaceKeys,
+                secretKeys: options?.secretKeys,
+                hostEnv,
+            },
         );
         const resolved = providerReadiness(provider, effectiveEnv);
         if (resolved === null) {
@@ -155,8 +247,11 @@ export const listModelCatalog = (
 
 const CUSTOM_PROVIDER_ADAPTER_KEY = /^PLURNK_PROVIDERS_PROVIDER_([A-Z0-9_]+)_ADAPTER$/u;
 
+const originTier = (origin: ModelProviderKeyInfo["origin"]): 0 | 1 | 2 =>
+    origin === "workspace" ? 2 : origin === "service" ? 1 : 0;
+
 // {§session-model-selection} Project every supported catalog and custom provider alongside
-// its local readiness, required credential keys, base URL key, and service-config editability.
+// its local readiness, required credential keys, base URL key, and service/workspace-config editability.
 export const listModelProviders = (
     env: NodeJS.ProcessEnv,
     inspectKey: (key: string) => ModelProviderKeyInfo,
@@ -178,13 +273,22 @@ export const listModelProviders = (
     const providers: ModelProviderInfo[] = [];
     for (const [provider, providerName] of [...candidates.entries()].toSorted(([left], [right]) => compareText(left, right))) {
         const specs = providerCredentialSpecs(provider, env);
+        const providerPrefix = provider.replaceAll(/[^a-zA-Z0-9]/gu, "_").toUpperCase();
         const baseUrlKey = specs?.baseUrlKey === undefined ? undefined : inspectKey(specs.baseUrlKey);
+        const indirectionInfo = inspectKey(`PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_API_KEY_ENV`);
+        const maxTier = Math.max(
+            baseUrlKey?.configured === true ? originTier(baseUrlKey.origin) : 0,
+            indirectionInfo.configured ? originTier(indirectionInfo.origin) : 0,
+        );
         let effectiveEnv = env;
-        if (baseUrlKey?.configured === true && baseUrlKey.origin === "service") {
+        if (maxTier > 0) {
             const cloned: NodeJS.ProcessEnv = { ...env };
-            for (const credKey of specs?.credentialKeys ?? []) {
+            for (const credKey of [
+                ...(specs?.credentialKeys ?? []),
+                `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_API_KEY_FILE`,
+            ]) {
                 const info = inspectKey(credKey);
-                if (info.origin !== "service") {
+                if (originTier(info.origin) < maxTier) {
                     delete cloned[credKey];
                 }
             }

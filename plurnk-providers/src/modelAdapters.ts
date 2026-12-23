@@ -4,7 +4,7 @@ import { isProviderCredentialName, lookupProvider, providerCatalogSnapshot, reso
 import type { ProviderSpec } from "@plurnk/plurnk-aliases";
 import { errnoCode, Validator, type ModelReadiness, type ModelReadinessCause } from "@plurnk/plurnk-contracts";
 import { providerCostNormalizer } from "./accounting.ts";
-import { scopeEnvToAlias } from "./env.ts";
+import { providerEgressPolicyFromEnv, scopeEnvToAlias } from "./env.ts";
 import { providerSetting, providerEnvPrefix as envPrefix } from "./provider-env.ts";
 import type {
     CacheAffinity,
@@ -175,8 +175,9 @@ const requireApiKeyFile = (provider: string, fileKey: string, filePath: string):
     return inspected.secret;
 };
 
-// {§model-fact-resolution} Offline validation of all configured provider credential-source declarations.
+// {§model-fact-resolution} Offline validation of all configured provider credential-source and egress declarations.
 export const validateProviderDeclarationsFromEnv = (env: NodeJS.ProcessEnv): void => {
+    providerEgressPolicyFromEnv(env, "providers");
     const seen = new Set<string>();
     for (const [key, value] of Object.entries(env)) {
         if (value === undefined || value.length === 0) continue;
@@ -201,17 +202,18 @@ export const configuredProviderInfo = (
     const adapter = env[`${prefix}_ADAPTER`];
     if (adapter === undefined || adapter.length === 0) return null;
     const source = configuredCredentialSource(provider, env);
-    const keyNames = source.kind === "env"
-        ? [source.varName]
-        : source.kind === "file"
-            ? [source.fileKey]
-            : [];
+    let keyNames: readonly string[] = [];
+    if (source.kind === "env") {
+        keyNames = [source.varName];
+    } else if (source.kind === "file") {
+        keyNames = [source.fileKey];
+    }
     const api = env[`${prefix}_BASE_URL`];
     return {
         id: provider,
         name: provider,
         adapter,
-        env: keyNames,
+        env: [...keyNames],
         ...(api === undefined || api.length === 0 ? {} : { api }),
     };
 };

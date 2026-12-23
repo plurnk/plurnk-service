@@ -148,6 +148,7 @@ export default class OperatorConfig {
 
     static isSecretKey(key: string, env: NodeJS.ProcessEnv = process.env): boolean {
         if (key === "OTEL_EXPORTER_OTLP_HEADERS") return true;
+        if (ExecEnv.isRuntimeSecretKey(key)) return true;
         if (/(?:^|_)(?:SECRET|PASS|PASSWORD|TOKEN|API_KEY|BEARER)$/u.test(key)) return true;
         if (!key.startsWith("PLURNK_") && ExecEnv.ownSecretTest(env)(key)) return true;
         return false;

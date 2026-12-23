@@ -65,6 +65,8 @@ export const BUILTIN_ACTIONS: Readonly<
             type: "object",
             additionalProperties: false,
             properties: {
+                workspaceId: { type: "integer", minimum: 1 },
+                workspace: { type: "string", minLength: 1 },
                 search: { type: "string" },
                 provider: { type: "string" },
                 availability: { enum: ["configured", "all"] },
@@ -91,7 +93,14 @@ export const BUILTIN_ACTIONS: Readonly<
     },
     "models.providers": {
         scope: "daemon",
-        inputSchema: EMPTY_OBJECT_SCHEMA,
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                workspaceId: { type: "integer", minimum: 1 },
+                workspace: { type: "string", minLength: 1 },
+            },
+        },
         outputSchema: {
             $ref: "https://schemas.plurnk.xyz/v0/ModelProvidersResult.json",
         },
@@ -164,7 +173,20 @@ export const BUILTIN_ACTIONS: Readonly<
                 projectRoot: { type: ["string", "null"] },
                 config: {
                     type: "object",
-                    additionalProperties: { type: "string" },
+                    additionalProperties: {
+                        anyOf: [
+                            { type: "string" },
+                            {
+                                type: "object",
+                                required: ["value"],
+                                additionalProperties: false,
+                                properties: {
+                                    value: { type: "string" },
+                                    secret: { type: "boolean" },
+                                },
+                            },
+                        ],
+                    },
                 },
                 client: { type: "string" },
             },
@@ -364,12 +386,13 @@ export const BUILTIN_ACTIONS: Readonly<
         scope: "workspace",
         inputSchema: {
             type: "object",
-            required: ["path", "content"],
+            required: ["path"],
             additionalProperties: false,
             properties: {
                 ...TARGET_PROPS,
                 path: { type: "string", minLength: 1 },
                 content: { type: "string" },
+                directory: { type: "boolean" },
                 expectedRevision: FILE_REVISION_INPUT_SCHEMA,
                 createOnly: { type: "boolean" },
             },

@@ -353,3 +353,19 @@ export const providerCredentialEnvNames = (): readonly string[] => {
     }
     return [...names].toSorted();
 };
+
+export const providerCoordinateEnvNames = (): readonly string[] => {
+    const names = new Set<string>([
+        "AWS_DEFAULT_REGION",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "GCLOUD_PROJECT",
+    ]);
+    for (const row of getActiveDb().listProviderEnvs()) {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- env is JSON-serialized string[]
+        for (const name of JSON.parse(row.env) as readonly string[]) {
+            if (!isProviderCredentialName(name)) names.add(name);
+        }
+    }
+    return [...names].toSorted();
+};

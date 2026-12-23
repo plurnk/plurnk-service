@@ -41,6 +41,7 @@ import {
 import {
     OWNER_ADDRESS,
     assertPeerSessionCeiling,
+    assertPeerWorkspaceCeiling,
     assertPeerWorkspaceFullAuthority,
     buildAuthStatus,
     buildBackgroundWork,
@@ -51,10 +52,11 @@ import {
     lookupSessionTarget,
     resolveCallerIdentity,
     resolveSessionBinding,
+    resolveWorkspace,
     throwAcpInsufficientScope,
     throwSessionNotFound,
     toRequestError,
-    tryListProviders,
+    tryListProvidersAsync,
     workspaceScopeTarget,
 } from "../sessions.ts";
 import type { AgentPeerRuntime } from "./context.ts";
@@ -194,23 +196,70 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
 
     app.onRequest(methods.agent.providers.list, async (ctx): Promise<ListProvidersResponse> => {
         peer.client = ctx.client;
-        const providers = seam.listProviders();
-        return {
-            providers: providers.aliases.map((a) => ({
-                providerId: a.alias,
-                supported: [a.provider],
-                required: false,
-                ...(a.active
-                    ? {
-                          current: {
-                              apiType: a.provider,
-                              baseUrl: `plurnk://${a.provider}/${a.model}`,
-                          },
-                      }
-                    : {}),
-                _meta: { plurnk: { ...a } },
-            })),
-        };
+        try {
+            const activeScopes = rt.activeScopes();
+            const peerCaps = evaluatePeerCapabilities(seam, activeScopes);
+            const rawMeta = isRecord(ctx.params) && isRecord(ctx.params._meta) && isRecord(ctx.params._meta.plurnk)
+                ? ctx.params._meta.plurnk
+                : undefined;
+            const rawWsId = rawMeta?.workspaceId;
+            const rawWsName = rawMeta?.workspace ?? rawMeta?.workspaceName;
+            let workspaceId: number | undefined;
+            if (rawWsId !== undefined || rawWsName !== undefined) {
+                if (rawWsId !== undefined && (typeof rawWsId !== "number" || !Number.isSafeInteger(rawWsId) || rawWsId < 1)) {
+                    throw RequestError.invalidParams({ detail: "_meta.plurnk.workspaceId must be a positive integer." });
+                }
+                if (rawWsName !== undefined && (typeof rawWsName !== "string" || rawWsName.trim().length === 0)) {
+                    throw RequestError.invalidParams({ detail: "_meta.plurnk.workspace must be a non-empty string." });
+                }
+                const resolved = await resolveWorkspace(
+                    seam,
+                    undefined,
+                    typeof rawWsId === "number" ? rawWsId : undefined,
+                    typeof rawWsName === "string" ? rawWsName.trim() : undefined,
+                    false,
+                );
+                assertPeerWorkspaceCeiling(
+                    seam,
+                    activeScopes,
+                    workspaceScopeTarget(resolved.workspaceId, resolved.workspaceName),
+                );
+                workspaceId = resolved.workspaceId;
+            } else if (!peerCaps.acp && !peerCaps.fullAuthority && !peerCaps.sessionAll) {
+                const firstBound = [...peer.sessions.values()][0];
+                if (firstBound !== undefined) {
+                    assertPeerWorkspaceCeiling(
+                        seam,
+                        activeScopes,
+                        workspaceScopeTarget(firstBound.workspaceId, firstBound.workspaceName),
+                    );
+                    workspaceId = firstBound.workspaceId;
+                } else {
+                    throwAcpInsufficientScope(["acp", "session"]);
+                }
+            }
+            const providers = await seam.listProviders(
+                workspaceId === undefined ? undefined : { workspaceId },
+            );
+            return {
+                providers: providers.aliases.map((a) => ({
+                    providerId: a.alias,
+                    supported: [a.provider],
+                    required: false,
+                    ...(a.active
+                        ? {
+                              current: {
+                                  apiType: a.provider,
+                                  baseUrl: `plurnk://${a.provider}/${a.model}`,
+                              },
+                          }
+                        : {}),
+                    _meta: { plurnk: { ...a } },
+                })),
+            };
+        } catch (err) {
+            throw toRequestError(err);
+        }
     });
 
     app.onRequest(
@@ -465,7 +514,7 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                 );
                 const workspaceScoped = isWorkspaceScopedConfigId(ctx.params.configId);
                 const commandsChanged = isCommandAffectingConfigId(ctx.params.configId);
-                const providerCatalog = tryListProviders(seam);
+                const providerCatalog = await tryListProvidersAsync(seam, bound.workspaceId);
                 const modelInfo = await seam.readSessionModel({
                     workspaceId: bound.workspaceId,
                     sessionId: bound.sessionId,

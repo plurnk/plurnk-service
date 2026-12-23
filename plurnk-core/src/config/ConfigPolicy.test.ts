@@ -38,8 +38,11 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
     const confinement = [
         "PLURNK_SERVICE_CLIENT_CONFIG",
         "PLURNK_SERVICE_PROJECT_ROOT_BASE",
-        "PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_ENV",
         "PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_FILE",
+        "PLURNK_PROVIDERS_PUBLIC_ONLY",
+        "PLURNK_PROVIDERS_HTTPS_ONLY",
+        "PLURNK_PROVIDERS_PUBLIC_ONLY_fast",
+        "PLURNK_PROVIDERS_HTTPS_ONLY_fast",
         "PLURNK_SERVICE_EXEC_ENV_INHERIT",
         "PLURNK_SERVICE_EXEC_ENV_INCLUDE",
         "PLURNK_SERVICE_EXEC_ENV_EXCLUDE",
@@ -103,6 +106,11 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
     // PLURNK_MEMBERS_AUTO_ADD is a service behavior toggle, not a family definition.
     assert.equal(ConfigPolicy.classifyHostOnly("PLURNK_MEMBERS_AUTO_ADD"), null);
     assert.equal(ConfigPolicy.checkEditable("PLURNK_MEMBERS_AUTO_ADD", "service", wideOpen).ok, true);
+
+    // PLURNK_PROVIDERS_PROVIDER_<ID>_API_KEY_ENV is an environment name indirection (not a host path), unlocked at service and workspace scopes (#716).
+    assert.equal(ConfigPolicy.classifyHostOnly("PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_ENV"), null);
+    assert.equal(ConfigPolicy.checkEditable("PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_ENV", "service", wideOpen).ok, true);
+    assert.equal(ConfigPolicy.checkEditable("PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_ENV", "workspace", wideOpen).ok, true);
 });
 
 test("{§operator-config-precedence} fail-safe allowlist parses none/empty closed and matches exact, prefix globs, and credentials", () => {
@@ -198,9 +206,9 @@ test("{§operator-config-precedence} !pattern deny exclusions win regardless of 
     }
 });
 
-test("{§operator-config-precedence} scope enforcement isolates secrets to service scope and restricts workspace and session keys to their respective rings", () => {
+test("{§operator-config-precedence} scope enforcement admits secrets (including explicit secret:true custom keys) at service and workspace scopes and restricts session keys to the session ring (#716)", () => {
     const env: NodeJS.ProcessEnv = {
-        PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_MODEL,PLURNK_MODEL_CHILD,PLURNK_PERSONA,PLURNK_PROVIDERS_EFFORT,PLURNK_SERVICE_PROPOSALS,PLURNK_SERVICE_WAIT_SEC,PLURNK_SERVICE_FILES_ITEMS,credentials",
+        PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_MODEL,PLURNK_MODEL_CHILD,PLURNK_PERSONA,PLURNK_PROVIDERS_EFFORT,PLURNK_SERVICE_PROPOSALS,PLURNK_SERVICE_WAIT_SEC,PLURNK_SERVICE_FILES_ITEMS,credentials,!DENIED_CUSTOM_CRED",
     };
 
     const badName = ConfigPolicy.checkEditable("9INVALID", "service", env);
@@ -210,17 +218,38 @@ test("{§operator-config-precedence} scope enforcement isolates secrets to servi
         assert.equal(badName.code, "config-key-invalid");
     }
 
-    const svcSecret = ConfigPolicy.checkEditable("OPENAI_API_KEY", "service", env);
-    assert.deepEqual(svcSecret, { ok: true, secret: true });
+    for (const secretScope of ["service", "workspace"] as const) {
+        assert.deepEqual(ConfigPolicy.checkEditable("OPENAI_API_KEY", secretScope, env), { ok: true, secret: true });
+        assert.deepEqual(ConfigPolicy.checkEditable("ACME_CUSTOM_CRED", secretScope, env, { secret: true }), { ok: true, secret: true });
 
-    for (const innerScope of ["workspace", "session"] as const) {
-        const innerSecret = ConfigPolicy.checkEditable("OPENAI_API_KEY", innerScope, env);
-        assert.equal(innerSecret.ok, false, `secret refused at ${innerScope}`);
-        if (!innerSecret.ok) {
-            assert.equal(innerSecret.status, 403);
-            assert.equal(innerSecret.code, "config-secret-service-only");
+        const unflaggedCustom = ConfigPolicy.checkEditable("ACME_CUSTOM_CRED", secretScope, env);
+        assert.equal(unflaggedCustom.ok, false);
+        if (!unflaggedCustom.ok) {
+            assert.equal(unflaggedCustom.status, 403);
+            assert.equal(unflaggedCustom.code, "config-not-allowed");
+        }
+
+        const deniedCustom = ConfigPolicy.checkEditable("DENIED_CUSTOM_CRED", secretScope, env, { secret: true });
+        assert.equal(deniedCustom.ok, false);
+        if (!deniedCustom.ok) {
+            assert.equal(deniedCustom.status, 403);
+            assert.equal(deniedCustom.code, "config-not-allowed");
         }
     }
+
+    for (const sessSecret of [
+        ConfigPolicy.checkEditable("OPENAI_API_KEY", "session", env),
+        ConfigPolicy.checkEditable("ACME_CUSTOM_CRED", "session", env, { secret: true }),
+    ]) {
+        assert.equal(sessSecret.ok, false, "secret refused at session scope");
+        if (!sessSecret.ok) {
+            assert.equal(sessSecret.status, 400);
+            assert.equal(sessSecret.code, "config-scope-unsupported");
+        }
+    }
+
+    // PLURNK_SERVICE_* knobs cannot masquerade as explicit secrets.
+    assert.deepEqual(ConfigPolicy.checkEditable("PLURNK_SERVICE_WAIT_SEC", "service", env, { secret: true }), { ok: true, secret: false });
 
     const svcDaemonOnly = ConfigPolicy.checkEditable("PLURNK_SERVICE_WAIT_SEC", "service", env);
     assert.deepEqual(svcDaemonOnly, { ok: true, secret: false });

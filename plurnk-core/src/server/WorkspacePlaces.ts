@@ -76,7 +76,11 @@ export default class WorkspacePlaces {
           ) => Promise<void>)
         | undefined;
     readonly #explicitVisibilitySessions = new Set<number>();
-    readonly #parseWorkspaceConfig: (raw: unknown) => ReadonlyMap<string, string>;
+    readonly #parseWorkspaceConfig: (raw: unknown) => Promise<{
+        readonly plain: ReadonlyMap<string, string>;
+        readonly secrets: ReadonlyMap<string, string>;
+    }>;
+    readonly #writeWorkspaceSecrets: ((workspaceId: number, secrets: ReadonlyMap<string, string>) => Promise<void>) | undefined;
     readonly #broadcast: <E extends DaemonNotificationEvent>(
         target: NotifyTarget,
         method: E,
@@ -91,7 +95,11 @@ export default class WorkspacePlaces {
         readonly storageAccounting?: () => StorageAccounting | null;
         readonly workspaceStorage?: WorkspaceStorage;
         readonly evictWorkspace?: (workspaceId: number) => Promise<boolean>;
-        readonly parseWorkspaceConfig: (raw: unknown) => ReadonlyMap<string, string>;
+        readonly parseWorkspaceConfig: (raw: unknown) => Promise<{
+            readonly plain: ReadonlyMap<string, string>;
+            readonly secrets: ReadonlyMap<string, string>;
+        }>;
+        readonly writeWorkspaceSecrets?: (workspaceId: number, secrets: ReadonlyMap<string, string>) => Promise<void>;
         readonly resolvePersona?: (workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>;
         readonly personaPolicyChanged?: (
             sessionId: number,
@@ -115,6 +123,7 @@ export default class WorkspacePlaces {
         this.#workspaceStorage = args.workspaceStorage;
         this.#evictWorkspace = args.evictWorkspace;
         this.#parseWorkspaceConfig = args.parseWorkspaceConfig;
+        this.#writeWorkspaceSecrets = args.writeWorkspaceSecrets;
         this.#resolvePersona = args.resolvePersona;
         this.#personaPolicyChanged = args.personaPolicyChanged;
         this.#broadcast = args.broadcast;
@@ -366,14 +375,19 @@ export default class WorkspacePlaces {
     // inputs and owns the envelope, its reserved-name + name-uniqueness invariants,
     // membership resolution and the workspace/created emit. No connection state
     // (which client is on which workspace) lives here — that's the module's.
-    async createWorkspace(args: { name?: string; projectRoot?: string | null; config?: Readonly<Record<string, string>>; client?: string }): Promise<ClientEnvelope> {
+    async createWorkspace(args: {
+        name?: string;
+        projectRoot?: string | null;
+        config?: Readonly<Record<string, string | { readonly value: string; readonly secret?: boolean }>>;
+        client?: string;
+    }): Promise<ClientEnvelope> {
         // The seam fails hard on malformed semantic input so every module inherits one wall:
         // canonical workspace config ({§operator-config-workspace-settings}), optional client id, and absolute projectRoot.
         const explicit = ClientInput.assertOptionalWorkspaceName("workspace.create", "name", args.name);
         const projectRoot = ClientInput.assertProjectRoot("workspace.create", args.projectRoot);
         await ProjectRootPolicy.assertAdmitted(projectRoot, process.env, this.#hostPaths.home);
         const client = ClientInput.assertOptionalClient("workspace.create", args.client);
-        const config = this.#parseWorkspaceConfig(args.config);
+        const parsedConfig = await this.#parseWorkspaceConfig(args.config);
         // {§execution-output-identity} — with a project root and no name, project_root selects an existing
         // workspace for that folder when one exists; otherwise the new workspace defaults its name to the
         // root with the daemon's home abbreviated to `~`.
@@ -402,13 +416,16 @@ export default class WorkspacePlaces {
                 await this.#storageAccounting?.()?.assertWriteAdmitted({ operation: "workspace.create" });
                 let envelope: ClientEnvelope;
                 try {
-                    envelope = this.#labelled(await Envelope.createClientEnvelope(this.#db, { name: explicit ?? derived, projectRoot, client, config }));
+                    envelope = this.#labelled(await Envelope.createClientEnvelope(this.#db, { name: explicit ?? derived, projectRoot, client, config: parsedConfig.plain }));
                 } catch (error) {
                     // A concurrent default launch created it first: select what it created.
                     const raced = derived !== undefined ? await selected() : undefined;
                     if (raced === undefined) throw error;
                     span.setAttribute("workspace.id", raced.workspaceId);
                     return raced;
+                }
+                if (parsedConfig.secrets.size > 0) {
+                    await this.#writeWorkspaceSecrets?.(envelope.workspaceId, parsedConfig.secrets);
                 }
                 span.setAttribute("workspace.id", envelope.workspaceId);
                 this.#broadcast("all", "workspace/created", { id: envelope.workspaceId, name: envelope.workspaceName, projectRoot: envelope.projectRoot, projectLabel: envelope.projectLabel });

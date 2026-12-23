@@ -19,6 +19,7 @@ import {
     type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
+import { providerCoordinateEnvNames } from "@plurnk/plurnk-models";
 import ExecEnv from "./exec-env.ts";
 import FileCreationPolicy, { FILE_CREATE_SCOPES, type FileCreateScope } from "./file-creation-policy.ts";
 import OperatorConfig from "./OperatorConfig.ts";
@@ -48,7 +49,6 @@ export type ConfigEditDecision =
             | "config-host-only"
             | "config-family-managed"
             | "config-not-allowed"
-            | "config-secret-service-only"
             | "config-scope-unsupported";
         readonly detail: string;
         readonly recovery?: string;
@@ -85,6 +85,8 @@ const HOST_CONFINEMENT_EXACT = new Set<string>([
     "PLURNK_SCHEDULE_MAX_PER_WORKSPACE",
     "PLURNK_SCHEDULE_MAX_TOTAL",
     "PLURNK_MIMETYPES_BINARY_INPUT_MAX_BYTES",
+    "PLURNK_PROVIDERS_PUBLIC_ONLY",
+    "PLURNK_PROVIDERS_HTTPS_ONLY",
 ]);
 
 const HOST_CONFINEMENT_PREFIXES: readonly string[] = [
@@ -235,6 +237,15 @@ const failConfig = (
     Results.failure("daemon:config", code, status, detail, {}, { retryable: false, ...extensions }),
 );
 
+let cachedProviderCoordinates: ReadonlySet<string> | null = null;
+const getProviderCoordinates = (): ReadonlySet<string> => {
+    cachedProviderCoordinates ??= new Set(providerCoordinateEnvNames());
+    return cachedProviderCoordinates;
+};
+
+const isExplicitSecretEligible = (key: string): boolean =>
+    !key.startsWith("PLURNK_SERVICE_") && !CEILING_KEYS.has(key);
+
 export default class ConfigPolicy {
     static readonly WORKSPACE_CONFIG_KEYS: ReadonlySet<string> = WORKSPACE_KEYS;
     static readonly SESSION_CONFIG_KEYS: ReadonlySet<SessionConfigKey> = SESSION_KEYS;
@@ -244,8 +255,29 @@ export default class ConfigPolicy {
         return ENV_NAME.test(key);
     }
 
-    static isWorkspaceKey(key: string): boolean {
-        return WORKSPACE_KEYS.has(key);
+    static isWorkspaceKey(
+        key: string,
+        hostEnv: NodeJS.ProcessEnv = process.env,
+        options?: { readonly secret?: boolean },
+    ): boolean {
+        if (ConfigPolicy.isHostOnly(key)) return false;
+        if (WORKSPACE_KEYS.has(key)) return true;
+        if (key.startsWith("PLURNK_MODEL_")) return true;
+        if (key.startsWith("PLURNK_BASEURL_")) return true;
+        if (key.startsWith("PLURNK_PROVIDERS_")) return true;
+        if (
+            key === "OPENAI_BASE_URL"
+            || key === "OPENAI_API_BASE"
+            || key === "OLLAMA_BASE_URL"
+            || key === "OLLAMA_HOST"
+            || (!key.startsWith("PLURNK_") && key.endsWith("_BASE_URL"))
+        ) {
+            return true;
+        }
+        if (getProviderCoordinates().has(key)) return true;
+        if (OperatorConfig.isSecretKey(key, hostEnv)) return true;
+        if (options?.secret === true && isExplicitSecretEligible(key)) return true;
+        return false;
     }
 
     static isSessionKey(key: string): key is SessionConfigKey {
@@ -261,7 +293,10 @@ export default class ConfigPolicy {
     static classifyHostOnly(key: string): HostOnlyReason | null {
         if (OperatorConfig.isBindTimeKey(key)) return { kind: "bind-time" };
         if (HOST_CONFINEMENT_EXACT.has(key)) return { kind: "confinement" };
-        if (key.startsWith("PLURNK_PROVIDERS_PROVIDER_") && (key.endsWith("_API_KEY_ENV") || key.endsWith("_API_KEY_FILE"))) {
+        if (key.startsWith("PLURNK_PROVIDERS_PUBLIC_ONLY_") || key.startsWith("PLURNK_PROVIDERS_HTTPS_ONLY_")) {
+            return { kind: "confinement" };
+        }
+        if (key.startsWith("PLURNK_PROVIDERS_PROVIDER_") && key.endsWith("_API_KEY_FILE")) {
             return { kind: "confinement" };
         }
         for (const prefix of HOST_CONFINEMENT_PREFIXES) {
@@ -312,10 +347,20 @@ export default class ConfigPolicy {
         key: string,
         allowlist: readonly string[],
         hostEnv: NodeJS.ProcessEnv = process.env,
+        options?: { readonly secret?: boolean },
     ): boolean {
         let credentials: ReadonlySet<string> | null = null;
         return matchesClientConfigAllowlist(key, allowlist, () => {
-            credentials ??= ExecEnv.providerCredentialNames(hostEnv);
+            if (credentials === null) {
+                const next = new Set(ExecEnv.providerCredentialNames(hostEnv));
+                if (
+                    OperatorConfig.isSecretKey(key, hostEnv)
+                    || (options?.secret === true && isExplicitSecretEligible(key))
+                ) {
+                    next.add(key);
+                }
+                credentials = next;
+            }
             return credentials;
         });
     }
@@ -324,7 +369,7 @@ export default class ConfigPolicy {
         key: string,
         scope: ConfigScope,
         hostEnv: NodeJS.ProcessEnv,
-        options: { readonly enforceAllowlist?: boolean },
+        options: { readonly enforceAllowlist?: boolean; readonly secret?: boolean },
     ): ConfigEditDecision {
         if (!ConfigPolicy.isValidKey(key)) {
             return {
@@ -357,10 +402,29 @@ export default class ConfigPolicy {
                 extensions: { key, scope, reason: hostOnly.kind },
             };
         }
+        const secret = OperatorConfig.isSecretKey(key, hostEnv)
+            || (options.secret === true && isExplicitSecretEligible(key));
+        if (scope === "session" && (secret || parseSessionKey(key) === null)) {
+            const enforceAllowlist = options.enforceAllowlist ?? true;
+            if (enforceAllowlist) {
+                const allowlist = ConfigPolicy.parseAllowlist(hostEnv);
+                if (!ConfigPolicy.matchesAllowlist(key, allowlist, hostEnv, { secret })) {
+                    return {
+                        ok: false,
+                        status: 403,
+                        code: "config-not-allowed",
+                        detail: `${key} is not admitted by PLURNK_SERVICE_CLIENT_CONFIG.`,
+                        recovery: "Add this key or prefix to PLURNK_SERVICE_CLIENT_CONFIG in the host configuration, or edit it on the host.",
+                        extensions: { key, scope },
+                    };
+                }
+            }
+            return ConfigPolicy.#sessionScopeUnsupported(key, hostEnv, secret);
+        }
         const enforceAllowlist = options.enforceAllowlist ?? true;
         if (enforceAllowlist) {
             const allowlist = ConfigPolicy.parseAllowlist(hostEnv);
-            if (!ConfigPolicy.matchesAllowlist(key, allowlist, hostEnv)) {
+            if (!ConfigPolicy.matchesAllowlist(key, allowlist, hostEnv, { secret })) {
                 return {
                     ok: false,
                     status: 403,
@@ -371,27 +435,20 @@ export default class ConfigPolicy {
                 };
             }
         }
-        const secret = OperatorConfig.isSecretKey(key, hostEnv);
-        if ((scope === "workspace" || scope === "session") && secret) {
-            return {
-                ok: false,
-                status: 403,
-                code: "config-secret-service-only",
-                detail: `${key} is a secret key and may only be stored at service scope.`,
-                recovery: "Store credentials at service scope so they stay encrypted outside plurnk.db.",
-                extensions: { key, scope },
-            };
-        }
         return { ok: true, secret };
     }
 
-    static #sessionScopeUnsupported(key: string): Extract<ConfigEditDecision, { readonly ok: false }> {
+    static #sessionScopeUnsupported(
+        key: string,
+        hostEnv: NodeJS.ProcessEnv,
+        secret = false,
+    ): Extract<ConfigEditDecision, { readonly ok: false }> {
         return {
             ok: false,
             status: 400,
             code: "config-scope-unsupported",
             detail: `${key} has no session scope.`,
-            recovery: WORKSPACE_KEYS.has(key)
+            recovery: ConfigPolicy.isWorkspaceKey(key, hostEnv, { secret })
                 ? "Set this key at workspace or service scope."
                 : "Set this key at service scope.",
             extensions: { key, scope: "session", sessionKeys: [...SESSION_KEYS] },
@@ -402,11 +459,11 @@ export default class ConfigPolicy {
         key: string,
         scope: ConfigScope,
         hostEnv: NodeJS.ProcessEnv = process.env,
-        options: { readonly enforceAllowlist?: boolean } = {},
+        options: { readonly enforceAllowlist?: boolean; readonly secret?: boolean } = {},
     ): ConfigEditDecision {
         const base = ConfigPolicy.#checkBaseEditable(key, scope, hostEnv, options);
         if (!base.ok) return base;
-        if (scope === "workspace" && !WORKSPACE_KEYS.has(key)) {
+        if (scope === "workspace" && !ConfigPolicy.isWorkspaceKey(key, hostEnv, { secret: base.secret })) {
             return {
                 ok: false,
                 status: 400,
@@ -417,7 +474,7 @@ export default class ConfigPolicy {
             };
         }
         if (scope === "session" && parseSessionKey(key) === null) {
-            return ConfigPolicy.#sessionScopeUnsupported(key);
+            return ConfigPolicy.#sessionScopeUnsupported(key, hostEnv, base.secret);
         }
         return base;
     }
@@ -426,7 +483,7 @@ export default class ConfigPolicy {
         key: string,
         scope: ConfigScope,
         hostEnv: NodeJS.ProcessEnv = process.env,
-        options: { readonly enforceAllowlist?: boolean } = {},
+        options: { readonly enforceAllowlist?: boolean; readonly secret?: boolean } = {},
     ): { readonly secret: boolean } {
         const decision = ConfigPolicy.checkEditable(key, scope, hostEnv, options);
         if (!decision.ok) {
@@ -452,7 +509,7 @@ export default class ConfigPolicy {
         }
         const sessionKey = parseSessionKey(key);
         if (sessionKey === null) {
-            const refused = ConfigPolicy.#sessionScopeUnsupported(key);
+            const refused = ConfigPolicy.#sessionScopeUnsupported(key, hostEnv);
             throw failConfig(refused.status, refused.code, refused.detail, {
                 ...(refused.recovery === undefined ? {} : { recovery: refused.recovery }),
                 ...refused.extensions,

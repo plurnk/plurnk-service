@@ -19,12 +19,13 @@ import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { createReadStream } from "node:fs";
 import type { Stats } from "node:fs";
-import { lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rename, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import type { ByteSource } from "../content/byte-view.ts";
 import { MimetypeBinary } from "../content/index.ts";
 import type { Db } from "../sql/Db.ts";
+import PathGlob from "../sql/PathGlob.ts";
 import { contentWeight } from "../sql/content-weight.ts";
 import FileMaterialization from "../schemes/file-materialization.ts";
 import FilePublication from "../schemes/FilePublication.ts";
@@ -422,6 +423,74 @@ export default class WorkspaceFiles {
         return write.entryId;
     }
 
+    async #discoverEmptyDirectories(args: {
+        readonly workspaceId: number;
+        readonly root: string;
+        readonly realRoot: string;
+        readonly overlay: OverlayResolution;
+        readonly signal?: AbortSignal;
+    }): Promise<string[]> {
+        const nonEmptyDirs = new Set<string>();
+        for (const memberPath of args.overlay.members) {
+            if (memberPath.startsWith("../")) continue;
+            let slash = memberPath.indexOf("/");
+            while (slash > 0) {
+                nonEmptyDirs.add(memberPath.slice(0, slash));
+                slash = memberPath.indexOf("/", slash + 1);
+            }
+        }
+        const excludeGlobs = args.overlay.excludeGlobs;
+        const isDirExcluded = (dirRel: string): boolean =>
+            excludeGlobs.some((glob) => PathGlob.matches(dirRel, glob) || PathGlob.matches(`${dirRel}/_`, glob));
+
+        const discovered: string[] = [];
+        let frontier: string[] = [""];
+        while (frontier.length > 0) {
+            args.signal?.throwIfAborted();
+            const levelCandidates: string[] = [];
+            for (const parentRel of frontier) {
+                const absParent = parentRel === "" ? args.root : join(args.root, parentRel);
+                let entries;
+                try {
+                    entries = await readdir(absParent, { withFileTypes: true });
+                } catch {
+                    continue;
+                }
+                for (const entry of entries) {
+                    if (entry.name === ".git") continue;
+                    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+                    const childRel = parentRel === "" ? entry.name : `${parentRel}/${entry.name}`;
+                    const absChild = join(args.root, childRel);
+                    let realChild: string;
+                    try {
+                        realChild = await realpath(absChild);
+                    } catch {
+                        continue;
+                    }
+                    const childStats = await safeLstat(realChild);
+                    if (childStats === null || !childStats.isDirectory()) continue;
+                    const relToRoot = relative(args.realRoot, realChild);
+                    if (relToRoot === "" || relToRoot.startsWith("..") || isAbsolute(relToRoot)) continue;
+                    if (isDirExcluded(childRel)) continue;
+                    levelCandidates.push(childRel);
+                }
+            }
+            if (levelCandidates.length === 0) break;
+            const probeKeys = levelCandidates.map((dirRel) => `${dirRel}/_`);
+            const ignored = await GitMembership.ignoredSubset(this.#db, args.workspaceId, probeKeys, args.signal);
+            const nextFrontier: string[] = [];
+            for (const dirRel of levelCandidates) {
+                if (ignored.has(`${dirRel}/_`)) continue;
+                nextFrontier.push(dirRel);
+                if (!nonEmptyDirs.has(dirRel)) {
+                    discovered.push(dirRel);
+                }
+            }
+            frontier = nextFrontier;
+        }
+        return discovered.toSorted();
+    }
+
     async list(args: {
         readonly workspaceId: number;
         readonly prefix?: string;
@@ -443,6 +512,7 @@ export default class WorkspaceFiles {
         const { overlay, creationKeys } = await this.#resolveMemberOverlay(args.workspaceId, args.signal);
 
         const rawPrefix = args.prefix?.trim().replace(/^\/+/u, "") ?? "";
+        const normalizedDirPrefix = rawPrefix.replace(/\/+$/u, "");
         const rawQuery = args.query?.trim().toLowerCase() ?? "";
         const filtered = overlay.members.filter((path) => {
             if (rawPrefix.length > 0 && !path.startsWith(rawPrefix)) return false;
@@ -454,7 +524,7 @@ export default class WorkspaceFiles {
         const limit = args.limit === undefined ? 200 : Math.min(1000, Math.max(1, Math.floor(args.limit)));
         const editMax = this.effectiveEditMaxBytes();
 
-        const [observedCandidates, knownRows] = await Promise.all([
+        const [observedCandidates, knownRows, allEmptyDirs] = await Promise.all([
             mapParallel(filtered, async (rel) => {
                 const requested = join(root, rel);
                 const observed = await FileSnapshot.observe(requested);
@@ -470,7 +540,28 @@ export default class WorkspaceFiles {
                 synced_sig: string | null;
                 mimetype: string | null;
             }>({ workspace_id: args.workspaceId }),
+            offset === 0
+                ? this.#discoverEmptyDirectories({
+                      workspaceId: args.workspaceId,
+                      root,
+                      realRoot,
+                      overlay,
+                      signal: args.signal,
+                  })
+                : Promise.resolve([] as string[]),
         ]);
+
+        const directories = allEmptyDirs.filter((dirRel) => {
+            if (
+                normalizedDirPrefix.length > 0
+                && dirRel !== normalizedDirPrefix
+                && !dirRel.startsWith(`${normalizedDirPrefix}/`)
+            ) {
+                return false;
+            }
+            if (rawQuery.length > 0 && !dirRel.toLowerCase().includes(rawQuery)) return false;
+            return true;
+        });
 
         const validObserved = observedCandidates.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
         const total = validObserved.length;
@@ -520,6 +611,7 @@ export default class WorkspaceFiles {
             offset,
             ...(nextOffset === undefined ? {} : { nextOffset }),
             items,
+            ...(directories.length > 0 ? { directories } : {}),
         });
     }
 
@@ -585,6 +677,7 @@ export default class WorkspaceFiles {
         readonly workspaceId: number;
         readonly path: string;
         readonly content: string;
+        readonly directory?: boolean;
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly createOnly?: boolean;
         readonly actor?: string;
@@ -592,6 +685,20 @@ export default class WorkspaceFiles {
     }): Promise<WorkspaceFileWriteResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
         const resolved = await this.#resolvePath(root, realRoot, policy, args.path);
+        if (args.directory === true) {
+            return await this.#writeDirectory({
+                workspaceId: args.workspaceId,
+                root,
+                realRoot,
+                policy,
+                rawPath: args.path,
+                resolved,
+                createOnly: args.createOnly,
+                expectedRevision: args.expectedRevision,
+                actor: args.actor,
+                signal: args.signal,
+            });
+        }
         const bytes = Buffer.from(args.content, "utf8");
         const editMax = this.effectiveEditMaxBytes();
         if (editMax >= 0 && bytes.length > editMax) {
@@ -735,6 +842,122 @@ export default class WorkspaceFiles {
                 sizeBytes: bytes.length,
                 mimetype,
                 revision: toPublicRevision(publication.revision),
+            });
+        });
+    }
+
+    async #writeDirectory(args: {
+        readonly workspaceId: number;
+        readonly root: string;
+        readonly realRoot: string;
+        readonly policy: ParsedProjectRootPolicy;
+        readonly rawPath: string;
+        readonly resolved: {
+            readonly rel: string;
+            readonly requested: string;
+            readonly canonical: string;
+            readonly isMount: boolean;
+        };
+        readonly createOnly?: boolean;
+        readonly expectedRevision?: WorkspaceFileRevision;
+        readonly actor?: string;
+        readonly signal?: AbortSignal;
+    }): Promise<WorkspaceFileWriteResult> {
+        const { resolved } = args;
+        if (resolved.isMount) {
+            throw fail(403, "path-outside-workspace", `Directory creation is confined to the workspace project root; '${args.rawPath}' resolves outside it.`, {
+                requestedPath: args.rawPath,
+            });
+        }
+        if (resolved.rel.split("/").includes(".git")) {
+            throw fail(403, "git-metadata-forbidden", `Cannot create directory '${resolved.rel}' inside '.git'.`, {
+                path: resolved.rel,
+            });
+        }
+        return FileSnapshot.serialize(resolved.canonical, async () => {
+            const currentResolved = await this.#resolvePath(args.root, args.realRoot, args.policy, args.rawPath);
+            if (currentResolved.canonical !== resolved.canonical) {
+                throw fail(412, "file-revision-conflict", `Target '${resolved.rel}' changed concurrently.`, {
+                    path: resolved.rel,
+                    currentRevision: null,
+                });
+            }
+            const occupant = await safeLstat(currentResolved.requested);
+            let existed = false;
+            if (occupant !== null) {
+                if (occupant.isSymbolicLink()) {
+                    throw fail(403, "path-occupied-by-nonmember", `A symbolic link already occupies '${resolved.rel}'.`, {
+                        path: resolved.rel,
+                    });
+                }
+                if (!occupant.isDirectory()) {
+                    throw fail(409, "path-occupied-by-file", `A file already occupies '${resolved.rel}'.`, {
+                        path: resolved.rel,
+                    });
+                }
+                existed = true;
+                if (args.createOnly === true) {
+                    const existingObs = await FileSnapshot.observe(currentResolved.requested);
+                    throw fail(412, "file-revision-conflict", `Folder '${resolved.rel}' already exists.`, {
+                        path: resolved.rel,
+                        currentRevision: existingObs === null ? null : { hash: null, fingerprint: existingObs.fingerprint },
+                    });
+                }
+            } else if (args.expectedRevision !== undefined) {
+                throw fail(412, "file-revision-conflict", `Folder '${resolved.rel}' does not exist.`, {
+                    path: resolved.rel,
+                    currentRevision: null,
+                });
+            }
+
+            const probeKey = `${resolved.rel}/_`;
+            const dirExclusion = await GitMembership.exclusionOf(this.#db, args.workspaceId, resolved.rel);
+            if (dirExclusion !== null) {
+                throw fail(403, "file-create-excluded", `A members exclusion (\`!${dirExclusion}\`) covers '${resolved.rel}'.`, {
+                    path: resolved.rel,
+                    glob: dirExclusion,
+                });
+            }
+            const admission = await GitMembership.planCreation(this.#db, args.workspaceId, probeKey, args.signal);
+            if (!admission.ok) {
+                const detail = admission.detail.replaceAll(probeKey, resolved.rel);
+                const extensions = {
+                    ...admission.extensions,
+                    path: resolved.rel,
+                };
+                throw fail(admission.status, admission.code, detail, extensions);
+            }
+
+            await this.#storageAccounting.assertWriteAdmitted({
+                workspaceId: args.workspaceId,
+                estimatedDeltaBytes: 0,
+                operation: "workspace.files.write",
+            });
+
+            await mkdir(currentResolved.requested, { recursive: true });
+            const dirObserved = await FileSnapshot.observe(currentResolved.requested);
+            if (dirObserved === null || !dirObserved.stats.isDirectory()) {
+                throw fail(500, "write-failed", `Failed to create folder '${resolved.rel}'.`, { path: resolved.rel });
+            }
+            this.#storageAccounting.invalidateWorkspaceFs(args.root);
+            if (!existed) {
+                this.#notifyFileChanged({
+                    workspaceId: args.workspaceId,
+                    paths: [resolved.rel],
+                    source: "client",
+                    event: "write",
+                    ...(args.actor !== undefined && args.actor.length > 0 ? { actor: args.actor } : {}),
+                });
+            }
+            return Validator.assertWorkspaceFileWriteResult({
+                path: resolved.rel,
+                created: !existed,
+                sizeBytes: 0,
+                mimetype: "inode/directory",
+                revision: {
+                    hash: null,
+                    fingerprint: dirObserved.fingerprint,
+                },
             });
         });
     }

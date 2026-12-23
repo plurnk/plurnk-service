@@ -4,6 +4,19 @@ import { providerCredentialEnvNames } from "@plurnk/plurnk-models";
 import type HostPaths from "./HostPaths.ts";
 
 export default class ExecEnv {
+    static readonly #runtimeSecretKeys = new Set<string>();
+
+    static registerRuntimeSecretKeys(keys: Iterable<string>): void {
+        ExecEnv.#runtimeSecretKeys.clear();
+        for (const key of keys) {
+            if (key.length > 0) ExecEnv.#runtimeSecretKeys.add(key);
+        }
+    }
+
+    static isRuntimeSecretKey(key: string): boolean {
+        return ExecEnv.#runtimeSecretKeys.has(key);
+    }
+
     // A name, or one trailing-`*` prefix glob (`LC_*`). Exact names are the common case;
     // the glob exists for the locale family, which is open-ended by design.
     static #matches(name: string, patterns: readonly string[]): boolean {
@@ -48,6 +61,9 @@ export default class ExecEnv {
         const providerKeys = new Set(
             providerCredentialEnvNames(),
         );
+        for (const key of ExecEnv.#runtimeSecretKeys) {
+            providerKeys.add(key);
+        }
         for (const [key, value] of Object.entries(env)) {
             if (!key.startsWith("PLURNK_PROVIDERS_PROVIDER_") || !key.endsWith("_API_KEY_ENV")) continue;
             for (const name of value?.split(",") ?? []) {

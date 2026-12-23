@@ -69,3 +69,45 @@ test("{§operator-config-precedence} ServiceSecretStore round-trips encrypted se
     await writeFile(store.filePath, badMagic, { mode: 0o600 });
     await assert.rejects(() => reader.load(), /invalid service secret store magic/u);
 });
+
+test("{§operator-config-precedence} ServiceSecretStore partitions workspace secrets independently of service secrets and reads v1 envelopes (#716)", async (t) => {
+    const stateDir = await mkdtemp(join(tmpdir(), "plurnk-ws-secret-store-"));
+    t.after(() => rm(stateDir, { recursive: true, force: true }));
+
+    const store = new ServiceSecretStore({ stateDir });
+    await store.set("OPENAI_API_KEY", "sk-service-tier");
+    await store.setWorkspace(1, "OPENAI_API_KEY", "sk-ws1-openai");
+    await store.setWorkspaceBatch(1, new Map([
+        ["CUSTOM_WS_KEY", "sk-ws1-custom"],
+    ]));
+    await store.setWorkspace(2, "OPENAI_API_KEY", "sk-ws2-openai");
+
+    const reader = new ServiceSecretStore({ stateDir });
+    assert.deepEqual(Object.fromEntries(await reader.load()), {
+        OPENAI_API_KEY: "sk-service-tier",
+    });
+    assert.deepEqual(Object.fromEntries(await reader.loadWorkspace(1)), {
+        CUSTOM_WS_KEY: "sk-ws1-custom",
+        OPENAI_API_KEY: "sk-ws1-openai",
+    });
+    assert.deepEqual(Object.fromEntries(await reader.loadWorkspace(2)), {
+        OPENAI_API_KEY: "sk-ws2-openai",
+    });
+    assert.deepEqual(Object.fromEntries(await reader.loadWorkspace(99)), {});
+
+    const rawBytes = await readFile(store.filePath);
+    assert.equal(rawBytes.includes(Buffer.from("sk-ws1-custom")), false);
+    assert.equal(rawBytes.includes(Buffer.from("CUSTOM_WS_KEY")), false);
+
+    assert.equal((await store.deleteWorkspaceKey(1, "CUSTOM_WS_KEY")).removed, true);
+    assert.equal((await store.deleteWorkspaceKey(1, "CUSTOM_WS_KEY")).removed, false);
+    assert.deepEqual(Object.fromEntries(await reader.loadWorkspace(1)), {
+        OPENAI_API_KEY: "sk-ws1-openai",
+    });
+
+    assert.equal(await store.clearWorkspace(1), true);
+    assert.equal(await store.clearWorkspace(1), false);
+    assert.deepEqual(Object.fromEntries(await reader.loadWorkspace(1)), {});
+    assert.equal((await reader.loadWorkspace(2)).get("OPENAI_API_KEY"), "sk-ws2-openai");
+    assert.equal((await reader.load()).get("OPENAI_API_KEY"), "sk-service-tier");
+});

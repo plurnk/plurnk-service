@@ -59,7 +59,7 @@ import {
     selectBoundSessionForTarget,
     throwAcpInsufficientScope,
     toRequestError,
-    tryListProviders,
+    tryListProvidersAsync,
     workspaceScopeTarget,
     type BoundSession,
 } from "../sessions.ts";
@@ -202,7 +202,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             } finally {
                 peer.suppressInitialOptionUpdates = Math.max(0, (peer.suppressInitialOptionUpdates ?? 1) - 1);
             }
-            const providerCatalog = tryListProviders(seam);
+            const providerCatalog = await tryListProvidersAsync(seam, bound.workspaceId);
             const [configOptions, availableCommands, modelInfo, spend] = await Promise.all([
                 buildConfigOptions(seam, bound.workspaceId, bound.sessionId),
                 buildAvailableCommands(seam, bound.workspaceId, {
@@ -375,7 +375,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 resumeMeta.historyLoops !== undefined ||
                 resumeMeta.historyPageChars !== undefined;
             const effectiveHistoryLoops = resumeMeta.historyLoops ?? opts.historyLoops;
-            const providerCatalog = isolatedActorId !== undefined ? { aliases: null, problem: null } : tryListProviders(seam);
+            const providerCatalog = isolatedActorId !== undefined ? { aliases: null, problem: null } : await tryListProvidersAsync(seam, bound.workspaceId);
             const [entries, inbox, openMessages, loops, proposals, interactions, workspaceSessions, configOptions, rawAvailableCommands, modelInfo, spend, streams, budget] = await Promise.all([
                 isolatedActorId !== undefined && resumeCursor === undefined
                     ? readActorLogEntries(seam, {

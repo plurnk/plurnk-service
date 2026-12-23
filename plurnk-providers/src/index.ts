@@ -89,8 +89,8 @@ export type { InferenceAdmissionAcquireOptions, InferenceAdmissionOptions } from
 // DECISION stays the consumer's, by choosing which pool to call.
 export { default as Pool } from "./Pool.ts";
 export type { ProviderFetch } from "./ModelProvider.ts";
-export { parseRequiredInt, parseOptionalInt, parseRequiredFloat, parseOptionalFloat, requireEnv, effortFromEnv, reasoningResponseStyleFromEnv, parseEffort, scopeEnvToAlias, dataCaptureFromEnv, contextWindowFromEnv, effectiveContextWindow, effectiveMaxConcurrency, parseMaxConcurrency, parseLaneBurstMs, parseLaneHandoffMs, lanePolicyFromEnv, generationEnvelopeFromEnv, resolveGenerationEnvelopeFromEnv, resolveTokenBudget, PROVIDERS_KNOBS } from "./env.ts";
-export type { GenerationEnvelope, EffortSetting, ReasoningResponseStyle, TokenBudgetSpec } from "./env.ts";
+export { parseRequiredInt, parseOptionalInt, parseRequiredFloat, parseOptionalFloat, requireEnv, effortFromEnv, reasoningResponseStyleFromEnv, parseEffort, scopeEnvToAlias, dataCaptureFromEnv, providerEgressPolicyFromEnv, assertProviderEgressUrlSyntax, assertProviderEgressTarget, providerFetchFromPolicy, contextWindowFromEnv, effectiveContextWindow, effectiveMaxConcurrency, parseMaxConcurrency, parseLaneBurstMs, parseLaneHandoffMs, lanePolicyFromEnv, generationEnvelopeFromEnv, resolveGenerationEnvelopeFromEnv, resolveTokenBudget, PROVIDERS_KNOBS } from "./env.ts";
+export type { GenerationEnvelope, EffortSetting, ProviderEgressPolicy, ReasoningResponseStyle, TokenBudgetSpec } from "./env.ts";
 export { EFFORTS } from "@plurnk/plurnk-contracts";
 export type { Effort } from "@plurnk/plurnk-contracts";
 export { UnsupportedEffortError } from "./types.ts";

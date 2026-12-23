@@ -21,6 +21,7 @@ import type {
     ApplicationMessage,
     ApplicationOwnerIdentity,
     ApplicationPersonaProjection,
+    ApplicationProviderAlias,
     ApplicationRuntimeStreamHandler,
     ApplicationServiceUpdateResult,
     ApplicationSessionArchiving,
@@ -81,6 +82,7 @@ import type {
     WorkspaceFileDownload,
     WorkspaceFileLivePeer,
     WorkspaceFileLiveSession,
+    WriteWorkspaceFileArgs,
 } from "@plurnk/plurnk-contracts/port";
 import type { RuntimeRegistration } from "@plurnk/plurnk-execs";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
@@ -119,6 +121,7 @@ import SchemeRegistry from "../schemes/SchemeRegistry.ts";
 import ServiceUpdater from "./ServiceUpdater.ts";
 import type StopDeadline from "../loop/StopDeadline.ts";
 import { readInstructionsSystem } from "../teaching/teaching-corpus.ts";
+import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 import WorkspaceGate from "../session/WorkspaceGate.ts";
 import Exec from "../schemes/Exec.ts";
 import ExecEnv from "../config/exec-env.ts";
@@ -616,6 +619,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             sessionCurationOverflow: (sessionId, selectedProvider) =>
                 this.#engine.sessionCurationOverflow(sessionId, selectedProvider),
             serviceOwnedKeys: () => this.#configService.serviceOwnedKeys(),
+            workspaceOwnedKeys: (workspaceId) => this.#configService.workspaceOwnedKeys(workspaceId),
             hostEnv: () => this.#configService.hostEnv(),
         });
         this.#delivery = new MessageDelivery({
@@ -756,6 +760,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             workspaceStorage: this.#storage,
             evictWorkspace: (workspaceId) => this.#residency.evict(workspaceId),
             parseWorkspaceConfig: (raw) => this.#configService.parseWorkspaceCreateConfig(raw),
+            writeWorkspaceSecrets: (workspaceId, secrets) =>
+                this.#configService.writeWorkspaceSecrets(workspaceId, secrets),
             resolvePersona: async (workspaceId, personaName) => {
                 const personas = await (this.#personaReader?.(workspaceId) ?? Promise.resolve([]));
                 return personas.find((p) => p.name === personaName) ?? null;
@@ -1241,20 +1247,40 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#clientOperations.cancelStream(args);
     }
 
-    listProviders(): ReturnType<ApplicationPort["listProviders"]> {
+    listProviders(): { readonly aliases: ApplicationProviderAlias[] };
+    listProviders(args?: { readonly workspaceId?: number }):
+        | { readonly aliases: ApplicationProviderAlias[] }
+        | Promise<{ readonly aliases: ApplicationProviderAlias[] }>;
+    listProviders(args?: { readonly workspaceId?: number }):
+        | { readonly aliases: ApplicationProviderAlias[] }
+        | Promise<{ readonly aliases: ApplicationProviderAlias[] }> {
         this.#syncEnvironment();
-        return this.#sessionModels.listProviders();
+        return this.#sessionModels.listProviders(args);
     }
 
-    listModels(query: ModelCatalogQuery): ModelCatalogPage {
+    listModels(query: ModelCatalogQuery): ModelCatalogPage;
+    listModels(query: ModelCatalogQuery, args?: { readonly workspaceId?: number }): ModelCatalogPage | Promise<ModelCatalogPage>;
+    listModels(query: ModelCatalogQuery, args?: { readonly workspaceId?: number }): ModelCatalogPage | Promise<ModelCatalogPage> {
         this.#syncEnvironment();
-        return this.#sessionModels.listModels(query);
+        return this.#sessionModels.listModels(query, args);
     }
 
-    async listModelProviders(): Promise<ModelProvidersResult> {
+    async listModelProviders(args?: { readonly workspaceId?: number }): Promise<ModelProvidersResult> {
         this.#syncEnvironment();
-        const serviceEntries = await this.#configService.loadServiceEntries();
-        return listModelProviders(process.env, (key) => this.#configService.inspectServiceKey(key, serviceEntries));
+        if (args?.workspaceId === undefined) {
+            const serviceEntries = await this.#configService.loadServiceEntries();
+            return listModelProviders(process.env, (key) => this.#configService.inspectServiceKey(key, serviceEntries));
+        }
+        const checkedWsId = ClientInput.assertId("models.providers", "workspaceId", args.workspaceId);
+        await this.#configService.assertWorkspaceExists(checkedWsId);
+        const [wsEnv, workspaceEntries, serviceEntries] = await Promise.all([
+            WorkspaceConfig.resolve(this.#db, checkedWsId),
+            this.#configService.loadWorkspaceEntries(checkedWsId),
+            this.#configService.loadServiceEntries(),
+        ]);
+        return listModelProviders(wsEnv, (key) =>
+            this.#configService.inspectWorkspaceKey(key, workspaceEntries, serviceEntries),
+        );
     }
 
     // {§mcp-server-definition}
@@ -1385,7 +1411,12 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return reflectDaemonPolicyForPrincipal(base, capabilities);
     }
 
-    createWorkspace(args: { name?: string; projectRoot?: string | null; config?: Readonly<Record<string, string>>; client?: string }): Promise<ClientEnvelope> {
+    createWorkspace(args: {
+        name?: string;
+        projectRoot?: string | null;
+        config?: Readonly<Record<string, string | { readonly value: string; readonly secret?: boolean }>>;
+        client?: string;
+    }): Promise<ClientEnvelope> {
         this.#syncEnvironment();
         return this.#places.createWorkspace(args);
     }
@@ -1470,15 +1501,17 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#syncEnvironment();
         if (typeof args.workspaceId === "number" && Number.isSafeInteger(args.workspaceId) && args.workspaceId > 0) {
             await this.#workspaceFileRooms.closeWorkspace(args.workspaceId, false);
-            const prefix = `${args.workspaceId}:`;
-            for (const key of this.#sessionPrincipals.keys()) {
-                if (key.startsWith(prefix)) this.#sessionPrincipals.delete(key);
-            }
-            for (const key of this.#sessionCausalActors.keys()) {
-                if (key.startsWith(prefix)) this.#sessionCausalActors.delete(key);
-            }
         }
-        return this.#places.deleteWorkspace(args);
+        const deleted = await this.#places.deleteWorkspace(args);
+        const prefix = `${deleted.id}:`;
+        for (const key of this.#sessionPrincipals.keys()) {
+            if (key.startsWith(prefix)) this.#sessionPrincipals.delete(key);
+        }
+        for (const key of this.#sessionCausalActors.keys()) {
+            if (key.startsWith(prefix)) this.#sessionCausalActors.delete(key);
+        }
+        await this.#configService.clearWorkspaceSecrets(deleted.id);
+        return deleted;
     }
 
     storageStatus(args?: { readonly workspaceId?: number; readonly callerSessionId?: number; readonly refresh?: boolean; readonly readOnly?: boolean }): Promise<ServiceStorageStatus> {
@@ -1537,14 +1570,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         );
     }
 
-    writeWorkspaceFile(args: {
-        readonly workspaceId: number;
-        readonly path: string;
-        readonly content: string;
-        readonly expectedRevision?: WorkspaceFileRevision;
-        readonly createOnly?: boolean;
-        readonly actor?: string;
-    }): Promise<WorkspaceFileWriteResult> {
+    writeWorkspaceFile(args: WriteWorkspaceFileArgs): Promise<WorkspaceFileWriteResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.write", "workspaceId", args.workspaceId);
         const actor = normalizeFileChangeActor(args.actor);

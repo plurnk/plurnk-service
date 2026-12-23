@@ -2,9 +2,12 @@
 // local to the selected provider.
 
 import { EFFORTS, MAX_TIMER_MS, Validator, type Effort } from "@plurnk/plurnk-contracts";
+import { GuardBlockedError, isPublicUrl, outboundFetch } from "@plurnk/plurnk-meta";
 import type { ModelEffort } from "@plurnk/plurnk-models";
 import { providerSetting } from "./provider-env.ts";
 import InferenceAdmission from "./InferenceAdmission.ts";
+import { ProviderError } from "./providerError.ts";
+import { providerSource } from "./notices.ts";
 import { INPUT_MODALITIES, type InputModality } from "./types.ts";
 
 export const parseMaxConcurrency = (env: NodeJS.ProcessEnv): number => {
@@ -225,6 +228,107 @@ export const dataCaptureFromEnv = (env: NodeJS.ProcessEnv, label: string): { top
     return {
         topLogprobs,
         rawBody: rawBodyVal === "1",
+    };
+};
+
+export interface ProviderEgressPolicy {
+    readonly publicOnly: boolean;
+    readonly httpsOnly: boolean;
+}
+
+// {§provider-configuration} Host-level provider egress confinement knobs (#716).
+export const providerEgressPolicyFromEnv = (
+    env: NodeJS.ProcessEnv,
+    label: string,
+): ProviderEgressPolicy => {
+    const rawPublic = env.PLURNK_PROVIDERS_PUBLIC_ONLY;
+    if (rawPublic !== undefined && rawPublic !== "" && rawPublic !== "0" && rawPublic !== "1") {
+        throw new Error(`${label} provider: PLURNK_PROVIDERS_PUBLIC_ONLY must be "0" or "1"`);
+    }
+    const rawHttps = env.PLURNK_PROVIDERS_HTTPS_ONLY;
+    if (rawHttps !== undefined && rawHttps !== "" && rawHttps !== "0" && rawHttps !== "1") {
+        throw new Error(`${label} provider: PLURNK_PROVIDERS_HTTPS_ONLY must be "0" or "1"`);
+    }
+    return {
+        publicOnly: rawPublic === "1",
+        httpsOnly: rawHttps === "1",
+    };
+};
+
+export const assertProviderEgressUrlSyntax = (
+    rawUrl: string,
+    policy: ProviderEgressPolicy,
+    label: string,
+): void => {
+    if (!policy.httpsOnly && !policy.publicOnly) return;
+    const normalized = rawUrl.includes("{location}")
+        ? rawUrl.replaceAll("{location}", "us-central1")
+        : rawUrl;
+    let parsed: URL;
+    try {
+        parsed = new URL(normalized);
+    } catch {
+        throw new ProviderError(
+            providerSource(label),
+            "unauthorized",
+            `${label} provider: endpoint URL is not a valid HTTP(S) URL.`,
+            { status: 403 },
+        );
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new ProviderError(
+            providerSource(label),
+            "unauthorized",
+            `${label} provider: endpoint URL protocol '${parsed.protocol}' is forbidden.`,
+            { status: 403 },
+        );
+    }
+    if (policy.httpsOnly && parsed.protocol !== "https:") {
+        parsed.username = "";
+        parsed.password = "";
+        throw new ProviderError(
+            providerSource(label),
+            "unauthorized",
+            `${label} provider: plain HTTP URL ${parsed.href} is forbidden by PLURNK_PROVIDERS_HTTPS_ONLY=1.`,
+            { status: 403 },
+        );
+    }
+};
+
+export const assertProviderEgressTarget = async (
+    rawUrl: string,
+    policy: ProviderEgressPolicy,
+    label: string,
+): Promise<void> => {
+    assertProviderEgressUrlSyntax(rawUrl, policy, label);
+    if (!policy.publicOnly) return;
+    const normalized = rawUrl.includes("{location}")
+        ? rawUrl.replaceAll("{location}", "us-central1")
+        : rawUrl;
+    const allowed = await isPublicUrl(normalized, {
+        protocols: policy.httpsOnly ? ["https:"] : ["http:", "https:"],
+    });
+    if (!allowed) {
+        throw new GuardBlockedError(normalized);
+    }
+};
+
+export const providerFetchFromPolicy = (
+    policy: ProviderEgressPolicy,
+    label: string,
+): typeof globalThis.fetch => {
+    if (!policy.publicOnly && !policy.httpsOnly) return outboundFetch;
+    return async (input, init) => {
+        const targetHref = typeof input === "string"
+            ? input
+            : input instanceof URL
+                ? input.href
+                : input.url;
+        await assertProviderEgressTarget(targetHref, policy, label);
+        return await outboundFetch(input, {
+            ...init,
+            ...(policy.publicOnly ? { publicOnly: true } : {}),
+        });
     };
 };
 

@@ -466,14 +466,29 @@ export const toRequestError = (err: unknown): RequestError => {
     return RequestError.internalError({ detail: "Internal server error." });
 };
 
-export const tryListProviders = (
+const tryListProviders = (
     seam: ApplicationPort,
 ): {
-    readonly aliases: ReturnType<ApplicationPort["listProviders"]>["aliases"] | null;
+    readonly aliases: Awaited<ReturnType<ApplicationPort["listProviders"]>>["aliases"] | null;
     readonly problem: ProblemDetails | null;
 } => {
     try {
         return { aliases: seam.listProviders().aliases, problem: null };
+    } catch (err) {
+        return { aliases: null, problem: extractProblemFromError(err) };
+    }
+};
+
+export const tryListProvidersAsync = async (
+    seam: ApplicationPort,
+    workspaceId?: number,
+): Promise<{
+    readonly aliases: Awaited<ReturnType<ApplicationPort["listProviders"]>>["aliases"] | null;
+    readonly problem: ProblemDetails | null;
+}> => {
+    try {
+        const res = await seam.listProviders(workspaceId === undefined ? undefined : { workspaceId });
+        return { aliases: res.aliases, problem: null };
     } catch (err) {
         return { aliases: null, problem: extractProblemFromError(err) };
     }

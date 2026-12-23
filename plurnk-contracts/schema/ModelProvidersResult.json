@@ -63,7 +63,7 @@
                     "type": "boolean"
                 },
                 "origin": {
-                    "enum": ["default", "host", "service"]
+                    "enum": ["default", "host", "service", "workspace"]
                 },
                 "source": {
                     "type": "string"

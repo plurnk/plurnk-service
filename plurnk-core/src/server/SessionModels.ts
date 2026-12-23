@@ -6,12 +6,20 @@ import type { SpawnGenerationOverride } from "../schemes/ChannelWrite.ts";
 import type { CurationOverflow } from "../packet/PacketBuilder.ts";
 import type { Provider, ProviderSpec } from "@plurnk/plurnk-providers";
 import { projectModelRoute, routeForSpec, specForRoute } from "./model-route.ts";
-import { EFFORTS, Validator, type Effort, type ModelCatalogPage, type ModelCatalogQuery, type ModelRoute } from "@plurnk/plurnk-contracts";
-import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
+import {
+    EFFORTS,
+    Validator,
+    type ApplicationProviderAlias,
+    type Effort,
+    type ModelCatalogPage,
+    type ModelCatalogQuery,
+    type ModelRoute,
+} from "@plurnk/plurnk-contracts";
 import {
     candidatesOfSpec,
     formatModelReadinessCauses,
     parseAliasesFromEnv,
+    ProviderError,
     resolveActiveRoute,
     resolveActiveRouteChain,
     resolveChildRoute,
@@ -20,6 +28,7 @@ import {
     UnsupportedEffortError,
 } from "@plurnk/plurnk-providers";
 import ConfigurationError from "@plurnk/plurnk-meta/configuration-error";
+import { GuardBlockedError } from "@plurnk/plurnk-meta";
 import OperatorConfig from "../config/OperatorConfig.ts";
 import ProviderInstantiate from "../loop/ProviderInstantiate.ts";
 import WorkspaceConfig from "../config/WorkspaceConfig.ts";
@@ -27,7 +36,7 @@ import { resolveLoopRoute } from "./loop-model.ts";
 import Results, { OperationFailureError } from "../sql/results.ts";
 import { daemonFailure, modelRouteLabel } from "./daemon-results.ts";
 import ClientInput from "./client-input.ts";
-import { isolateServiceEndpointCredentials, listModelCatalog } from "./model-catalog.ts";
+import { isolateTieredEndpointCredentials, listModelCatalog } from "./model-catalog.ts";
 
 export type EffortSource = "default" | "explicit";
 export type SessionGenerationPolicyRow = {
@@ -57,14 +66,22 @@ const providerNotConfigured = (): OperationFailureError => new OperationFailureE
     },
 ));
 
-const scrubProviderDiagnostic = (cause: unknown, env: NodeJS.ProcessEnv): string | null => {
+const scrubProviderDiagnostic = (
+    cause: unknown,
+    env: NodeJS.ProcessEnv,
+    secretKeys?: ReadonlySet<string>,
+): string | null => {
     const raw = cause instanceof Error ? cause.message.trim() : typeof cause === "string" ? cause.trim() : "";
     if (raw.length === 0) return null;
     let scrubbed = raw
         .replace(/(https?:\/\/)([^/?#@\s]+)@/giu, "$1<redacted>@")
         .replace(/\b(Bearer|Basic|Token)\s+\S+/giu, "$1 <redacted>");
     for (const [key, value] of Object.entries(env)) {
-        if (typeof value === "string" && value.length >= 4 && OperatorConfig.isSecretKey(key, env)) {
+        if (
+            typeof value === "string"
+            && value.length >= 4
+            && (OperatorConfig.isSecretKey(key, env) || secretKeys?.has(key) === true)
+        ) {
             scrubbed = scrubbed.replaceAll(value, "<redacted>");
         }
     }
@@ -80,6 +97,12 @@ export default class SessionModels {
     // {§session-model-selection} Measures whether the session's current curated context fits a target model's budget.
     readonly #sessionCurationOverflow: (sessionId: number, provider: Provider) => Promise<CurationOverflow | null>;
     readonly #serviceOwnedKeys: (() => ReadonlySet<string>) | undefined;
+    readonly #workspaceOwnedKeys:
+        | ((workspaceId: number) => Promise<{
+              readonly keys: ReadonlySet<string>;
+              readonly secretKeys: ReadonlySet<string>;
+          }>)
+        | undefined;
     readonly #hostEnv: (() => NodeJS.ProcessEnv) | undefined;
     // Serialize policy read-validate-write operations per session so concurrent updates commit and announce in order.
     readonly #policyLocks = new Map<number, Promise<unknown>>();
@@ -92,6 +115,7 @@ export default class SessionModels {
         policyChanged = async () => {},
         sessionCurationOverflow = async () => null,
         serviceOwnedKeys,
+        workspaceOwnedKeys,
         hostEnv,
     }: {
         db: Db;
@@ -99,6 +123,10 @@ export default class SessionModels {
         policyChanged?: (sessionId: number) => Promise<void>;
         sessionCurationOverflow?: (sessionId: number, provider: Provider) => Promise<CurationOverflow | null>;
         serviceOwnedKeys?: () => ReadonlySet<string>;
+        workspaceOwnedKeys?: (workspaceId: number) => Promise<{
+            readonly keys: ReadonlySet<string>;
+            readonly secretKeys: ReadonlySet<string>;
+        }>;
         hostEnv?: () => NodeJS.ProcessEnv;
     }) {
         this.#db = db;
@@ -106,6 +134,7 @@ export default class SessionModels {
         this.#policyChanged = policyChanged;
         this.#sessionCurationOverflow = sessionCurationOverflow;
         this.#serviceOwnedKeys = serviceOwnedKeys;
+        this.#workspaceOwnedKeys = workspaceOwnedKeys;
         this.#hostEnv = hostEnv;
     }
 
@@ -120,10 +149,16 @@ export default class SessionModels {
         return run;
     }
 
+    async #resolveSessionWorkspaceId(sessionId: number, workspaceId?: number): Promise<number | undefined> {
+        if (workspaceId !== undefined) return workspaceId;
+        const row = await this.#db.envelope_get_session_by_id.get<{ workspace_id: number }>({ id: sessionId });
+        return row?.workspace_id;
+    }
+
     persistGenerationPolicy(
         sessionId: number,
         policy: SessionGenerationPolicyRow,
-        options?: { readonly spawn?: boolean },
+        options?: { readonly spawn?: boolean; readonly workspaceId?: number },
     ): Promise<readonly Effort[]> {
         return this.#withPolicyLock(sessionId, () => this.#persistPolicy(sessionId, policy, options));
     }
@@ -131,12 +166,13 @@ export default class SessionModels {
     async #persistPolicy(
         sessionId: number,
         policy: SessionGenerationPolicyRow,
-        options?: { readonly spawn?: boolean },
+        options?: { readonly spawn?: boolean; readonly workspaceId?: number },
     ): Promise<readonly Effort[]> {
-        const supportedEfforts = await this.supportedEfforts(policy);
+        const workspaceId = await this.#resolveSessionWorkspaceId(sessionId, options?.workspaceId);
+        const supportedEfforts = await this.supportedEfforts(policy, workspaceId);
         const stored = await this.#db.session_generation_policy_read.get<SessionGenerationPolicyRow>({ id: sessionId });
         if (options?.spawn !== true && policy.model_route_id !== null && stored?.model_route_id !== policy.model_route_id) {
-            await this.#assertContextFitsModel(sessionId, policy.model_route_id, policy.effort ?? undefined);
+            await this.#assertContextFitsModel(sessionId, policy.model_route_id, policy.effort ?? undefined, workspaceId);
         }
         const updated = await this.#db.session_generation_policy_update.get({ id: sessionId, ...policy });
         if (updated === undefined) {
@@ -150,10 +186,15 @@ export default class SessionModels {
 
     // {§session-model-selection} — a model switch cannot select a model whose calibrated budget cannot hold
     // the session's current context; the session curates first or chooses a larger model.
-    async #assertContextFitsModel(sessionId: number, routeId: number, effort: Effort | undefined): Promise<void> {
+    async #assertContextFitsModel(
+        sessionId: number,
+        routeId: number,
+        effort: Effort | undefined,
+        workspaceId?: number,
+    ): Promise<void> {
         const spec = await specForRoute(this.#db, routeId);
         if (spec === null) throw new Error(`model route ${routeId} is missing`);
-        const provider = await this.providerForPolicy(spec, effort);
+        const provider = await this.providerForPolicy(spec, effort, workspaceId);
         const overflow = await this.#sessionCurationOverflow(sessionId, provider);
         if (overflow === null) return;
         throw daemonFailure(
@@ -176,11 +217,11 @@ export default class SessionModels {
         );
     }
 
-    async supportedEfforts(policy: SessionGenerationPolicyRow): Promise<readonly Effort[]> {
+    async supportedEfforts(policy: SessionGenerationPolicyRow, workspaceId?: number): Promise<readonly Effort[]> {
         if (policy.model_route_id === null) return [];
         const spec = await specForRoute(this.#db, policy.model_route_id);
         if (spec === null) throw new Error(`model route ${policy.model_route_id} is missing`);
-        const provider = await this.providerForPolicy(spec, policy.effort ?? undefined);
+        const provider = await this.providerForPolicy(spec, policy.effort ?? undefined, workspaceId);
         return provider.supportedEfforts;
     }
 
@@ -210,7 +251,8 @@ export default class SessionModels {
     ): Promise<{ providerSpec: ProviderSpec; effort: Effort; effortSource: EffortSource } | null> {
         const session = await this.#db.session_generation_policy_read.get<SessionGenerationPolicyRow>({ id: sessionId });
         if (session === undefined) throw new Error(`session ${sessionId}: model route row missing`);
-        const env = await this.#workspaceEnv(workspaceId);
+        const effectiveWsId = await this.#resolveSessionWorkspaceId(sessionId, workspaceId);
+        const env = await this.#workspaceEnv(effectiveWsId);
         if (selector !== undefined) {
             const spec = this.#resolveLoopProvider(selector, env);
             if (spec === null) return null;
@@ -220,13 +262,13 @@ export default class SessionModels {
             const effortSource: EffortSource = chosen !== undefined ? "explicit" : "default";
             const candidates = candidatesOfSpec(spec);
             for (const fallbackSpec of candidates.slice(1)) {
-                await this.#fallbackProviderForPolicy(fallbackSpec, effort, env);
+                await this.#fallbackProviderForPolicy(fallbackSpec, effort, env, effectiveWsId);
             }
             await this.#persistPolicy(sessionId, {
                 model_route_id: await routeForSpec(this.#db, spec),
                 child_model_route_id: session.child_model_route_id,
                 effort,
-                effort_source: effortSource });
+                effort_source: effortSource }, { workspaceId: effectiveWsId });
             if (candidates.length > 1) {
                 this.#sessionRouteChains.set(sessionId, candidates);
             } else {
@@ -240,7 +282,7 @@ export default class SessionModels {
             }
             const spec = await specForRoute(this.#db, session.model_route_id);
             if (spec === null) throw new Error(`session ${sessionId}: model route is missing`);
-            await this.providerForPolicy(spec, session.effort);
+            await this.providerForPolicy(spec, session.effort, effectiveWsId);
             return { providerSpec: spec, effort: session.effort, effortSource: session.effort_source };
         }
         const spec = this.#configured(() => resolveActiveRoute(env));
@@ -250,7 +292,7 @@ export default class SessionModels {
                 model_route_id: await routeForSpec(this.#db, spec),
                 child_model_route_id: session.child_model_route_id,
                 effort,
-                effort_source: "default" });
+                effort_source: "default" }, { workspaceId: effectiveWsId });
             return { providerSpec: spec, effort, effortSource: "default" };
         }
         return null;
@@ -272,36 +314,37 @@ export default class SessionModels {
     ): Promise<ProviderSpec | null> {
         const session = await this.#db.session_generation_policy_read.get<SessionGenerationPolicyRow>({ id: sessionId });
         if (session === undefined) throw new Error(`session ${sessionId}: model route row missing`);
-        const env = await this.#workspaceEnv(workspaceId);
+        const effectiveWsId = await this.#resolveSessionWorkspaceId(sessionId, workspaceId);
+        const env = await this.#workspaceEnv(effectiveWsId);
         if (childSelector !== undefined) {
             const spec = childSelector === null
                 ? null
                 : this.#resolveLoopProvider(childSelector, env);
             if (spec !== null) {
-                await this.providerForPolicy(spec, this.#configuredEffort(spec, env));
+                await this.providerForPolicy(spec, this.#configuredEffort(spec, env), effectiveWsId);
             }
             await this.#persistPolicy(sessionId, {
                 model_route_id: session.model_route_id,
                 child_model_route_id: spec === null ? null : await routeForSpec(this.#db, spec),
                 effort: session.effort,
-                effort_source: session.effort_source });
+                effort_source: session.effort_source }, { workspaceId: effectiveWsId });
             return spec;
         }
         if (session.child_model_route_id !== null) {
             const spec = await specForRoute(this.#db, session.child_model_route_id);
             if (spec === null) throw new Error(`session ${sessionId}: child model route is missing`);
-            await this.providerForPolicy(spec, this.#configuredEffort(spec, env));
+            await this.providerForPolicy(spec, this.#configuredEffort(spec, env), effectiveWsId);
             return spec;
         }
         if (!seedDefaultWhenUnset) return null;
         const spec = this.#configured(() => resolveChildRoute(env));
         if (spec !== null) {
-            await this.providerForPolicy(spec, this.#configuredEffort(spec, env));
+            await this.providerForPolicy(spec, this.#configuredEffort(spec, env), effectiveWsId);
             await this.#persistPolicy(sessionId, {
                 model_route_id: session.model_route_id,
                 child_model_route_id: await routeForSpec(this.#db, spec),
                 effort: session.effort,
-                effort_source: session.effort_source });
+                effort_source: session.effort_source }, { workspaceId: effectiveWsId });
         }
         return spec;
     }
@@ -353,34 +396,51 @@ export default class SessionModels {
     async providerForPolicy(
         rawSpec: ProviderSpec,
         effort?: Effort,
+        workspaceId?: number,
     ): Promise<Provider> {
-        const spec = this.#primaryLeafSpec(rawSpec, process.env);
+        const env = await this.#workspaceEnv(workspaceId);
+        const wsOwned = workspaceId === undefined || this.#workspaceOwnedKeys === undefined
+            ? undefined
+            : await this.#workspaceOwnedKeys(workspaceId);
+        const spec = this.#primaryLeafSpec(rawSpec, env);
         try {
             const serviceKeys = this.#serviceOwnedKeys?.() ?? new Set<string>();
             const hostEnv = this.#hostEnv?.() ?? process.env;
-            const { env: effectiveEnv, serviceEndpointKey } = isolateServiceEndpointCredentials(
+            const {
+                env: effectiveEnv,
+                governingEndpointKey,
+                requiredScope,
+            } = isolateTieredEndpointCredentials(
                 spec.provider,
                 spec.alias,
-                process.env,
-                serviceKeys,
-                hostEnv,
+                env,
+                {
+                    serviceOwnedKeys: serviceKeys,
+                    workspaceOwnedKeys: wsOwned?.keys,
+                    secretKeys: wsOwned?.secretKeys,
+                    hostEnv,
+                },
             );
-            if (serviceEndpointKey !== undefined) {
+            if (governingEndpointKey !== undefined && requiredScope !== undefined) {
                 const readiness = routeReadiness(spec, effectiveEnv);
                 if (readiness !== null && !readiness.ready) {
                     const required = formatModelReadinessCauses(readiness);
+                    const detail = requiredScope === "workspace"
+                        ? `Endpoint or credential override '${governingEndpointKey}' is configured at workspace scope, so ${required} must also be configured at workspace scope; outer host or service credentials are never sent to workspace-configured endpoints.`
+                        : `Endpoint override '${governingEndpointKey}' is configured at service scope, so ${required} must also be configured at service scope; host credentials are never sent to client-configured endpoints.`;
                     throw daemonFailure(
                         "daemon:provider",
                         "credential-scope-mismatch",
                         403,
-                        `Endpoint override '${serviceEndpointKey}' is configured at service scope, so ${required} must also be configured at service scope; host credentials are never sent to client-configured endpoints.`,
+                        detail,
                         {
                             ...(spec.alias === undefined ? {} : { alias: spec.alias }),
                             provider: spec.provider,
                             model: spec.model,
-                            endpointKey: serviceEndpointKey,
+                            endpointKey: governingEndpointKey,
+                            requiredScope,
                             stage: "provider-selection",
-                            recovery: `Configure the required credential at service scope, or unset '${serviceEndpointKey}'.`,
+                            recovery: `Configure the required credential at ${requiredScope} scope, or unset '${governingEndpointKey}'.`,
                             retryable: false,
                         },
                     );
@@ -394,6 +454,24 @@ export default class SessionModels {
         } catch (cause) {
             if (cause instanceof OperationFailureError) throw cause;
             if (cause instanceof ConfigurationError) throw new OperationFailureError(Results.configurationFailure(cause), { cause });
+            if (
+                cause instanceof GuardBlockedError
+                || (cause instanceof ProviderError && cause.kind === "unauthorized" && cause.problem.status === 403)
+            ) {
+                throw daemonFailure(
+                    "daemon:provider",
+                    "provider-url-forbidden",
+                    403,
+                    cause.message,
+                    {
+                        ...(spec.alias === undefined ? {} : { alias: spec.alias }),
+                        provider: spec.provider,
+                        model: spec.model,
+                        stage: "provider-selection",
+                        retryable: false,
+                    },
+                );
+            }
             if (cause instanceof UnsupportedEffortError) {
                 throw daemonFailure(
                     "daemon:provider",
@@ -412,7 +490,7 @@ export default class SessionModels {
                 );
             }
             console.error(`${modelRouteLabel(spec)} could not be instantiated:`, cause);
-            const diagnostic = scrubProviderDiagnostic(cause, { ...process.env, ...this.#hostEnv?.() });
+            const diagnostic = scrubProviderDiagnostic(cause, { ...env, ...this.#hostEnv?.() }, wsOwned?.secretKeys);
             throw daemonFailure(
                 "daemon:provider",
                 "provider-unavailable",
@@ -439,16 +517,17 @@ export default class SessionModels {
         spec: ProviderSpec,
         sessionEffort: Effort,
         env: NodeJS.ProcessEnv,
+        workspaceId?: number,
     ): Promise<Provider> {
         try {
-            return await this.providerForPolicy(spec, sessionEffort);
+            return await this.providerForPolicy(spec, sessionEffort, workspaceId);
         } catch (cause) {
             if (
                 cause instanceof OperationFailureError
                 && (cause.result.problem?.type.endsWith("/effort-unsupported") ?? false)
             ) {
                 const fallbackEffort = this.#configuredEffort(spec, env);
-                return await this.providerForPolicy(spec, fallbackEffort);
+                return await this.providerForPolicy(spec, fallbackEffort, workspaceId);
             }
             throw cause;
         }
@@ -625,16 +704,17 @@ export default class SessionModels {
     ): Promise<{ provider: Provider; fallbackProviders: readonly Provider[]; childProvider: Provider }> {
         const policy = await this.loopPolicy(loopId);
         const env = await this.#workspaceEnv(workspaceId);
-        const provider = await this.providerForPolicy(policy.providerSpec, policy.effort);
+        const provider = await this.providerForPolicy(policy.providerSpec, policy.effort, workspaceId);
         const fallbackSpecs = this.#fallbackSpecsFor(sessionId, policy.providerSpec, env);
         const fallbackProviders = await Promise.all(
-            fallbackSpecs.map((spec) => this.#fallbackProviderForPolicy(spec, policy.effort, env)),
+            fallbackSpecs.map((spec) => this.#fallbackProviderForPolicy(spec, policy.effort, env, workspaceId)),
         );
         const childProvider = policy.childProviderSpec === null
             ? provider
             : await this.providerForPolicy(
                 policy.childProviderSpec,
                 this.#configuredEffort(policy.childProviderSpec, env),
+                workspaceId,
             );
         return { provider, fallbackProviders, childProvider };
     }
@@ -647,20 +727,20 @@ export default class SessionModels {
             if (loopRow?.model_route_id != null && loopRow.effort !== null) {
                 const loopSpec = await specForRoute(this.#db, loopRow.model_route_id);
                 if (loopSpec !== null) {
-                    return await this.providerForPolicy(loopSpec, loopRow.effort);
+                    return await this.providerForPolicy(loopSpec, loopRow.effort, workspaceId);
                 }
             }
             const session = await this.#db.session_generation_policy_read.get<SessionGenerationPolicyRow>({ id: sessionId });
             if (session?.model_route_id != null && session.effort !== null) {
                 const sessionSpec = await specForRoute(this.#db, session.model_route_id);
                 if (sessionSpec !== null) {
-                    return await this.providerForPolicy(sessionSpec, session.effort);
+                    return await this.providerForPolicy(sessionSpec, session.effort, workspaceId);
                 }
             }
             const env = await this.#workspaceEnv(workspaceId);
             const activeSpec = this.#configured(() => resolveActiveRoute(env));
             if (activeSpec === null) return null;
-            return await this.providerForPolicy(activeSpec, this.#configuredEffort(activeSpec, env));
+            return await this.providerForPolicy(activeSpec, this.#configuredEffort(activeSpec, env), workspaceId);
         } catch {
             return null;
         }
@@ -730,7 +810,7 @@ export default class SessionModels {
         return {
             effort: row.effort,
             source: row.effort_source,
-            supportedEfforts: await this.supportedEfforts(row) };
+            supportedEfforts: await this.supportedEfforts(row, workspaceId) };
     }
 
     // {§session-model-selection} — validate against the session model, then persist
@@ -784,7 +864,7 @@ export default class SessionModels {
                 model_route_id: row.model_route_id,
                 child_model_route_id: row.child_model_route_id,
                 effort,
-                effort_source: "explicit" });
+                effort_source: "explicit" }, { workspaceId });
             return { effort, source: "explicit" as const, supportedEfforts };
         });
     }
@@ -846,7 +926,7 @@ export default class SessionModels {
                 child_model_route_id: row.child_model_route_id,
                 effort: defaultEffort,
                 effort_source: "default",
-            });
+            }, { workspaceId });
             return true;
         });
     }
@@ -870,7 +950,7 @@ export default class SessionModels {
                 const outerEffort = this.#configuredEffort(outerSpec, env);
                 const outerRouteId = await routeForSpec(this.#db, outerSpec);
                 if (outerRouteId === null) throw new Error("outer model route missing");
-                await this.#assertContextFitsModel(sessionId, outerRouteId, outerEffort);
+                await this.#assertContextFitsModel(sessionId, outerRouteId, outerEffort, workspaceId);
                 if (activeLoop !== undefined) {
                     const nextEffort = row.effort_source === "explicit" && row.effort !== null ? row.effort : outerEffort;
                     const changed = row.model_route_id !== outerRouteId || row.effort !== nextEffort;
@@ -879,7 +959,7 @@ export default class SessionModels {
                         child_model_route_id: row.child_model_route_id,
                         effort: nextEffort,
                         effort_source: row.effort_source,
-                    });
+                    }, { workspaceId });
                     this.#sessionRouteChains.delete(sessionId);
                     return changed;
                 }
@@ -888,7 +968,7 @@ export default class SessionModels {
                     child_model_route_id: row.child_model_route_id,
                     effort: null,
                     effort_source: "default",
-                });
+                }, { workspaceId });
                 this.#sessionRouteChains.delete(sessionId);
                 return true;
             }
@@ -911,16 +991,16 @@ export default class SessionModels {
                 child_model_route_id: row.child_model_route_id,
                 effort: null,
                 effort_source: "default",
-            });
+            }, { workspaceId });
             this.#sessionRouteChains.delete(sessionId);
             return true;
         });
     }
 
-    listProviders(): ReturnType<ApplicationPort["listProviders"]> {
-        const active = process.env.PLURNK_MODEL?.toLowerCase();
+    #projectProvidersFromEnv(env: NodeJS.ProcessEnv): { readonly aliases: ApplicationProviderAlias[] } {
+        const active = env.PLURNK_MODEL?.toLowerCase();
         let aliases;
-        try { aliases = parseAliasesFromEnv(); }
+        try { aliases = parseAliasesFromEnv(env); }
         catch (cause) {
             if (!(cause instanceof ConfigurationError)) throw cause;
             throw new OperationFailureError(Results.configurationFailure(cause), { cause });
@@ -929,22 +1009,67 @@ export default class SessionModels {
             aliases: aliases.map((a) => {
                 const isActive = active === a.alias;
                 // {§acp-status-descendants} — the route a session seeded from this alias gets: what it would read back.
-                const effort = this.#configuredEffort(a);
+                const effort = this.#configuredEffort(a, env);
                 return {
                     ...projectModelRoute(a, effort, "default"), alias: a.alias, active: isActive,
-                    inputCapacity: isActive && this.#provider !== null ? this.#provider.inputCapacity : null };
+                    inputCapacity: isActive && env === process.env && this.#provider !== null ? this.#provider.inputCapacity : null };
             }) };
+    }
+
+    listProviders(): { readonly aliases: ApplicationProviderAlias[] };
+    listProviders(args?: { readonly workspaceId?: number }):
+        | { readonly aliases: ApplicationProviderAlias[] }
+        | Promise<{ readonly aliases: ApplicationProviderAlias[] }>;
+    listProviders(args?: { readonly workspaceId?: number }):
+        | { readonly aliases: ApplicationProviderAlias[] }
+        | Promise<{ readonly aliases: ApplicationProviderAlias[] }> {
+        if (args?.workspaceId === undefined) {
+            return this.#projectProvidersFromEnv(process.env);
+        }
+        const checkedWsId = ClientInput.assertId("providers/list", "workspaceId", args.workspaceId);
+        return (async () => {
+            const wsRow = await this.#db.envelope_get_workspace.get<{ id: number }>({ id: checkedWsId });
+            if (wsRow === undefined) {
+                throw daemonFailure("daemon:workspace", "workspace-not-found", 404, `Workspace ${checkedWsId} does not exist.`, {
+                    workspaceId: checkedWsId,
+                });
+            }
+            const env = await this.#workspaceEnv(checkedWsId);
+            return this.#projectProvidersFromEnv(env);
+        })();
     }
 
     // {§session-model-selection} The catalog is a bounded, daemon-local projection.
     // It performs no provider I/O and never changes the session's selection.
-    listModels(query: ModelCatalogQuery): ModelCatalogPage {
+    listModels(query: ModelCatalogQuery): ModelCatalogPage;
+    listModels(query: ModelCatalogQuery, args?: { readonly workspaceId?: number }): ModelCatalogPage | Promise<ModelCatalogPage>;
+    listModels(query: ModelCatalogQuery, args?: { readonly workspaceId?: number }): ModelCatalogPage | Promise<ModelCatalogPage> {
         const serviceOwnedKeys = this.#serviceOwnedKeys?.();
         const hostEnv = this.#hostEnv?.();
-        return listModelCatalog(query, process.env, {
-            ...(serviceOwnedKeys === undefined ? {} : { serviceOwnedKeys }),
-            ...(hostEnv === undefined ? {} : { hostEnv }),
-        });
+        if (args?.workspaceId === undefined) {
+            return listModelCatalog(query, process.env, {
+                ...(serviceOwnedKeys === undefined ? {} : { serviceOwnedKeys }),
+                ...(hostEnv === undefined ? {} : { hostEnv }),
+            });
+        }
+        const checkedWsId = ClientInput.assertId("models.list", "workspaceId", args.workspaceId);
+        return (async () => {
+            const wsRow = await this.#db.envelope_get_workspace.get<{ id: number }>({ id: checkedWsId });
+            if (wsRow === undefined) {
+                throw daemonFailure("daemon:workspace", "workspace-not-found", 404, `Workspace ${checkedWsId} does not exist.`, {
+                    workspaceId: checkedWsId,
+                });
+            }
+            const [env, wsOwned] = await Promise.all([
+                this.#workspaceEnv(checkedWsId),
+                this.#workspaceOwnedKeys?.(checkedWsId),
+            ]);
+            return listModelCatalog(query, env, {
+                ...(serviceOwnedKeys === undefined ? {} : { serviceOwnedKeys }),
+                ...(wsOwned === undefined ? {} : { workspaceOwnedKeys: wsOwned.keys, secretKeys: wsOwned.secretKeys }),
+                ...(hostEnv === undefined ? {} : { hostEnv }),
+            });
+        })();
     }
 
     // {§persona-discovery} {§session-model-selection} Apply a bound persona's optional default model and effort
@@ -966,7 +1091,7 @@ export default class SessionModels {
                 const spec = this.#resolveLoopProvider(selector, env);
                 if (spec !== null) {
                     const baseEffort = this.#configuredEffort(spec, env);
-                    const provider = await this.providerForPolicy(spec, baseEffort);
+                    const provider = await this.providerForPolicy(spec, baseEffort, args.workspaceId);
                     const effort =
                         args.effort !== undefined &&
                         (provider.supportedEfforts.length === 0 || provider.supportedEfforts.includes(args.effort))
@@ -978,7 +1103,7 @@ export default class SessionModels {
                         child_model_route_id: stored.child_model_route_id,
                         effort,
                         effort_source: "default",
-                    });
+                    }, { workspaceId: args.workspaceId });
                     return stored.model_route_id !== nextRouteId || stored.effort !== effort || stored.effort_source !== "default";
                 }
             }
@@ -990,7 +1115,7 @@ export default class SessionModels {
                 }
                 const row = await this.#db.session_generation_policy_read.get<SessionGenerationPolicyRow>({ id: args.sessionId });
                 if (row !== undefined && row.model_route_id !== null && row.effort_source !== "explicit") {
-                    const supported = await this.supportedEfforts(row);
+                    const supported = await this.supportedEfforts(row, args.workspaceId);
                     if (supported.length === 0 || supported.includes(args.effort)) {
                         const willChange = row.effort !== args.effort || row.effort_source !== "default";
                         await this.#persistPolicy(args.sessionId, {
@@ -998,7 +1123,7 @@ export default class SessionModels {
                             child_model_route_id: row.child_model_route_id,
                             effort: args.effort,
                             effort_source: "default",
-                        });
+                        }, { workspaceId: args.workspaceId });
                         if (willChange) announced = true;
                     }
                 }
@@ -1037,7 +1162,7 @@ export default class SessionModels {
         }
 
         if (args.override?.explicitEffort !== undefined) {
-            await this.providerForPolicy(providerSpec, args.override.explicitEffort);
+            await this.providerForPolicy(providerSpec, args.override.explicitEffort, args.workspaceId);
             return {
                 providerSpec,
                 effort: args.override.explicitEffort,
@@ -1048,12 +1173,12 @@ export default class SessionModels {
         const baseEffort = inheritsParentModel && parentEffort !== undefined
             ? parentEffort
             : this.#configuredEffort(providerSpec, env);
-        const provider = await this.providerForPolicy(providerSpec, baseEffort);
+        const provider = await this.providerForPolicy(providerSpec, baseEffort, args.workspaceId);
         if (
             args.override?.personaEffort !== undefined &&
             (provider.supportedEfforts.length === 0 || provider.supportedEfforts.includes(args.override.personaEffort))
         ) {
-            await this.providerForPolicy(providerSpec, args.override.personaEffort);
+            await this.providerForPolicy(providerSpec, args.override.personaEffort, args.workspaceId);
             return {
                 providerSpec,
                 effort: args.override.personaEffort,
