@@ -93,7 +93,7 @@ test("{§package-release-contract} {§release-candidate-graph} versionRangePolic
         ...policy,
         waivers: {
             ...policy.waivers,
-            zod: { reason: "pinned for test", issue: "https://github.com/plurnk/plurnk-service/issues/658", lane: "mcp" },
+            zod: { reason: "pinned for test", issue: "https://repo.possumtech.com/plurnk/plurnk-service/issues/1659", lane: "mcp" },
         },
     };
     assert.deepEqual(versionRangePolicyViolations({ rootManifest, workspaceManifests: unwatchedExact, policy: waivedPolicy }), []);

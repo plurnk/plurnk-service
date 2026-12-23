@@ -2,7 +2,7 @@
     "waivers": {
         "ondine": {
             "reason": "ondine@0.0.3 adds runtime dependency incur@0.7.1 which transitively pulls @modelcontextprotocol/server@2.0.0-alpha.4; stay on zero-dependency 0.0.2 until upstream drops incur from runtime dependencies",
-            "issue": "https://github.com/plurnk/plurnk-web/issues/1",
+            "issue": "https://repo.possumtech.com/plurnk/plurnk-web/issues/255",
             "lane": "web",
             "whileLatest": "<0.0.4"
         }
@@ -213,7 +213,7 @@
                 "ref": "main",
                 "pinned": "28db12c9b4a379489d46e49bf1bd4a991f05c9b7",
                 "disposition": "implementing",
-                "issue": "https://github.com/plurnk/plurnk-service/issues/665",
+                "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1785",
                 "verifiedAt": "2026-12-17",
                 "budgetDays": 14,
                 "notes": "Experimental draft — open debate issue pending Beta stabilization"
@@ -521,7 +521,7 @@
                     "mcp-open-work"
                 ],
                 "testWitness": "plurnk-mcp/src/client.test.ts",
-                "issue": "https://github.com/plurnk/plurnk-service/issues/666",
+                "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1786",
                 "verifiedAt": "2026-12-17",
                 "budgetDays": 14,
                 "notes": "Roots & Logging excluded; default sampling: {} advertisement removed — gated strictly on explicit plurnkWorkspace/plurnkSession Open Work opt-in and marked deprecated during 2026-07-28 grace window (#666)"
@@ -567,7 +567,7 @@
                 "title": "Per-Request User Language Preference",
                 "status": "accepted",
                 "disposition": "implementing",
-                "issue": "https://github.com/plurnk/plurnk-service/issues/666",
+                "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1786",
                 "verifiedAt": "2026-12-17",
                 "budgetDays": 14,
                 "notes": "Defer & Watch (#666): awaiting modelcontextprotocol#2792 merge and typescript-sdk#2158 release in @modelcontextprotocol/{core,client,server}"

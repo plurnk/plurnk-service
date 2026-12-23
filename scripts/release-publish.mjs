@@ -8,9 +8,9 @@ import { usage } from "./lib/usage.mjs";
 
 usage(import.meta, `
 usage: npm run release:publish -- <qualified-artifact-directory>
-Publishes the retained archives in dependency order, verifies the installed composition, and creates signed tags and GitHub release records ({§release-finalization}). Retry with the same directory; never rebuild.
-Reads: npm publisher and repository authority, the artifact directory.
-Writes: the registry, signed tags on origin, and GitHub release records.
+Publishes the retained archives in dependency order, verifies the installed composition, carries the GitHub mirror to the canonical main and creates signed tags and release records ({§release-finalization}). Retry with the same directory; never rebuild.
+Reads: npm publisher and forge authority, the artifact directory.
+Writes: the registry, tags on both remotes, GitHub release records, the mirror's main.
 `);
 
 const [destination, ...extra] = process.argv.slice(2);

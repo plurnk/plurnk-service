@@ -40,9 +40,11 @@ extensions included in the default installation. The terminal client is a separa
   at most 100 characters citing `(#N)`, no body. The drill runs the pushed commit in a throwaway
   worktree with this checkout's `node_modules` copied whole, so run `npm install` after a change to
   the workspaces or the lockfile; the working tree may stay dirty and be edited while it runs.
-  GitHub (`origin`, `https://github.com/plurnk/plurnk-service`) is canonical ({§release-finalization}); `.githooks/pre-push`
-  gates pushes locally, `.github/workflows/ci.yml` runs zero-secret read-only verification (`permissions: { contents: read }`),
-  and all release signing and publishing authority stays strictly local.
+  The Forge (`origin`, `https://repo.possumtech.com/plurnk/plurnk-service`) is canonical; GitHub is
+  its public mirror: after the gate lands a commit, mirror it with
+  `git push --no-verify github origin/main:refs/heads/main` ({§release-finalization}). The mirror's
+  `.github/workflows/ci.yml` runs zero-secret read-only verification (`permissions: { contents: read }`);
+  `.githooks/pre-push` is the gate, and all release signing and publishing authority stays local.
 - **The clients are part of the gate.** The drill's conformance phases boot the built service and check
   both the terminal client checkout (`../plurnk`, or `PLURNK_CLIENT_CHECKOUT`) and the web module
   checkout (`../plurnk-web`, or `PLURNK_WEB_CHECKOUT`) against it
@@ -155,16 +157,16 @@ rules, or protocol types in another package.
   globally unambiguous and do not silently reuse one for different semantics.
   A declaration must share its heading with a title and the section contract it names; a
   tag-only heading is invalid.
-- GitHub issues record observations, investigation, competing interpretations,
+- Forge issues record observations, investigation, competing interpretations,
   rulings, rejected alternatives, and completion evidence. Issue numbers are
   provenance; specification tags are current authority.
 - Issue provenance uses a mechanically distinct repository and host context:
 
-  | Provenance                   | Form                                                                     | Rule                                                                  |
-  |------------------------------|--------------------------------------------------------------------------|-----------------------------------------------------------------------|
-  | Current issue in this repo   | `#N`                                                                     | Bare numbers resolve in canonical `https://github.com/plurnk/plurnk-service`. |
-  | Current external work        | Full canonical issue URL (`https://github.com/plurnk/<repo>/issues/N`)   | Never abbreviate another repository to `repo#N`.                      |
-  | Archived pre-pivot history   | Full `https://repo.possumtech.com/plurnk/<repo>/issues/N` URL            | Retain only when the historical evidence adds value beyond the tag.   |
+  | Provenance                  | Form                                                                     | Rule                                                                 |
+  |-----------------------------|--------------------------------------------------------------------------|----------------------------------------------------------------------|
+  | Current issue in this Forge | `#N`                                                                     | Bare numbers resolve only in the canonical `plurnk-service` Forge.   |
+  | Current external work       | Full canonical Forge issue URL                                          | Never abbreviate another repository to `repo#N`.                     |
+  | Archived GitHub history     | Full `https://github.com/plurnk/<repo>/issues/N` or `/pull/N` URL        | Retain only when the historical evidence adds value beyond the tag. |
 
   A repository shorthand such as `plurnk-mimetypes#N` is ambiguous and
   forbidden. Once a ruling is stable, prefer its owning `{§tag}` and leave
@@ -228,7 +230,7 @@ its official extensions, Agent Skills, OAuth 2.1 / workload authorization) acros
 agent/server faces (`ARCHITECTURE.md` § Standards and substrate). Never treat an `ownerVeto` protocol SDK update
 (`deps-waivers.json`) as a passive version bump: diff every new method, capability flag, extension, and
 union variant on arrival, adopt applicable surfaces symmetrically (retiring any superseded
-bridge action), or file a concrete GitHub issue immediately.
+bridge action), or file a concrete Forge issue immediately.
 
 **A rename is total.** When a concept's name changes, it changes everywhere that names the concept, in
 one landing: types, schema, methods, Problems, knobs, wire actions, spec tags, tests, fixtures and docs.

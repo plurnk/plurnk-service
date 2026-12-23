@@ -27,7 +27,7 @@ npm test
 | `npm test` | Build the platform, run deterministic `lint`, `unit`, and `intg` tiers, run `test:client-conformance` (`../plurnk` / `PLURNK_CLIENT_CHECKOUT`) and `test:web-conformance` (`../plurnk-web` / `PLURNK_WEB_CHECKOUT`) when present (required on canonical `main` pushes), and run offline `deps:check` (plus live `deps:drift` on canonical `main` pushes). |
 | `npm run test:<tier>` | Run one canonical `lint`, `unit`, `intg`, `client-conformance`, or `web-conformance` tier. |
 | `npm run deps:check` | Offline check of dependency age budgets, `deps-waivers.json`, and manifest/lockfile invariants. |
-| `npm run deps:drift` | Live npm registry and git release freshness gate ({§release-candidate-graph}). `ownerVeto` protocol SDK updates (`@agentclientprotocol/sdk`, `@modelcontextprotocol/*`) require diffing new protocol surfaces and adopting or filing GitHub issues immediately. |
+| `npm run deps:drift` | Live npm registry and git release freshness gate ({§release-candidate-graph}). `ownerVeto` protocol SDK updates (`@agentclientprotocol/sdk`, `@modelcontextprotocol/*`) require diffing new protocol surfaces and adopting or filing Forge issues immediately. |
 | `npm run test:live` | Real-model live smoke and digest witness; full `live` and `demo` corpora live in `../plurnk-bench/tiers/`. |
 | `npm run test:benchlet -w @plurnk/plurnk-service` | Quick benchmark lane (`PLURNK_BENCH_ROOT`, default `../plurnk-bench`). |
 | `npm run probe:providers` | Paid one-call probe per keyed provider, retaining sanitized response evidence outside the checkout. |
@@ -45,11 +45,11 @@ The deterministic gate requires Node/npm, Git, POSIX `sh`, and `pgrep`/`pkill`. 
 | Feature branch | Affected canonical tier; feature branch pushes are unhooked. |
 | `main` push | Hooked `npm test` (including client and web conformance and `deps:drift`). |
 | Release candidate | Applicable `test:live`, `tier:live`, `tier:demo`, and bench evidence, then `release:check`. |
-| Publication | `release:publish` over qualified archives, registry-install verification, and GitHub release creation. |
+| Publication | `release:publish` over qualified archives, registry-install verification, and GitHub mirror sync. |
 
 ## Development workflow
 
-Issues, pull requests, `main`, and releases are canonical on GitHub (`plurnk/plurnk-service`, `(#N)` in commit subjects). `.githooks` checks branch and commit conventions, enforces GPG signatures and `npm test` on canonical `main` and tag pushes, and leaves fork remotes and feature branches unblocked; `.github/workflows/ci.yml` runs strictly read-only, zero-secret verification (`permissions: { contents: read }`) on pull requests and `main`, while all signing and release authority stays local.
+Maintainers track issues in the canonical development Forge (`repo.possumtech.com`, `(#N)` in commit subjects) and mirror `main`, tags, and releases to GitHub. Contributors do not need a Forge account: open issues and pull requests on GitHub. `.githooks` checks branch and commit conventions, enforces GPG signatures and `npm test` on canonical `main` and tag pushes, and leaves fork remotes and feature branches unblocked; the mirror's `.github/workflows/ci.yml` runs strictly read-only, zero-secret verification (`permissions: { contents: read }`) on pull requests and `main`, while all signing and release authority stays local.
 
 ## Changes
 
@@ -83,7 +83,7 @@ npm run release:publish -- /path/to/new-release-artifacts
 
 Name every unpublished dependency candidate passed to `release:check`; remaining dependencies resolve from the registry. Registry versions are immutable: if `release:version` picks a previously published version, advance to the next patch across the manifest, internal ranges, and changelog heading, then run `npm install --package-lock-only`. Releases shipping SQLite migrations register their version and schema hash in `plurnk-core/test/intg/machine-process.test.ts` and head each migration `-- Released in <version> and frozen ({§db-migrations})`.
 
-`release:check` builds and gates source, packs tarballs, and tests an installed composition, retaining exact archives and dependency provenance. `release:publish` publishes dependencies before consumers, verifies registry-installed packages, creates signed release tags (`v<version>` for products, `<package-name>@<version>` for monorepo packages) on `origin`, publishes GitHub Release records with signed checksums, publishes GHCR OCI images/features, and synchronizes sibling `../homebrew-tap` and `../plurnk-omarchy` packaging recipes ({§release-finalization}). On interruption, rerun against **the same artifact directory** ({§release-candidate-graph}), or run `npm run release:finalize -- /path/to/qualified-release-artifacts` to repair missing tags, GitHub release records, GHCR OCI tags, or downstream packaging commits after registry upload. After new product tags, regenerate the root changelog with `npm run changelog -- --write`.
+`release:check` builds and gates source, packs tarballs, and tests an installed composition, retaining exact archives and dependency provenance. `release:publish` publishes dependencies before consumers, verifies registry-installed packages, fast-forwards the GitHub mirror (`git push --no-verify github origin/main:refs/heads/main`), creates signed release tags (`v<version>` for products, `<package-name>@<version>` for monorepo packages) on both `origin` and `github`, publishes GitHub Release records with signed checksums, publishes GHCR OCI images/features, and synchronizes sibling `../homebrew-tap` and `../plurnk-omarchy` packaging recipes ({§release-finalization}). On interruption, rerun against **the same artifact directory** ({§release-candidate-graph}), or run `npm run release:finalize -- /path/to/qualified-release-artifacts` to repair missing tags, GitHub release records, GHCR OCI tags, or downstream packaging commits after registry upload. After new product tags, regenerate the root changelog with `npm run changelog -- --write`.
 
 ### Major releases
 
