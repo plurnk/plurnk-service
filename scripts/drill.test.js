@@ -222,7 +222,19 @@ describe("drill parallelism — the host's, shared by work", () => {
         assert.match(result.out, /timed out after 2000ms; killing lane process group/u);
         const grandchildPid = Number(readFileSync(pidFile, "utf8").trim());
         assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
-        assert.throws(() => process.kill(grandchildPid, 0), { code: "ESRCH" });
+        const deadline = Date.now() + 2_000;
+        let reaped = false;
+        while (Date.now() < deadline) {
+            try {
+                process.kill(grandchildPid, 0);
+            } catch (error) {
+                assert.equal(error?.code, "ESRCH");
+                reaped = true;
+                break;
+            }
+            await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+        }
+        assert.equal(reaped, true, `grandchild ${grandchildPid} remained in the PID table after process-group SIGKILL`);
     });
 
     it("{§lint-gate} coverageReport extracts the per-file coverage table from passing output without altering phase red/green semantics", () => {
