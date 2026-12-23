@@ -39,7 +39,7 @@ import {
     isDescendantSession,
     resolveCallerIdentity,
     selectBoundSessionForTarget,
-    tryListProviders,
+    tryListProvidersAsync,
     workspaceScopeTarget,
     type AcpPeer,
     type BoundSession,
@@ -299,7 +299,7 @@ export const broadcastConfigOptionsUpdate = async (
     }
     if (sessionIds.size === 0) return;
 
-    const providerCatalog = tryListProviders(seam);
+    const providerCatalog = await tryListProvidersAsync(seam, workspaceId);
     const perSession = new Map<
         number,
         {

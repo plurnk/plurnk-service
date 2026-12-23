@@ -619,3 +619,139 @@ test("{§workspace-files} workspace/file-changed fires for client, model (edit/k
         );
     });
 });
+
+test("{§workspace-files} directory creation (directory:true) and empty-folder discovery without placeholder files (#718)", async () => {
+    await withWorkspaceDaemon({}, async ({ daemon, db, sandbox, fileEvents }) => {
+        const projectRoot = join(sandbox, "dir-repo");
+        await mkdir(projectRoot, { recursive: true });
+        await initGitRepo(projectRoot, {
+            ".gitignore": "ignored-dir/\n",
+            "README.md": "# Repo\n",
+            "docs/guide.md": "# Guide\n",
+        });
+
+        const workspaceId = await insertWorkspace(db, "dir-ws");
+        await rootWorkspace(db, workspaceId, projectRoot);
+        await daemon.invokeModuleAction(
+            "workspace.members.add",
+            { files: ["!excluded-dir/**"] },
+            { scope: "workspace", workspaceId },
+        );
+
+        fileEvents.length = 0;
+
+        // 1. Create nested empty folders via writeWorkspaceFile({ directory: true, createOnly: true }) — no .gitkeep created.
+        const createdDir = await daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "docs/drafts/2026",
+            content: "",
+            directory: true,
+            createOnly: true,
+        });
+        Validator.assertWorkspaceFileWriteResult(createdDir);
+        assert.equal(createdDir.path, "docs/drafts/2026");
+        assert.equal(createdDir.created, true);
+        assert.equal(createdDir.sizeBytes, 0);
+        assert.equal(createdDir.mimetype, "inode/directory");
+        assert.equal(createdDir.revision.hash, null);
+        assert.equal(await exists(join(projectRoot, "docs/drafts/2026")), true);
+        assert.equal(await exists(join(projectRoot, "docs/drafts/2026/.gitkeep")), false);
+        assert.ok(fileEvents.some((e) => e.source === "client" && e.event === "write" && e.paths.includes("docs/drafts/2026")));
+
+        await daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "empty-top",
+            content: "",
+            directory: true,
+            createOnly: true,
+        });
+
+        // Ignored and excluded directories on disk must NEVER surface in list.directories.
+        await mkdir(join(projectRoot, "ignored-dir"), { recursive: true });
+        await mkdir(join(projectRoot, "excluded-dir"), { recursive: true });
+
+        // 2. listWorkspaceFiles projects empty directories on offset=0, respects prefix, and hides directories once populated.
+        const listedAll = await daemon.listWorkspaceFiles({ workspaceId });
+        Validator.assertWorkspaceFilesListResult(listedAll);
+        assert.deepEqual(listedAll.directories, ["docs/drafts", "docs/drafts/2026", "empty-top"]);
+
+        const listedDocs = await daemon.listWorkspaceFiles({ workspaceId, prefix: "docs/" });
+        Validator.assertWorkspaceFilesListResult(listedDocs);
+        assert.deepEqual(listedDocs.directories, ["docs/drafts", "docs/drafts/2026"]);
+
+        const pagedOffset1 = await daemon.listWorkspaceFiles({ workspaceId, limit: 1, offset: 1 });
+        Validator.assertWorkspaceFilesListResult(pagedOffset1);
+        assert.equal(pagedOffset1.directories, undefined);
+
+        // 3. Conflict and policy boundaries: createOnly->412, idempotent without createOnly, file collision->409, .git/outside/ignored/excluded->403.
+        const dupDir = await problemOf(daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "empty-top",
+            content: "",
+            directory: true,
+            createOnly: true,
+        }));
+        assert.equal(dupDir.status, 412);
+
+        const idempotentDir = await daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "empty-top",
+            content: "",
+            directory: true,
+        });
+        assert.equal(idempotentDir.created, false);
+
+        const fileCollision = await problemOf(daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "README.md",
+            content: "",
+            directory: true,
+        }));
+        assert.equal(fileCollision.status, 409);
+        assert.match(fileCollision.type, /path-occupied-by-file$/u);
+
+        const gitDir = await problemOf(daemon.writeWorkspaceFile({
+            workspaceId,
+            path: ".git/custom-sub",
+            content: "",
+            directory: true,
+        }));
+        assert.equal(gitDir.status, 403);
+        assert.match(gitDir.type, /git-metadata-forbidden$/u);
+
+        const outsideDir = await problemOf(daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "../escape-folder",
+            content: "",
+            directory: true,
+        }));
+        assert.equal(outsideDir.status, 403);
+        assert.match(outsideDir.type, /path-outside-workspace$/u);
+
+        const ignoredRefused = await problemOf(daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "ignored-dir/sub",
+            content: "",
+            directory: true,
+        }));
+        assert.equal(ignoredRefused.status, 403);
+
+        const excludedRefused = await problemOf(daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "excluded-dir/sub",
+            content: "",
+            directory: true,
+        }));
+        assert.equal(excludedRefused.status, 403);
+
+        // Populating docs/drafts/2026 removes both docs/drafts and docs/drafts/2026 from empty directories list.
+        await daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "docs/drafts/2026/chapter1.md",
+            content: "# Chapter 1\n",
+            createOnly: true,
+        });
+        const afterPopulate = await daemon.listWorkspaceFiles({ workspaceId });
+        assert.deepEqual(afterPopulate.directories, ["empty-top"]);
+    });
+});

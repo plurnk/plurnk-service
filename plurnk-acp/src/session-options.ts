@@ -17,7 +17,7 @@ import {
     extractProblemFromError,
     lookupSessionTarget,
     resolveWorkspace,
-    tryListProviders,
+    tryListProvidersAsync,
     type BoundSession,
 } from "./sessions.ts";
 
@@ -43,7 +43,7 @@ export const buildConfigOptions = async (
     sessionId?: number,
     policyHint?: SessionPolicyHint,
 ): Promise<SessionConfigOption[]> => {
-    const providerCatalog = tryListProviders(seam);
+    const providerCatalog = await tryListProvidersAsync(seam, workspaceId);
     const aliases = providerCatalog.aliases ?? [];
     const [{ model, childModel }, proposalPolicy, personas, session] = await Promise.all([
         policyHint !== undefined
@@ -80,11 +80,13 @@ export const buildConfigOptions = async (
     const activeAlias = aliases.find((a) => a.active);
     const activeCatalogEfforts =
         model === null && activeAlias !== undefined
-            ? (() => {
+            ? await (async () => {
                   try {
-                      return seam
-                          .listModels?.({ provider: activeAlias.provider, search: activeAlias.model, limit: 25 })
-                          ?.items.find((e) => e.provider === activeAlias.provider && e.model === activeAlias.model)
+                      const listed = await seam.listModels?.(
+                          { provider: activeAlias.provider, search: activeAlias.model, limit: 25 },
+                          workspaceId === undefined ? undefined : { workspaceId },
+                      );
+                      return listed?.items.find((e) => e.provider === activeAlias.provider && e.model === activeAlias.model)
                           ?.capabilities?.efforts;
                   } catch {
                       return undefined;

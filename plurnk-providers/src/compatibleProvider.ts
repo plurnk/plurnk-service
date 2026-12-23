@@ -1,9 +1,10 @@
 import { EFFORTS, isRecord, type Effort } from "@plurnk/plurnk-contracts";
-import { outboundFetch } from "@plurnk/plurnk-meta";
-import ModelProvider, { type ReasoningStyle } from "./ModelProvider.ts";
+import { GuardBlockedError } from "@plurnk/plurnk-meta";
+import ModelProvider, { type ProviderFetch, type ReasoningStyle } from "./ModelProvider.ts";
 import { providerCostNormalizer } from "./accounting.ts";
 import { estimateProviderCost } from "./cost.ts";
 import {
+    assertProviderEgressTarget,
     contextWindowFromEnv,
     costOverrideFromEnv,
     declaredInputModalities,
@@ -14,6 +15,8 @@ import {
     normalizeInputModalityToken,
     parseOptionalFloat,
     parseOptionalInt,
+    providerEgressPolicyFromEnv,
+    providerFetchFromPolicy,
     samplingFromEnv,
     parseRequiredInt,
     parseTimeoutMs,
@@ -25,6 +28,7 @@ import {
     lanePolicyFromEnv,
     parseMaxConcurrency,
 } from "./env.ts";
+import { ProviderError } from "./errors.ts";
 import { providerSource } from "./notices.ts";
 import { UnsupportedEffortError, type InputModality, type Provider } from "./types.ts";
 import { emitWarningOnce } from "./warnings.ts";
@@ -73,10 +77,11 @@ const probeModels = async (
     headers: Record<string, string>,
     model: string,
     timeout: number,
+    fetchFn: ProviderFetch,
 ): Promise<EndpointProbe> => {
     const modelsUrl = url.replace(/\/chat\/completions$/, "/models");
     try {
-        const response = await outboundFetch(modelsUrl, {
+        const response = await fetchFn(modelsUrl, {
             headers,
             ...(timeout > 0 ? { signal: AbortSignal.timeout(timeout) } : {}),
         });
@@ -106,7 +111,8 @@ const probeModels = async (
             inputModalities: modalities,
             failed: false,
         };
-    } catch {
+    } catch (cause) {
+        if (cause instanceof ProviderError || cause instanceof GuardBlockedError) throw cause;
         return { nCtx: null, llamaServer: false, servedModel: null, inputModalities: EMPTY_MODALITIES, failed: true };
     }
 };
@@ -118,11 +124,12 @@ const probeModelsRetrying = async (
     timeout: number,
     attempts: number,
     delay: number,
+    fetchFn: ProviderFetch,
 ): Promise<EndpointProbe> => {
     let result: EndpointProbe = { nCtx: null, llamaServer: false, servedModel: null, inputModalities: EMPTY_MODALITIES, failed: true };
     for (let attempt = 0; attempt < attempts; attempt += 1) {
         if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, delay * 2 ** (attempt - 1)));
-        result = await probeModels(url, headers, model, timeout);
+        result = await probeModels(url, headers, model, timeout, fetchFn);
         if (!result.failed) return result;
     }
     return result;
@@ -132,9 +139,10 @@ const probeProps = async (
     url: string,
     headers: Record<string, string>,
     timeout: number,
+    fetchFn: ProviderFetch,
 ): Promise<{ slotCount: number | null; eosText: string | null; inputModalities: ReadonlySet<InputModality> }> => {
     try {
-        const response = await outboundFetch(url.replace(/(?:\/v1)?\/chat\/completions$/, "/props"), {
+        const response = await fetchFn(url.replace(/(?:\/v1)?\/chat\/completions$/, "/props"), {
             headers,
             ...(timeout > 0 ? { signal: AbortSignal.timeout(timeout) } : {}),
         });
@@ -150,7 +158,8 @@ const probeProps = async (
             eosText: typeof props.eos_token === "string" && props.eos_token.length > 0 ? props.eos_token : null,
             inputModalities: modalities,
         };
-    } catch {
+    } catch (cause) {
+        if (cause instanceof ProviderError || cause instanceof GuardBlockedError) throw cause;
         return { slotCount: null, eosText: null, inputModalities: EMPTY_MODALITIES };
     }
 };
@@ -168,7 +177,10 @@ export const compatibleProviderFromEnv = async (
     const attributionHeaders = attributionHeadersFromEnv(provider, env);
     parseMaxConcurrency(env);
     const lanePolicy = lanePolicyFromEnv(env);
+    const egressPolicy = providerEgressPolicyFromEnv(env, provider);
+    const fetchFn = providerFetchFromPolicy(egressPolicy, provider);
     const { url, headers, adapter } = resolveCompatibleEndpoint(provider, env, baseUrlOverride);
+    await assertProviderEgressTarget(url, egressPolicy, provider);
     const timeout = parseTimeoutMs(env.PLURNK_PROVIDERS_FETCH_TIMEOUT_MS, "PLURNK_PROVIDERS_FETCH_TIMEOUT_MS", provider);
     const attempts = parseRequiredInt(env.PLURNK_PROVIDERS_PROBE_ATTEMPTS, "PLURNK_PROVIDERS_PROBE_ATTEMPTS", provider);
     const [pinKey, pinRaw] = providerSetting(provider, env, "LLAMA_SERVER");
@@ -182,6 +194,7 @@ export const compatibleProviderFromEnv = async (
         timeout,
         attempts,
         parseRequiredInt(env.PLURNK_PROVIDERS_PROBE_DELAY_MS, "PLURNK_PROVIDERS_PROBE_DELAY_MS", provider),
+        fetchFn,
     );
     const contextWindow = effectiveContextWindow(contextWindowFromEnv(env, provider), probe.nCtx);
     const pinned = pinRaw === undefined || pinRaw === "" ? null : pinRaw === "1";
@@ -208,7 +221,7 @@ export const compatibleProviderFromEnv = async (
     let promptTokensUrl: string | undefined;
     if (llamaServer) {
         reasoningStyle = "template";
-        const props = await probeProps(url, headers, timeout);
+        const props = await probeProps(url, headers, timeout, fetchFn);
         slotCount = props.slotCount;
         eosText = props.eosText ?? undefined;
         for (const modality of props.inputModalities) probedModalities.add(modality);
@@ -251,6 +264,7 @@ export const compatibleProviderFromEnv = async (
         model,
         url,
         headers,
+        fetch: fetchFn,
         attributionHeaders,
         contextWindow,
         inputModalities,

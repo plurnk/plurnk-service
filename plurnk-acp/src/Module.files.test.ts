@@ -54,6 +54,8 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                 ],
             ]);
 
+            const emptyDirs = new Set<string>();
+
             h.port.listWorkspaceFiles = async ({ workspaceId }) => {
                 assert.equal(workspaceId, 1);
                 const items: WorkspaceFileSummary[] = [...store.entries()].map(([path, entry]) => ({
@@ -66,7 +68,13 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     rule: entry.rule,
                     revision: entry.revision,
                 }));
-                return { projectRootKind: "project", items, offset: 0, total: items.length };
+                return {
+                    projectRootKind: "project",
+                    items,
+                    ...(emptyDirs.size > 0 ? { directories: [...emptyDirs].toSorted() } : {}),
+                    offset: 0,
+                    total: items.length,
+                };
             };
             h.port.readWorkspaceFile = async ({ path }) => {
                 const found = store.get(path);
@@ -80,7 +88,21 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     content: found.bytes.toString("utf8"),
                 };
             };
-            h.port.writeWorkspaceFile = async ({ path, content, expectedRevision, createOnly }) => {
+            h.port.writeWorkspaceFile = async ({ path, content, directory, expectedRevision, createOnly }) => {
+                if (directory === true) {
+                    if (emptyDirs.has(path) && createOnly) {
+                        throw problemError(412, "file-revision-conflict", "Folder already exists.");
+                    }
+                    const created = !emptyDirs.has(path);
+                    emptyDirs.add(path);
+                    return {
+                        path,
+                        created,
+                        sizeBytes: 0,
+                        mimetype: "inode/directory",
+                        revision: { hash: null, fingerprint: "dir:0:1" },
+                    };
+                }
                 const existing = store.get(path);
                 if (existing && createOnly) {
                     throw problemError(412, "file-revision-conflict", "Already exists.", { currentRevision: existing.revision });
@@ -183,6 +205,21 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                 );
                 assert.equal(deleted.path, "temp.md");
                 assert.equal(deleted.reclaimedBytes, 5);
+
+                // Create folder with directory:true (omitting content) and verify list.directories (#718).
+                const createdFolder = Validator.assertWorkspaceFileWriteResult(
+                    await ctx.request("_plurnk/action", {
+                        kind: "workspace.files.write",
+                        workspaceId: 1,
+                        params: { path: "drafts/empty", directory: true, createOnly: true },
+                    }),
+                );
+                assert.equal(createdFolder.mimetype, "inode/directory");
+                assert.equal(createdFolder.sizeBytes, 0);
+                const listedWithFolder = Validator.assertWorkspaceFilesListResult(
+                    await ctx.request("_plurnk/action", { kind: "workspace.files.list", workspaceId: 1, params: {} }),
+                );
+                assert.deepEqual(listedWithFolder.directories, ["drafts/empty"]);
             });
         } finally {
             await h.close();

@@ -1,5 +1,6 @@
 import { getOverflowPatterns } from "@earendil-works/pi-ai/utils/overflow";
 import { isRecord } from "@plurnk/plurnk-contracts";
+import { GuardBlockedError } from "@plurnk/plurnk-meta";
 import { ProviderError, RETRYABLE_PROVIDER_KINDS } from "./providerError.ts";
 import type { ProviderErrorKind } from "./providerError.ts";
 import type { ProviderRequestCapacity } from "./types.ts";
@@ -314,6 +315,17 @@ const isProgrammingFault = (err: unknown): boolean =>
     || err instanceof ReferenceError
     || err instanceof URIError;
 
+const findGuardBlocked = (err: unknown): GuardBlockedError | null => {
+    const seen = new Set<unknown>();
+    let cur: unknown = err;
+    while (typeof cur === "object" && cur !== null && !seen.has(cur)) {
+        seen.add(cur);
+        if (cur instanceof GuardBlockedError) return cur;
+        cur = (cur as { cause?: unknown }).cause;
+    }
+    return null;
+};
+
 export const classifyProviderError = (
     err: unknown,
     detailLimit?: number,
@@ -323,6 +335,13 @@ export const classifyProviderError = (
             ...classifyProviderError(err.lastError, detailLimit),
             attempts: err.errors.length,
             retryExhausted: err.reason === "maxRetriesExceeded",
+        };
+    }
+    const guardBlocked = findGuardBlocked(err);
+    if (guardBlocked !== null) {
+        return {
+            kind: "unauthorized",
+            message: preview(guardBlocked.message, detailLimit),
         };
     }
     if (err instanceof ProviderHttpError) {
@@ -372,13 +391,14 @@ export const toProviderError = (
     const classified = classifyProviderError(err, detailLimit);
     const { kind, message } = classified;
     const upstreamStatus = underlying instanceof ProviderHttpError ? underlying.statusCode ?? null : null;
+    const guardStatus = findGuardBlocked(underlying) !== null ? 403 : null;
     const status = kind === "capacity_exceeded"
         ? 413
         : kind === "quota_exceeded"
             ? 402
             : kind === "model_refused"
                 ? 422
-                : upstreamStatus;
+                : (guardStatus ?? upstreamStatus);
     const extraProviderStatus = upstreamStatus !== null
         && upstreamStatus >= 400
         && upstreamStatus !== status

@@ -16,7 +16,9 @@ import {
     type ProposalPolicy,
     type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
+import { ConfigurationError, isPublicUrl } from "@plurnk/plurnk-meta";
 import type { ModuleActionRegistration } from "@plurnk/plurnk-modules";
+import { providerEgressPolicyFromEnv } from "@plurnk/plurnk-providers";
 import ConfigPolicy, { type SessionConfigKey } from "../config/ConfigPolicy.ts";
 import type { Db } from "../sql/Db.ts";
 import type HostPaths from "../config/HostPaths.ts";
@@ -39,7 +41,89 @@ export interface ConfigCascadeBridge {
     readonly setServiceEntries: (entries: ReadonlyMap<string, ServiceConfigOverride>) => void;
 }
 
-const assertConfigParams = (params: Readonly<Record<string, unknown>>, requireValue: boolean): { readonly key: string; readonly value?: string } => {
+const isProviderEndpointUrlKey = (key: string): boolean =>
+    key.startsWith("PLURNK_BASEURL_")
+    || (key.startsWith("PLURNK_PROVIDERS_PROVIDER_") && key.endsWith("_BASE_URL"))
+    || key === "OPENAI_BASE_URL"
+    || key === "OPENAI_API_BASE"
+    || key === "OLLAMA_BASE_URL"
+    || key === "OLLAMA_HOST"
+    || (!key.startsWith("PLURNK_") && key.endsWith("_BASE_URL"));
+
+const assertClientEndpointUrlAllowed = async (
+    key: string,
+    value: string,
+    hostEnv: NodeJS.ProcessEnv,
+    options?: { readonly enforceAllowlist?: boolean },
+): Promise<void> => {
+    if (options?.enforceAllowlist === false) return;
+    const trimmed = value.trim();
+    if (trimmed.length === 0 || !isProviderEndpointUrlKey(key)) return;
+    let policy: ReturnType<typeof providerEgressPolicyFromEnv>;
+    try {
+        policy = providerEgressPolicyFromEnv(hostEnv, "providers");
+    } catch (cause) {
+        if (cause instanceof Error) {
+            const invalid = new ConfigurationError("PLURNK_PROVIDERS_PUBLIC_ONLY", cause.message, { cause });
+            throw new OperationFailureError(Results.configurationFailure(invalid), { cause });
+        }
+        throw cause;
+    }
+    if (!policy.httpsOnly && !policy.publicOnly) return;
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        throw new OperationFailureError(Results.failure(
+            "daemon:config",
+            "provider-url-forbidden",
+            403,
+            `${key} must be an absolute HTTP(S) URL.`,
+            {},
+            { key, retryable: false },
+        ));
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new OperationFailureError(Results.failure(
+            "daemon:config",
+            "provider-url-forbidden",
+            403,
+            `${key} protocol '${parsed.protocol}' is forbidden by operator policy.`,
+            {},
+            { key, retryable: false },
+        ));
+    }
+    if (policy.httpsOnly && parsed.protocol !== "https:") {
+        throw new OperationFailureError(Results.failure(
+            "daemon:config",
+            "provider-url-forbidden",
+            403,
+            `${key} uses plain HTTP forbidden by PLURNK_PROVIDERS_HTTPS_ONLY=1.`,
+            {},
+            { key, retryable: false },
+        ));
+    }
+    if (policy.publicOnly) {
+        const allowed = await isPublicUrl(parsed.href, {
+            protocols: policy.httpsOnly ? ["https:"] : ["http:", "https:"],
+        });
+        if (!allowed) {
+            throw new OperationFailureError(Results.failure(
+                "daemon:config",
+                "provider-url-forbidden",
+                403,
+                `${key} targets a non-public address forbidden by PLURNK_PROVIDERS_PUBLIC_ONLY=1.`,
+                {},
+                { key, retryable: false },
+            ));
+        }
+    }
+};
+
+const assertConfigParams = (
+    params: Readonly<Record<string, unknown>>,
+    requireValue: boolean,
+): { readonly key: string; readonly value?: string; readonly secret?: boolean } => {
     const key = params.key;
     if (typeof key !== "string" || key.length === 0) {
         throw new OperationFailureError(Results.failure(
@@ -51,9 +135,23 @@ const assertConfigParams = (params: Readonly<Record<string, unknown>>, requireVa
             { field: "key", retryable: false },
         ));
     }
-    if (!requireValue) return { key };
+    let secret: boolean | undefined;
+    if (params.secret !== undefined) {
+        if (typeof params.secret !== "boolean") {
+            throw new OperationFailureError(Results.failure(
+                "daemon:config",
+                "config-value-invalid",
+                400,
+                "secret must be a boolean.",
+                {},
+                { field: "secret", retryable: false },
+            ));
+        }
+        secret = params.secret;
+    }
+    if (!requireValue) return { key, ...(secret === undefined ? {} : { secret }) };
     const value = ConfigPolicy.validateValue(key, params.value);
-    return { key, value };
+    return { key, value, ...(secret === undefined ? {} : { secret }) };
 };
 
 const parseQuery = (params: Readonly<Record<string, unknown>>): ConfigListQuery => {
@@ -102,6 +200,12 @@ export interface SessionConfigDelegate {
     readonly unsetVisibility: (workspaceId: number, sessionId: number) => Promise<boolean>;
 }
 
+const redactEntryValue = (key: string, value: string, secret: boolean, env: NodeJS.ProcessEnv): string => {
+    if (value.length === 0) return "";
+    if (secret) return "<redacted>";
+    return OperatorConfig.redactValue(key, value, env);
+};
+
 export default class ConfigService {
     readonly #db: Db;
     readonly #secrets: ServiceSecretStore;
@@ -136,6 +240,7 @@ export default class ConfigService {
         this.#sessionDelegate = sessionDelegate;
         this.#onServiceConfigChanged = onServiceConfigChanged;
         this.#onConfigChanged = onConfigChanged;
+        WorkspaceConfig.registerSecretLoader(this.#db, (workspaceId) => this.#secrets.loadWorkspace(workspaceId));
     }
 
     hostEnv(): NodeJS.ProcessEnv {
@@ -175,8 +280,56 @@ export default class ConfigService {
         return merged;
     }
 
+    async loadWorkspaceEntries(workspaceId: number): Promise<Map<string, ServiceConfigOverride>> {
+        const [raw, secrets] = await Promise.all([
+            WorkspaceConfig.readRaw(this.#db, workspaceId),
+            this.#secrets.loadWorkspace(workspaceId),
+        ]);
+        const merged = new Map<string, ServiceConfigOverride>();
+        for (const [key, value] of raw) {
+            if (ConfigPolicy.isHostOnly(key)) continue;
+            merged.set(key, { value, secret: false });
+        }
+        for (const [key, value] of secrets) {
+            if (ConfigPolicy.isHostOnly(key)) continue;
+            merged.set(key, { value, secret: true });
+        }
+        return merged;
+    }
+
+    async workspaceOwnedKeys(workspaceId: number): Promise<{
+        readonly keys: ReadonlySet<string>;
+        readonly secretKeys: ReadonlySet<string>;
+    }> {
+        const entries = await this.loadWorkspaceEntries(workspaceId);
+        const keys = new Set<string>();
+        const secretKeys = new Set<string>();
+        for (const [key, entry] of entries) {
+            keys.add(key);
+            if (entry.secret) secretKeys.add(key);
+        }
+        return { keys, secretKeys };
+    }
+
+    async clearWorkspaceSecrets(workspaceId: number): Promise<boolean> {
+        return await this.#secrets.clearWorkspace(workspaceId);
+    }
+
+    async writeWorkspaceSecrets(workspaceId: number, secrets: ReadonlyMap<string, string>): Promise<void> {
+        if (secrets.size === 0) return;
+        await this.#secrets.setWorkspaceBatch(workspaceId, secrets);
+    }
+
     serviceOwnedKeys(): ReadonlySet<string> {
         return this.#activeServiceKeys;
+    }
+
+    #registerActiveServiceSecrets(entries: ReadonlyMap<string, ServiceConfigOverride>): void {
+        const secretNames: string[] = [];
+        for (const [key, entry] of entries) {
+            if (entry.secret) secretNames.push(key);
+        }
+        ExecEnv.registerRuntimeSecretKeys(secretNames);
     }
 
     // Apply persisted service entries during Daemon.start() and reload.
@@ -184,6 +337,7 @@ export default class ConfigService {
         const entries = await this.loadServiceEntries();
         this.#activeServiceKeys.clear();
         for (const key of entries.keys()) this.#activeServiceKeys.add(key);
+        this.#registerActiveServiceSecrets(entries);
         if (this.#bridge !== null) {
             this.#bridge.setServiceEntries(entries);
             if (options.notify !== false) await this.#onServiceConfigChanged();
@@ -196,6 +350,7 @@ export default class ConfigService {
     // Restore process.env baseline when a standalone daemon (without an external cascade) stops.
     restoreStandalone(): void {
         this.#activeServiceKeys.clear();
+        ExecEnv.registerRuntimeSecretKeys([]);
         if (this.#bridge !== null || this.#standaloneHostBaseline.size === 0) return;
         for (const [key, baseline] of this.#standaloneHostBaseline) {
             if (baseline === undefined) delete process.env[key];
@@ -234,6 +389,7 @@ export default class ConfigService {
     async #syncServiceEntries(entries: ReadonlyMap<string, ServiceConfigOverride>): Promise<void> {
         this.#activeServiceKeys.clear();
         for (const key of entries.keys()) this.#activeServiceKeys.add(key);
+        this.#registerActiveServiceSecrets(entries);
         if (this.#bridge !== null) {
             this.#bridge.setServiceEntries(entries);
             await this.#onServiceConfigChanged();
@@ -262,8 +418,8 @@ export default class ConfigService {
         const effectiveValue = override !== undefined
             ? ConfigPolicy.composeCeiling(key, hostVal, override.value)
             : (rawEffective ?? def?.value ?? "");
-        const redactedValue = OperatorConfig.redactValue(key, effectiveValue, hostEnv);
-        const editable = ConfigPolicy.checkEditable(key, "service", hostEnv).ok;
+        const redactedValue = redactEntryValue(key, effectiveValue, secret, hostEnv);
+        const editable = ConfigPolicy.checkEditable(key, "service", hostEnv, { secret }).ok;
 
         let origin: ConfigEntry["origin"];
         let source: string;
@@ -277,7 +433,7 @@ export default class ConfigService {
                 shadows = {
                     origin: "host",
                     source: hostSource,
-                    value: OperatorConfig.redactValue(key, hostVal, hostEnv),
+                    value: redactEntryValue(key, hostVal, secret, hostEnv),
                 };
             }
         } else {
@@ -319,7 +475,7 @@ export default class ConfigService {
         const hostEnv = this.hostEnv();
         const entry = this.#serviceEntryView(key, serviceEntries, hostEnv);
         const secret = entry?.secret ?? OperatorConfig.isSecretKey(key, hostEnv);
-        const editable = entry?.editable ?? ConfigPolicy.checkEditable(key, "service", hostEnv).ok;
+        const editable = entry?.editable ?? ConfigPolicy.checkEditable(key, "service", hostEnv, { secret }).ok;
         const rawEffective = process.env[key];
         const configured = entry !== null
             && (entry.origin === "service" || entry.origin === "host" || (rawEffective !== undefined && rawEffective.length > 0))
@@ -327,6 +483,52 @@ export default class ConfigService {
         const origin = entry?.origin === "default" || entry?.origin === "host" || entry?.origin === "service"
             ? entry.origin
             : undefined;
+        const isHostPathMetadata = key.startsWith("PLURNK_PROVIDERS_PROVIDER_") && key.endsWith("_API_KEY_FILE");
+        return {
+            key,
+            secret,
+            configured,
+            ...(configured && origin !== undefined ? { origin } : {}),
+            ...(configured && entry !== null && !isHostPathMetadata ? { source: entry.source } : {}),
+            ...(configured && entry !== null && !isHostPathMetadata ? { value: entry.value } : {}),
+            editable,
+        };
+    }
+
+    inspectWorkspaceKey(
+        key: string,
+        workspaceEntries: ReadonlyMap<string, ServiceConfigOverride>,
+        serviceEntries: ReadonlyMap<string, ServiceConfigOverride>,
+    ): {
+        readonly key: string;
+        readonly secret: boolean;
+        readonly configured: boolean;
+        readonly origin?: "default" | "host" | "service" | "workspace";
+        readonly source?: string;
+        readonly value?: string;
+        readonly editable: boolean;
+    } {
+        const hostEnv = this.hostEnv();
+        const entry = this.#workspaceEntryView(key, workspaceEntries, serviceEntries, hostEnv);
+        const secret = entry?.secret ?? OperatorConfig.isSecretKey(key, hostEnv);
+        const editable = entry?.editable ?? ConfigPolicy.checkEditable(key, "workspace", hostEnv, { secret }).ok;
+        const wsOverride = workspaceEntries.get(key);
+        const rawEffective = wsOverride !== undefined ? wsOverride.value : process.env[key];
+        const configured = entry !== null
+            && (
+                entry.origin === "workspace"
+                || entry.origin === "service"
+                || entry.origin === "host"
+                || (rawEffective !== undefined && rawEffective.length > 0)
+            )
+            && entry.value.length > 0;
+        const origin =
+            entry?.origin === "default"
+            || entry?.origin === "host"
+            || entry?.origin === "service"
+            || entry?.origin === "workspace"
+                ? entry.origin
+                : undefined;
         const isHostPathMetadata = key.startsWith("PLURNK_PROVIDERS_PROVIDER_") && key.endsWith("_API_KEY_FILE");
         return {
             key,
@@ -358,6 +560,8 @@ export default class ConfigService {
                 || key.startsWith("OTEL_")
                 || key === "TZ"
                 || key === "OPENAI_BASE_URL"
+                || key === "OLLAMA_BASE_URL"
+                || key === "OLLAMA_HOST"
                 || providerCreds.has(key)
                 || ConfigPolicy.matchesAllowlist(key, allowlist, hostEnv)
             ) {
@@ -388,11 +592,17 @@ export default class ConfigService {
     async setService(
         key: string,
         rawValue: unknown,
-        options: { readonly enforceAllowlist?: boolean } = {},
+        options: { readonly enforceAllowlist?: boolean; readonly secret?: boolean } = {},
     ): Promise<ConfigMutationResult> {
         const hostEnv = this.hostEnv();
-        const { secret } = ConfigPolicy.assertEditable(key, "service", hostEnv, options);
+        const existingSecrets = await this.#secrets.load();
+        const requestedSecret = options.secret ?? (existingSecrets.has(key) ? true : undefined);
+        const { secret } = ConfigPolicy.assertEditable(key, "service", hostEnv, {
+            enforceAllowlist: options.enforceAllowlist,
+            ...(requestedSecret === undefined ? {} : { secret: requestedSecret }),
+        });
         const value = ConfigPolicy.validateValue(key, rawValue);
+        await assertClientEndpointUrlAllowed(key, value, hostEnv, options);
         if (secret) {
             // Never persist secret values into SQLite; remove any stale plaintext row if present.
             if (this.#db.service_config_delete !== undefined) {
@@ -420,7 +630,11 @@ export default class ConfigService {
         options: { readonly enforceAllowlist?: boolean } = {},
     ): Promise<ConfigMutationResult> {
         const hostEnv = this.hostEnv();
-        ConfigPolicy.assertEditable(key, "service", hostEnv, options);
+        const existingSecrets = await this.#secrets.load();
+        ConfigPolicy.assertEditable(key, "service", hostEnv, {
+            enforceAllowlist: options.enforceAllowlist,
+            ...(existingSecrets.has(key) ? { secret: true } : {}),
+        });
         let removed = false;
         if (this.#db.service_config_get !== undefined) {
             const existing = await this.#db.service_config_get.get<{ key: string }>({ key });
@@ -445,7 +659,7 @@ export default class ConfigService {
         });
     }
 
-    async #assertWorkspaceExists(workspaceId: number): Promise<void> {
+    async assertWorkspaceExists(workspaceId: number): Promise<void> {
         const row = await this.#db.envelope_get_workspace.get<{ id: number }>({ id: workspaceId });
         if (row === undefined) {
             throw daemonFailure("daemon:workspace", "workspace-not-found", 404, `Workspace ${workspaceId} does not exist.`, {
@@ -456,20 +670,21 @@ export default class ConfigService {
 
     #workspaceEntryView(
         key: string,
-        workspaceRaw: ReadonlyMap<string, string>,
+        workspaceEntries: ReadonlyMap<string, ServiceConfigOverride>,
         serviceEntries: ReadonlyMap<string, ServiceConfigOverride>,
         hostEnv: NodeJS.ProcessEnv,
     ): ConfigEntry | null {
         const base = this.#serviceEntryView(key, serviceEntries, hostEnv);
-        const wsOverride = workspaceRaw.get(key);
-        const editable = ConfigPolicy.checkEditable(key, "workspace", hostEnv).ok;
+        const wsOverride = workspaceEntries.get(key);
+        const secret = wsOverride?.secret === true || base?.secret === true || OperatorConfig.isSecretKey(key, hostEnv);
+        const editable = ConfigPolicy.checkEditable(key, "workspace", hostEnv, { secret }).ok;
 
         if (wsOverride === undefined) {
             if (base === null) {
                 return {
                     key,
                     value: "",
-                    secret: false,
+                    secret,
                     origin: "default",
                     source: "unset",
                     editable,
@@ -479,17 +694,17 @@ export default class ConfigService {
         }
 
         const outerVal = process.env[key];
-        const composed = ConfigPolicy.composeCeiling(key, outerVal, wsOverride);
+        const composed = ConfigPolicy.composeCeiling(key, outerVal, wsOverride.value);
         const shadows: ConfigEntry["shadows"] | undefined = base !== null && (base.origin === "host" || base.origin === "service")
             ? { origin: base.origin, source: base.source, value: base.value }
             : undefined;
 
         return {
             key,
-            value: OperatorConfig.redactValue(key, composed, hostEnv),
-            secret: false,
+            value: redactEntryValue(key, composed, secret, hostEnv),
+            secret,
             origin: "workspace",
-            source: "workspace",
+            source: wsOverride.secret ? "workspace (secret)" : "workspace",
             editable,
             ...(base?.owner === undefined ? {} : { owner: base.owner }),
             ...(shadows === undefined ? {} : { shadows }),
@@ -498,19 +713,42 @@ export default class ConfigService {
 
     async listWorkspace(workspaceId: number, rawQuery: Readonly<Record<string, unknown>> = {}): Promise<ConfigListResult> {
         const checkedId = ClientInput.assertId("workspace.config.list", "workspaceId", workspaceId);
-        await this.#assertWorkspaceExists(checkedId);
+        await this.assertWorkspaceExists(checkedId);
         const query = parseQuery(rawQuery);
         const hostEnv = this.hostEnv();
         const allowlist = ConfigPolicy.parseAllowlist(hostEnv);
-        const [workspaceRaw, serviceEntries] = await Promise.all([
-            WorkspaceConfig.readRaw(this.#db, checkedId),
+        const [workspaceEntries, serviceEntries] = await Promise.all([
+            this.loadWorkspaceEntries(checkedId),
             this.loadServiceEntries(),
         ]);
 
+        const candidateKeys = new Set<string>(ConfigPolicy.WORKSPACE_CONFIG_KEYS);
+        for (const key of workspaceEntries.keys()) candidateKeys.add(key);
+        for (const [key, entry] of serviceEntries) {
+            if (ConfigPolicy.isWorkspaceKey(key, hostEnv, { secret: entry.secret })) {
+                candidateKeys.add(key);
+            }
+        }
+        const providerCreds = ExecEnv.providerCredentialNames(hostEnv);
+        for (const key of Object.keys(process.env)) {
+            if (ConfigPolicy.isHostOnly(key)) continue;
+            if (
+                key.startsWith("PLURNK_MODEL_")
+                || key.startsWith("PLURNK_BASEURL_")
+                || key.startsWith("PLURNK_PROVIDERS_")
+                || key === "OPENAI_BASE_URL"
+                || key === "OLLAMA_BASE_URL"
+                || key === "OLLAMA_HOST"
+                || providerCreds.has(key)
+            ) {
+                candidateKeys.add(key);
+            }
+        }
+
         const term = query.query?.toLowerCase();
         const entries: ConfigEntry[] = [];
-        for (const key of [...ConfigPolicy.WORKSPACE_CONFIG_KEYS].toSorted()) {
-            const entry = this.#workspaceEntryView(key, workspaceRaw, serviceEntries, hostEnv);
+        for (const key of [...candidateKeys].toSorted()) {
+            const entry = this.#workspaceEntryView(key, workspaceEntries, serviceEntries, hostEnv);
             if (entry === null) continue;
             if (query.origin !== undefined && entry.origin !== query.origin) continue;
             if (query.editableOnly === true && !entry.editable) continue;
@@ -527,19 +765,36 @@ export default class ConfigService {
         });
     }
 
-    async setWorkspace(workspaceId: number, key: string, rawValue: unknown): Promise<ConfigMutationResult> {
+    async setWorkspace(
+        workspaceId: number,
+        key: string,
+        rawValue: unknown,
+        options: { readonly secret?: boolean } = {},
+    ): Promise<ConfigMutationResult> {
         const checkedId = ClientInput.assertId("workspace.config.set", "workspaceId", workspaceId);
-        await this.#assertWorkspaceExists(checkedId);
+        await this.assertWorkspaceExists(checkedId);
         const hostEnv = this.hostEnv();
-        ConfigPolicy.assertEditable(key, "workspace", hostEnv);
+        const existingWsSecrets = await this.#secrets.loadWorkspace(checkedId);
+        const requestedSecret = options.secret ?? (existingWsSecrets.has(key) ? true : undefined);
+        const { secret } = ConfigPolicy.assertEditable(key, "workspace", hostEnv, {
+            ...(requestedSecret === undefined ? {} : { secret: requestedSecret }),
+        });
         const value = ConfigPolicy.validateValue(key, rawValue);
-        await WorkspaceConfig.put(this.#db, checkedId, key, value);
+        await assertClientEndpointUrlAllowed(key, value, hostEnv);
+        if (secret) {
+            await WorkspaceConfig.remove(this.#db, checkedId, key);
+            await this.#secrets.setWorkspace(checkedId, key, value);
+        } else {
+            await WorkspaceConfig.put(this.#db, checkedId, key, value);
+            await this.#secrets.deleteWorkspaceKey(checkedId, key);
+        }
+        ProviderInstantiate.advanceGeneration();
         this.#onConfigChanged?.({ workspaceId: checkedId, scope: "workspace", key });
-        const [workspaceRaw, serviceEntries] = await Promise.all([
-            WorkspaceConfig.readRaw(this.#db, checkedId),
+        const [workspaceEntries, serviceEntries] = await Promise.all([
+            this.loadWorkspaceEntries(checkedId),
             this.loadServiceEntries(),
         ]);
-        const entry = this.#workspaceEntryView(key, workspaceRaw, serviceEntries, hostEnv);
+        const entry = this.#workspaceEntryView(key, workspaceEntries, serviceEntries, hostEnv);
         return Validator.assertConfigMutationResult({
             scope: "workspace",
             key,
@@ -550,18 +805,26 @@ export default class ConfigService {
 
     async unsetWorkspace(workspaceId: number, key: string): Promise<ConfigMutationResult> {
         const checkedId = ClientInput.assertId("workspace.config.unset", "workspaceId", workspaceId);
-        await this.#assertWorkspaceExists(checkedId);
+        await this.assertWorkspaceExists(checkedId);
         const hostEnv = this.hostEnv();
-        ConfigPolicy.assertEditable(key, "workspace", hostEnv);
-        const removed = await WorkspaceConfig.remove(this.#db, checkedId, key);
+        const existingWsSecrets = await this.#secrets.loadWorkspace(checkedId);
+        ConfigPolicy.assertEditable(key, "workspace", hostEnv, {
+            ...(existingWsSecrets.has(key) ? { secret: true } : {}),
+        });
+        const [removedPlain, secretDeletion] = await Promise.all([
+            WorkspaceConfig.remove(this.#db, checkedId, key),
+            this.#secrets.deleteWorkspaceKey(checkedId, key),
+        ]);
+        const removed = removedPlain || secretDeletion.removed;
         if (removed) {
+            ProviderInstantiate.advanceGeneration();
             this.#onConfigChanged?.({ workspaceId: checkedId, scope: "workspace", key });
         }
-        const [workspaceRaw, serviceEntries] = await Promise.all([
-            WorkspaceConfig.readRaw(this.#db, checkedId),
+        const [workspaceEntries, serviceEntries] = await Promise.all([
+            this.loadWorkspaceEntries(checkedId),
             this.loadServiceEntries(),
         ]);
-        const entry = this.#workspaceEntryView(key, workspaceRaw, serviceEntries, hostEnv);
+        const entry = this.#workspaceEntryView(key, workspaceEntries, serviceEntries, hostEnv);
         return Validator.assertConfigMutationResult({
             scope: "workspace",
             key,
@@ -597,11 +860,11 @@ export default class ConfigService {
     #sessionEntryView(
         key: SessionConfigKey,
         sessionState: SessionConfigSnapshot,
-        workspaceRaw: ReadonlyMap<string, string>,
+        workspaceEntries: ReadonlyMap<string, ServiceConfigOverride>,
         serviceEntries: ReadonlyMap<string, ServiceConfigOverride>,
         hostEnv: NodeJS.ProcessEnv,
     ): ConfigEntry | null {
-        const wsBase = this.#workspaceEntryView(key, workspaceRaw, serviceEntries, hostEnv);
+        const wsBase = this.#workspaceEntryView(key, workspaceEntries, serviceEntries, hostEnv);
         const sessionVal = this.#sessionOverrideValue(key, sessionState);
         const editable = ConfigPolicy.checkEditable(key, "session", hostEnv).ok;
 
@@ -634,21 +897,21 @@ export default class ConfigService {
     ): Promise<ConfigListResult> {
         const checkedWsId = ClientInput.assertId("session.config.list", "workspaceId", workspaceId);
         const checkedSessId = ClientInput.assertId("session.config.list", "sessionId", sessionId);
-        await this.#assertWorkspaceExists(checkedWsId);
+        await this.assertWorkspaceExists(checkedWsId);
         const query = parseQuery(rawQuery);
         const hostEnv = this.hostEnv();
         const allowlist = ConfigPolicy.parseAllowlist(hostEnv);
         const delegate = this.#requireSessionDelegate();
-        const [sessionState, workspaceRaw, serviceEntries] = await Promise.all([
+        const [sessionState, workspaceEntries, serviceEntries] = await Promise.all([
             delegate.read(checkedWsId, checkedSessId),
-            WorkspaceConfig.readRaw(this.#db, checkedWsId),
+            this.loadWorkspaceEntries(checkedWsId),
             this.loadServiceEntries(),
         ]);
 
         const term = query.query?.toLowerCase();
         const entries: ConfigEntry[] = [];
         for (const key of [...ConfigPolicy.SESSION_CONFIG_KEYS].toSorted()) {
-            const entry = this.#sessionEntryView(key, sessionState, workspaceRaw, serviceEntries, hostEnv);
+            const entry = this.#sessionEntryView(key, sessionState, workspaceEntries, serviceEntries, hostEnv);
             if (entry === null) continue;
             if (query.origin !== undefined && entry.origin !== query.origin) continue;
             if (query.editableOnly === true && !entry.editable) continue;
@@ -665,11 +928,20 @@ export default class ConfigService {
         });
     }
 
-    async setSession(workspaceId: number, sessionId: number, key: string, rawValue: unknown): Promise<ConfigMutationResult> {
+    async setSession(
+        workspaceId: number,
+        sessionId: number,
+        key: string,
+        rawValue: unknown,
+        options: { readonly secret?: boolean } = {},
+    ): Promise<ConfigMutationResult> {
         const checkedWsId = ClientInput.assertId("session.config.set", "workspaceId", workspaceId);
         const checkedSessId = ClientInput.assertId("session.config.set", "sessionId", sessionId);
-        await this.#assertWorkspaceExists(checkedWsId);
+        await this.assertWorkspaceExists(checkedWsId);
         const hostEnv = this.hostEnv();
+        if (options.secret === true) {
+            ConfigPolicy.assertEditable(key, "session", hostEnv, { secret: true });
+        }
         const sessionKey = ConfigPolicy.assertSessionEditable(key, hostEnv);
         const value = ConfigPolicy.validateValue(sessionKey, rawValue);
         const delegate = this.#requireSessionDelegate();
@@ -695,12 +967,12 @@ export default class ConfigService {
                 break;
         }
 
-        const [sessionState, workspaceRaw, serviceEntries] = await Promise.all([
+        const [sessionState, workspaceEntries, serviceEntries] = await Promise.all([
             delegate.read(checkedWsId, checkedSessId),
-            WorkspaceConfig.readRaw(this.#db, checkedWsId),
+            this.loadWorkspaceEntries(checkedWsId),
             this.loadServiceEntries(),
         ]);
-        const entry = this.#sessionEntryView(sessionKey, sessionState, workspaceRaw, serviceEntries, hostEnv);
+        const entry = this.#sessionEntryView(sessionKey, sessionState, workspaceEntries, serviceEntries, hostEnv);
         return Validator.assertConfigMutationResult({
             scope: "session",
             key: sessionKey,
@@ -712,7 +984,7 @@ export default class ConfigService {
     async unsetSession(workspaceId: number, sessionId: number, key: string): Promise<ConfigMutationResult> {
         const checkedWsId = ClientInput.assertId("session.config.unset", "workspaceId", workspaceId);
         const checkedSessId = ClientInput.assertId("session.config.unset", "sessionId", sessionId);
-        await this.#assertWorkspaceExists(checkedWsId);
+        await this.assertWorkspaceExists(checkedWsId);
         const hostEnv = this.hostEnv();
         const sessionKey = ConfigPolicy.assertSessionEditable(key, hostEnv);
         const delegate = this.#requireSessionDelegate();
@@ -739,12 +1011,12 @@ export default class ConfigService {
                 break;
         }
 
-        const [sessionState, workspaceRaw, serviceEntries] = await Promise.all([
+        const [sessionState, workspaceEntries, serviceEntries] = await Promise.all([
             delegate.read(checkedWsId, checkedSessId),
-            WorkspaceConfig.readRaw(this.#db, checkedWsId),
+            this.loadWorkspaceEntries(checkedWsId),
             this.loadServiceEntries(),
         ]);
-        const entry = this.#sessionEntryView(sessionKey, sessionState, workspaceRaw, serviceEntries, hostEnv);
+        const entry = this.#sessionEntryView(sessionKey, sessionState, workspaceEntries, serviceEntries, hostEnv);
         return Validator.assertConfigMutationResult({
             scope: "session",
             key: sessionKey,
@@ -753,26 +1025,52 @@ export default class ConfigService {
         });
     }
 
-    // Validate and normalize an optional `config` map supplied to `workspace.create`.
-    parseWorkspaceCreateConfig(raw: unknown): ReadonlyMap<string, string> {
-        const out = new Map<string, string>();
-        if (raw === undefined || raw === null) return out;
+    // Validate and normalize an optional `config` map supplied to `workspace.create`,
+    // partitioning encrypted secrets from SQLite `workspace_config` rows.
+    async parseWorkspaceCreateConfig(raw: unknown): Promise<{
+        readonly plain: ReadonlyMap<string, string>;
+        readonly secrets: ReadonlyMap<string, string>;
+    }> {
+        const plain = new Map<string, string>();
+        const secrets = new Map<string, string>();
+        if (raw === undefined || raw === null) return { plain, secrets };
         if (!isRecord(raw)) {
             throw new OperationFailureError(Results.failure(
                 "daemon:input",
                 "config-invalid",
                 400,
-                "config must be an object mapping configuration keys to string values.",
+                "config must be an object mapping configuration keys to string values or { value, secret? } objects.",
                 {},
                 { field: "config", stage: "input-validation", retryable: false },
             ));
         }
         const hostEnv = this.hostEnv();
-        for (const [key, rawValue] of Object.entries(raw)) {
-            ConfigPolicy.assertEditable(key, "workspace", hostEnv);
-            out.set(key, ConfigPolicy.validateValue(key, rawValue));
+        for (const [key, rawEntry] of Object.entries(raw)) {
+            let entryValue: unknown = rawEntry;
+            let requestedSecret: boolean | undefined;
+            if (isRecord(rawEntry)) {
+                if (rawEntry.secret !== undefined && typeof rawEntry.secret !== "boolean") {
+                    throw new OperationFailureError(Results.failure(
+                        "daemon:config",
+                        "config-value-invalid",
+                        400,
+                        `${key}.secret must be a boolean.`,
+                        {},
+                        { key, field: "secret", retryable: false },
+                    ));
+                }
+                requestedSecret = rawEntry.secret;
+                entryValue = rawEntry.value;
+            }
+            const { secret } = ConfigPolicy.assertEditable(key, "workspace", hostEnv, {
+                ...(requestedSecret === undefined ? {} : { secret: requestedSecret }),
+            });
+            const validated = ConfigPolicy.validateValue(key, entryValue);
+            await assertClientEndpointUrlAllowed(key, validated, hostEnv);
+            if (secret) secrets.set(key, validated);
+            else plain.set(key, validated);
         }
-        return out;
+        return { plain, secrets };
     }
 
     actions(): readonly ModuleActionRegistration[] {
@@ -785,6 +1083,7 @@ export default class ConfigService {
             properties: {
                 key: { type: "string", minLength: 1 },
                 value: { type: "string" },
+                secret: { type: "boolean" },
             },
         };
         const unsetInput: JsonSchema = {
@@ -812,8 +1111,8 @@ export default class ConfigService {
                 inputSchema: setInput,
                 outputSchema: mutationOutput,
                 handler: (params) => {
-                    const { key, value } = assertConfigParams(params, true);
-                    return this.setService(key, value);
+                    const { key, value, secret } = assertConfigParams(params, true);
+                    return this.setService(key, value, secret === undefined ? {} : { secret });
                 },
             },
             {
@@ -846,8 +1145,8 @@ export default class ConfigService {
                 outputSchema: mutationOutput,
                 handler: (params, context) => {
                     if (context.scope !== "workspace") throw new Error("workspace.config.set requires a workspace context.");
-                    const { key, value } = assertConfigParams(params, true);
-                    return this.setWorkspace(context.workspaceId, key, value);
+                    const { key, value, secret } = assertConfigParams(params, true);
+                    return this.setWorkspace(context.workspaceId, key, value, secret === undefined ? {} : { secret });
                 },
             },
             {
@@ -881,8 +1180,8 @@ export default class ConfigService {
                 outputSchema: mutationOutput,
                 handler: (params, context) => {
                     if (context.scope !== "session") throw new Error("session.config.set requires a session context.");
-                    const { key, value } = assertConfigParams(params, true);
-                    return this.setSession(context.workspaceId, context.sessionId, key, value);
+                    const { key, value, secret } = assertConfigParams(params, true);
+                    return this.setSession(context.workspaceId, context.sessionId, key, value, secret === undefined ? {} : { secret });
                 },
             },
             {

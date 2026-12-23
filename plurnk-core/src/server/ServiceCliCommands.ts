@@ -67,11 +67,15 @@ export const loadPersistedServiceEntriesSync = (
     }
     try {
         const secretStore = new ServiceSecretStore(hostPaths);
-        for (const [key, value] of secretStore.loadSync()) {
+        const secretEntries = secretStore.loadSync();
+        const secretKeys: string[] = [];
+        for (const [key, value] of secretEntries) {
             if (!ConfigPolicy.isHostOnly(key)) {
                 merged.set(key, { value, secret: true });
+                secretKeys.push(key);
             }
         }
+        ExecEnv.registerRuntimeSecretKeys(secretKeys);
     } catch {
         // Unreadable secret store surfaces on daemon start / config set.
     }
@@ -89,6 +93,7 @@ const readStdinValue = async (): Promise<string> => {
 export const runConfigSet = async (args: {
     readonly key: string;
     readonly rawValue: string | undefined;
+    readonly secret?: boolean;
     readonly cascade: OperatorEnvCascade | null;
     readonly hostPaths: HostPaths;
     readonly dbPath: string;
@@ -96,12 +101,17 @@ export const runConfigSet = async (args: {
     readonly signalReload: (dbPath: string) => Promise<boolean>;
 }): Promise<void> => {
     const hostEnv = args.cascade?.hostEnv() ?? process.env;
-    const { secret } = ConfigPolicy.assertEditable(args.key, "service", hostEnv, { enforceAllowlist: false });
+    const secretStore = new ServiceSecretStore(args.hostPaths);
+    const existingSecrets = await secretStore.load();
+    const requestedSecret = args.secret ?? (existingSecrets.has(args.key) ? true : undefined);
+    const { secret } = ConfigPolicy.assertEditable(args.key, "service", hostEnv, {
+        enforceAllowlist: false,
+        ...(requestedSecret === undefined ? {} : { secret: requestedSecret }),
+    });
     const value = ConfigPolicy.validateValue(
         args.key,
         args.rawValue === undefined ? await readStdinValue() : args.rawValue,
     );
-    const secretStore = new ServiceSecretStore(args.hostPaths);
     if (secret) {
         await secretStore.set(args.key, value);
         if (existsSync(args.dbPath)) {
@@ -122,7 +132,7 @@ export const runConfigSet = async (args: {
         await secretStore.delete(args.key);
     }
     const reloaded = await args.signalReload(args.dbPath);
-    const redacted = OperatorConfig.redactValue(args.key, value, hostEnv);
+    const redacted = secret ? (value.length > 0 ? "<redacted>" : "") : OperatorConfig.redactValue(args.key, value, hostEnv);
     process.stdout.write(`${args.key}=${redacted} (${secret ? "service secret" : "service"}${reloaded ? ", reloaded running daemon" : ""})\n`);
 };
 

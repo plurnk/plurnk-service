@@ -103,22 +103,20 @@ export default class ProviderInstantiate {
         effort?: Effort,
     ): Promise<Provider> {
         const route = candidatesOfSpec(rawRoute)[0];
-        if (env === process.env) {
-            const registered = ProviderInstantiate.#registeredInstances.get(
-                ProviderInstantiate.#cacheKey(route, env, effort),
-            );
-            if (registered !== undefined) {
-                if (effort !== undefined
-                    && !registered.supportedEfforts.includes(effort)) {
-                    throw new UnsupportedEffortError(
-                        `provider:${route.provider}`,
-                        effort,
-                        registered.supportedEfforts,
-                    );
-                }
-                return registered;
+        const key = ProviderInstantiate.#cacheKey(route, env, effort);
+        const registered = ProviderInstantiate.#registeredInstances.get(key);
+        if (registered !== undefined) {
+            if (effort !== undefined
+                && !registered.supportedEfforts.includes(effort)) {
+                throw new UnsupportedEffortError(
+                    `provider:${route.provider}`,
+                    effort,
+                    registered.supportedEfforts,
+                );
             }
-            const key = ProviderInstantiate.#cacheKey(route, env, effort);
+            return registered;
+        }
+        if (env === process.env) {
             let cached = ProviderInstantiate.#instances.get(key);
             if (cached === undefined) {
                 cached = ProviderInstantiate.#instantiate(route, env, effort);
@@ -127,7 +125,7 @@ export default class ProviderInstantiate {
             }
             return cached;
         }
-        return ProviderInstantiate.#instantiate(route, env, effort); // custom env (tests) — never cached
+        return ProviderInstantiate.#instantiate(route, env, effort); // custom env — never cached
     }
 
     static #identityKey(route: ProviderSpec): string {

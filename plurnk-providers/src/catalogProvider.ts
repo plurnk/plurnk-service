@@ -7,6 +7,7 @@ import {
     type ProviderInfo,
 } from "@plurnk/plurnk-models";
 import {
+    assertProviderEgressUrlSyntax,
     costOverrideFromEnv,
     contextWindowFromEnv,
     declaredInputModalities,
@@ -16,6 +17,8 @@ import {
     generationEnvelopeFromEnv,
     normalizeInputModalityToken,
     parseOptionalFloat,
+    providerEgressPolicyFromEnv,
+    providerFetchFromPolicy,
     samplingFromEnv,
     parseRequiredInt,
     parseTimeoutMs,
@@ -385,11 +388,19 @@ export const providerFromModelAdapter = ({
     const affinityEnabled = cacheAffinityFromEnv(env, name);
     const cacheWritePolicy = cacheWritePolicyFromEnv(env, name);
     const attributionHeaders = attributionHeadersFromEnv(name, env);
+    const egressPolicy = providerEgressPolicyFromEnv(env, name);
+    for (const candidateUrl of [providerModel?.baseUrl, url, endpoint]) {
+        if (candidateUrl !== undefined) {
+            assertProviderEgressUrlSyntax(candidateUrl, egressPolicy, name);
+        }
+    }
+    const fetchFn = providerFetchFromPolicy(egressPolicy, name);
 
     return new ModelProvider({
         inferenceAdmission: inferenceAdmissionFromEnv(env, endpoint ?? url?.replace(/\/chat\/completions$/, "") ?? `sdk:${name}`),
         ...lanePolicyFromEnv(env),
         model,
+        fetch: fetchFn,
         ...(attributions === undefined ? {} : { attributions }),
         ...(providerModel === undefined ? {} : { providerModel }),
         ...(normalizeCost === undefined ? {} : { normalizeCost }),

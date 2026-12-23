@@ -1,19 +1,29 @@
 import { isRecord } from "@plurnk/plurnk-contracts";
-import { outboundFetch } from "@plurnk/plurnk-meta";
-import { contextWindowFromEnv, effectiveContextWindow, parseTimeoutMs, requireEnv } from "./env.ts";
+import {
+    assertProviderEgressTarget,
+    contextWindowFromEnv,
+    effectiveContextWindow,
+    parseTimeoutMs,
+    providerEgressPolicyFromEnv,
+    providerFetchFromPolicy,
+    requireEnv,
+} from "./env.ts";
 import { providerFromModelAdapter } from "./catalogProvider.ts";
+import type { ProviderFetch } from "./ModelProvider.ts";
 import type { Provider, ProviderModel, ProviderOptions } from "./types.ts";
 
 const fetchContextWindow = async ({
     baseUrl,
     model,
     timeout,
+    fetchFn,
 }: {
     baseUrl: string;
     model: string;
     timeout: number;
+    fetchFn: ProviderFetch;
 }): Promise<number> => {
-    const response = await outboundFetch(`${baseUrl}/api/show`, {
+    const response = await fetchFn(`${baseUrl}/api/show`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ model }),
@@ -39,6 +49,9 @@ export const ollamaProviderFromEnv = async (
         "OLLAMA_BASE_URL or OLLAMA_HOST (or a PLURNK_BASEURL_<alias> override)",
         "ollama",
     ).replace(/\/+$/, "").replace(/\/v1$/, "");
+    const egressPolicy = providerEgressPolicyFromEnv(env, "ollama");
+    await assertProviderEgressTarget(`${baseUrl}/api/show`, egressPolicy, "ollama");
+    const fetchFn = providerFetchFromPolicy(egressPolicy, "ollama");
     const timeout = parseTimeoutMs(
         env.PLURNK_PROVIDERS_FETCH_TIMEOUT_MS,
         "PLURNK_PROVIDERS_FETCH_TIMEOUT_MS",
@@ -47,7 +60,7 @@ export const ollamaProviderFromEnv = async (
     // {§model-fact-resolution}
     const contextWindow = effectiveContextWindow(
         contextWindowFromEnv(env, "ollama"),
-        await fetchContextWindow({ baseUrl, model, timeout }),
+        await fetchContextWindow({ baseUrl, model, timeout, fetchFn }),
     );
     const providerModel: ProviderModel = {
         id: model,

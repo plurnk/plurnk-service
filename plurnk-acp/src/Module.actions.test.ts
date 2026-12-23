@@ -2177,4 +2177,81 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
             await h.close();
         }
     });
+
+    test("{§acp-action-binding} {§session-model-selection}: workspace-scoped models.providers, models.list, providers/list, and workspace.create secret config (#716)", async () => {
+        const h = await createHarness({
+            extraWorkspaces: [
+                {
+                    id: 2,
+                    name: "beta",
+                    projectRoot: "/workspace/beta",
+                    projectLabel: "beta",
+                    createdAt: "2026-10-25T00:00:00.000Z",
+                    archivedAt: null,
+                },
+            ],
+        });
+        try {
+            const seenProviderScopes: Array<number | undefined> = [];
+            const seenModelScopes: Array<number | undefined> = [];
+            const seenAliasScopes: Array<number | undefined> = [];
+            let createdConfig: unknown = null;
+
+            const origListModelProviders = h.port.listModelProviders?.bind(h.port);
+            h.port.listModelProviders = async (scope) => {
+                seenProviderScopes.push(scope?.workspaceId);
+                return origListModelProviders !== undefined ? await origListModelProviders(scope) : { providers: [] };
+            };
+            const origListModels = h.port.listModels.bind(h.port);
+            h.port.listModels = (query: Parameters<typeof h.port.listModels>[0], scope?: { readonly workspaceId?: number }) => {
+                seenModelScopes.push(scope?.workspaceId);
+                return origListModels(query);
+            };
+            const origListProviders = h.port.listProviders.bind(h.port);
+            h.port.listProviders = (scope?: { readonly workspaceId?: number }) => {
+                seenAliasScopes.push(scope?.workspaceId);
+                return origListProviders();
+            };
+            const origCreateWorkspace = h.port.createWorkspace.bind(h.port);
+            h.port.createWorkspace = async (args) => {
+                createdConfig = args?.config ?? null;
+                return await origCreateWorkspace({ name: args?.name });
+            };
+
+            const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            await createAcpClient().connectWith(stream, async (ctx) => {
+                await ctx.request("_plurnk/action", {
+                    kind: "models.providers",
+                    params: { workspace: "beta" },
+                });
+                await ctx.request("_plurnk/action", {
+                    kind: "models.list",
+                    params: { workspaceId: 2, availability: "all", limit: 1 },
+                });
+                await ctx.request(methods.agent.providers.list, {
+                    _meta: { plurnk: { workspaceId: 2 } },
+                });
+                await ctx.request("_plurnk/action", {
+                    kind: "workspace.create",
+                    params: {
+                        name: "gamma",
+                        config: {
+                            PLURNK_MODEL: "fast",
+                            TENANT_CUSTOM_TOKEN: { value: "sk-gamma", secret: true },
+                        },
+                    },
+                });
+            });
+
+            assert.deepEqual(seenProviderScopes, [2]);
+            assert.deepEqual(seenModelScopes, [2]);
+            assert.deepEqual(seenAliasScopes, [2]);
+            assert.deepEqual(createdConfig, {
+                PLURNK_MODEL: "fast",
+                TENANT_CUSTOM_TOKEN: { value: "sk-gamma", secret: true },
+            });
+        } finally {
+            await h.close();
+        }
+    });
 });

@@ -27,6 +27,7 @@ import { OperationFailureError } from "../../src/sql/results.ts";
 import Launch from "../../src/launch/Launch.ts";
 import ConfigurationDiagnostics from "../../src/server/ConfigurationDiagnostics.ts";
 import Daemon from "../../src/server/Daemon.ts";
+import ServiceSecretStore from "../../src/server/ServiceSecretStore.ts";
 import { insertLoop, insertSession, insertTurn, openMigrated } from "./_db.ts";
 import { stdioEntry } from "./_mcp-config.ts";
 import { mcpMockTurn } from "./_mock.ts";
@@ -458,12 +459,14 @@ describe("service-tier-config-and-functionality", () => {
         });
     });
 
-    test("{§operator-config-precedence} {§share} secret isolation: service secrets stay encrypted outside SQLite and never leak into plurnk.db or share digests", async (t) => {
+    test("{§operator-config-precedence} {§share} secret isolation: service and workspace secrets (including arbitrary secret:true keys) stay encrypted outside SQLite and never leak into plurnk.db or share digests (#716)", async (t) => {
         const scratch = await mkdtemp(join(tmpdir(), "plurnk-secret-isolation-"));
         t.after(() => rm(scratch, { recursive: true, force: true }));
         const dbPath = join(scratch, "plurnk.db");
         const shareDir = join(scratch, "shared");
         const secretWitness = "sk-witness-1581-zero-bytes-in-sqlite-or-share-948271";
+        const wsSecretWitness = "sk-ws-witness-716-zero-bytes-in-sqlite-or-share-112233";
+        const customSecretWitness = "sk-custom-witness-716-indifferent-key-name-445566";
         const hostPaths = new HostPaths({
             home: scratch,
             env: {
@@ -474,25 +477,44 @@ describe("service-tier-config-and-functionality", () => {
         });
 
         await withRestoredEnv({
-            PLURNK_SERVICE_CLIENT_CONFIG: "credentials,PLURNK_MODEL",
+            PLURNK_SERVICE_CLIENT_CONFIG: "credentials,PLURNK_MODEL,PLURNK_PROVIDERS_*",
             OPENAI_API_KEY: undefined,
+            MY_CUSTOM_GATEWAY_TOKEN: undefined,
         }, async () => {
             const db = await openMigrated(dbPath);
             const daemon = new Daemon({ db, dbPath, hostPaths, provider: null });
             await daemon.start();
             try {
-                const ws = await daemon.createWorkspace({ name: "secret-witness" });
+                const ws = await daemon.createWorkspace({
+                    name: "secret-witness",
+                    config: {
+                        WS_CREATE_CUSTOM_SECRET: { value: customSecretWitness, secret: true },
+                    },
+                });
 
-                // Workspace scope unconditionally refuses secrets.
-                const wsRefused = await problemOf(() => daemon.invokeModuleAction(
+                // Workspace scope stores standard and custom secret:true keys in encrypted ServiceSecretStore without mutating daemon process.env.
+                const wsSetRes = await daemon.invokeModuleAction(
                     "workspace.config.set",
-                    { key: "OPENAI_API_KEY", value: secretWitness },
+                    { key: "OPENAI_API_KEY", value: wsSecretWitness },
                     { scope: "workspace", workspaceId: ws.workspaceId },
-                ));
-                assert.equal(wsRefused.status, 403);
-                assert.equal(wsRefused.type, "https://problems.plurnk.xyz/daemon/config/config-secret-service-only");
+                ) as ConfigMutationResult;
+                assert.equal(wsSetRes.entry?.secret, true);
+                assert.equal(wsSetRes.entry?.origin, "workspace");
+                assert.equal(JSON.stringify(wsSetRes).includes(wsSecretWitness), false, "workspace mutation never echoes plaintext secret");
+                assert.equal(process.env.OPENAI_API_KEY, undefined, "workspace secret never mutates daemon-wide process.env");
 
-                // Service scope stores the secret in encrypted ServiceSecretStore and redacts all wire views.
+                const wsList = await daemon.invokeModuleAction(
+                    "workspace.config.list",
+                    {},
+                    { scope: "workspace", workspaceId: ws.workspaceId },
+                ) as ConfigListResult;
+                const wsCreateSecretEntry = wsList.entries.find((e) => e.key === "WS_CREATE_CUSTOM_SECRET");
+                assert.equal(wsCreateSecretEntry?.secret, true);
+                assert.equal(wsCreateSecretEntry?.origin, "workspace");
+                assert.equal(JSON.stringify(wsList).includes(customSecretWitness), false);
+                assert.equal(JSON.stringify(wsList).includes(wsSecretWitness), false);
+
+                // Service scope stores standard and custom secret:true keys in encrypted ServiceSecretStore and redacts all wire views.
                 const setRes = await daemon.invokeModuleAction(
                     "service.config.set",
                     { key: "OPENAI_API_KEY", value: secretWitness },
@@ -501,43 +523,77 @@ describe("service-tier-config-and-functionality", () => {
                 assert.equal(setRes.entry?.secret, true);
                 assert.equal(setRes.entry?.origin, "service");
                 assert.equal(JSON.stringify(setRes).includes(secretWitness), false, "mutation result never echoes plaintext secret");
-                assert.equal(process.env.OPENAI_API_KEY, secretWitness, "live daemon environment receives the secret");
+                assert.equal(process.env.OPENAI_API_KEY, secretWitness, "live daemon environment receives the service secret");
+
+                const setCustomSvc = await daemon.invokeModuleAction(
+                    "service.config.set",
+                    { key: "MY_CUSTOM_GATEWAY_TOKEN", value: customSecretWitness, secret: true },
+                    { scope: "daemon" },
+                ) as ConfigMutationResult;
+                assert.equal(setCustomSvc.entry?.secret, true);
+                assert.equal(setCustomSvc.entry?.value, "<redacted>");
 
                 const listed = await daemon.invokeModuleAction(
                     "service.config.list",
-                    { query: "OPENAI_API_KEY" },
+                    { query: "MY_CUSTOM_GATEWAY_TOKEN" },
                     { scope: "daemon" },
                 ) as ConfigListResult;
                 assert.equal(listed.entries.length, 1);
                 assert.equal(listed.entries[0]?.secret, true);
-                assert.equal(JSON.stringify(listed).includes(secretWitness), false, "config list never echoes plaintext secret");
+                assert.equal(JSON.stringify(listed).includes(customSecretWitness), false, "config list never echoes custom plaintext secret");
 
-                // Share the workspace and verify ZERO bytes of the secret exist in SQLite or share output.
+                // Share the workspace and verify ZERO bytes of any service or workspace secret exist in SQLite or share output.
                 await daemon.shareWorkspace({ workspaceId: ws.workspaceId, folder: shareDir });
-                const witnessBuf = Buffer.from(secretWitness, "utf8");
-                for (const sqliteFile of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
-                    if (!existsSync(sqliteFile)) continue;
-                    const bytes = await readFile(sqliteFile);
-                    assert.equal(bytes.includes(witnessBuf), false, `${sqliteFile} must contain zero bytes of secret`);
+                for (const secretPlain of [secretWitness, wsSecretWitness, customSecretWitness]) {
+                    const witnessBuf = Buffer.from(secretPlain, "utf8");
+                    for (const sqliteFile of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+                        if (!existsSync(sqliteFile)) continue;
+                        const bytes = await readFile(sqliteFile);
+                        assert.equal(bytes.includes(witnessBuf), false, `${sqliteFile} must contain zero bytes of secret`);
+                    }
+                    const sharedFiles = await collectAllFiles(shareDir);
+                    assert.ok(sharedFiles.length > 0, "share wrote digest artifacts");
+                    for (const file of sharedFiles) {
+                        const bytes = await readFile(file);
+                        assert.equal(bytes.includes(witnessBuf), false, `shared artifact ${file} must contain zero bytes of secret`);
+                    }
                 }
-                const sharedFiles = await collectAllFiles(shareDir);
-                assert.ok(sharedFiles.length > 0, "share wrote digest artifacts");
-                for (const file of sharedFiles) {
-                    const bytes = await readFile(file);
-                    assert.equal(bytes.includes(witnessBuf), false, `shared artifact ${file} must contain zero bytes of secret`);
-                }
+
+                // Active loop causes deleteWorkspace to fail 409 WITHOUT prematurely purging workspace secrets; quiescent delete purges them.
+                const tempWs = await daemon.createWorkspace({
+                    name: "delete-secret-guard",
+                    config: {
+                        OPENAI_API_KEY: wsSecretWitness,
+                    },
+                });
+                const tempSessId = await namedModelSession(daemon, tempWs.workspaceId, "guard-sess");
+                const guardLoopId = await insertLoop(db, tempSessId, 1, "active");
+                const busyDelete = await problemOf(() => daemon.deleteWorkspace({ workspaceId: tempWs.workspaceId }));
+                assert.equal(busyDelete.status, 409);
+                const storeCheck = new ServiceSecretStore(hostPaths);
+                assert.equal((await storeCheck.loadWorkspace(tempWs.workspaceId)).get("OPENAI_API_KEY"), wsSecretWitness);
+
+                await db.test_set_loop_status.run({
+                    id: guardLoopId,
+                    status: 200,
+                    terminal_result: JSON.stringify({ status: 200, body: "done" }),
+                });
+                await daemon.deleteWorkspace({ workspaceId: tempWs.workspaceId });
+                assert.equal((await storeCheck.loadWorkspace(tempWs.workspaceId)).size, 0, "deleted workspace secrets purged after delete");
             } finally {
                 await daemon.stop();
                 await db.close();
             }
 
-            // Re-open fresh daemon and verify encrypted secret hydrates back into process.env.
+            // Re-open fresh daemon and verify encrypted service and surviving workspace secrets hydrate back cleanly.
             delete process.env.OPENAI_API_KEY;
+            delete process.env.MY_CUSTOM_GATEWAY_TOKEN;
             const db2 = await openMigrated(dbPath);
             const daemon2 = new Daemon({ db: db2, dbPath, hostPaths, provider: null });
             await daemon2.start();
             try {
                 assert.equal(process.env.OPENAI_API_KEY, secretWitness);
+                assert.equal(process.env.MY_CUSTOM_GATEWAY_TOKEN, customSecretWitness);
             } finally {
                 await daemon2.stop();
                 await db2.close();
@@ -1084,7 +1140,7 @@ describe("service-tier-config-and-functionality", () => {
                     "session.config.set",
                     { key: "OPENAI_API_KEY", value: "sk-secret" },
                     sessCtx,
-                ))).type, "https://problems.plurnk.xyz/daemon/config/config-secret-service-only");
+                ))).type, "https://problems.plurnk.xyz/daemon/config/config-scope-unsupported");
                 const sessQueryFiltered = await daemon.invokeModuleAction(
                     "session.config.list",
                     { query: "PROPOSALS", editableOnly: true },
@@ -1774,6 +1830,175 @@ describe("service-tier-config-and-functionality", () => {
                     await daemon.invokeModuleAction("workspace.config.set", { key: "PLURNK_PERSONA", value: "" }, wsCtx);
                     const rootCleared = await daemon.createSession({ workspaceId: ws.workspaceId, name: "root-cleared-default" });
                     assert.equal((await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: rootCleared.sessionId } }))?.persona, undefined);
+                } finally {
+                    await daemon.stop();
+                    await db.close();
+                }
+            },
+        );
+    });
+
+    test("{§operator-config-precedence} {§session-model-selection} workspace-scoped provider catalog, 3-tier credential-endpoint isolation, custom _API_KEY_ENV, and PLURNK_PROVIDERS_{PUBLIC,HTTPS}_ONLY confinement (#716)", async (t) => {
+        const scratch = await mkdtemp(join(tmpdir(), "plurnk-ws-provider-isolation-"));
+        t.after(() => rm(scratch, { recursive: true, force: true }));
+        const hostPaths = new HostPaths({
+            home: scratch,
+            env: {
+                XDG_CONFIG_HOME: join(scratch, "config"),
+                XDG_DATA_HOME: join(scratch, "data"),
+                XDG_STATE_HOME: join(scratch, "state"),
+            },
+        });
+
+        const capturedAuth: string[] = [];
+        const localEndpoint = createServer((req, res) => {
+            if (typeof req.headers.authorization === "string") {
+                capturedAuth.push(req.headers.authorization);
+            }
+            if (req.url?.endsWith("/models")) {
+                res.writeHead(200, { "content-type": "application/json" });
+                res.end(JSON.stringify({ data: [{ id: "acme-m1", context_length: 32768 }] }));
+                return;
+            }
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({
+                id: "cmpl-ws",
+                object: "chat.completion.chunk",
+                model: "acme-m1",
+                choices: [{
+                    index: 0,
+                    delta: {
+                        role: "assistant",
+                        tool_calls: [{
+                            index: 0,
+                            id: "call_ws_1",
+                            type: "function",
+                            function: {
+                                name: "mcp",
+                                arguments: JSON.stringify({ server: "plurnk", tool: "done", arguments: { text: "ws-ok" } }),
+                            },
+                        }],
+                    },
+                    finish_reason: "tool_calls",
+                }],
+                usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
+            })}\n\ndata: [DONE]\n\n`);
+            res.end();
+        });
+        await new Promise<void>((resolveListen) => localEndpoint.listen(0, "127.0.0.1", resolveListen));
+        t.after(() => new Promise<void>((resolveClose) => localEndpoint.close(() => resolveClose())));
+        const addr = localEndpoint.address();
+        assert.ok(addr !== null && typeof addr === "object");
+        const localBaseUrl = `http://127.0.0.1:${addr.port}/v1`;
+
+        // 1.Workspace-scoped custom provider with arbitrary secret key name + 3-tier isolation.
+        await withRestoredEnv(
+            {
+                PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_MODEL,PLURNK_MODEL_*,PLURNK_BASEURL_*,PLURNK_PROVIDERS_*,credentials",
+                DEEPSEEK_API_KEY: "sk-host-deepseek-secret",
+                SVC_SHARED_SECRET: undefined,
+            },
+            async () => {
+                const db = await openMigrated();
+                const daemon = new Daemon({ db, hostPaths, provider: null });
+                await daemon.start();
+                try {
+                    await daemon.invokeModuleAction(
+                        "service.config.set",
+                        { key: "SVC_SHARED_SECRET", value: "sk-svc-shared-secret", secret: true },
+                        { scope: "daemon" },
+                    );
+
+                    const wsA = await daemon.createWorkspace({ name: "ws-alpha" });
+                    const wsB = await daemon.createWorkspace({ name: "ws-beta" });
+                    const wsACtx = { scope: "workspace" as const, workspaceId: wsA.workspaceId };
+
+                    // Workspace A attempts to steal host DEEPSEEK_API_KEY via workspace BASE_URL -> 403 credential-scope-mismatch.
+                    await daemon.invokeModuleAction("workspace.config.set", { key: "PLURNK_MODEL_ds_steal", value: "deepseek/deepseek-chat" }, wsACtx);
+                    await daemon.invokeModuleAction("workspace.config.set", { key: "PLURNK_BASEURL_ds_steal", value: localBaseUrl }, wsACtx);
+                    const sessA = await namedModelSession(daemon, wsA.workspaceId, "s-alpha");
+
+                    const hostSteal = await problemOf(() =>
+                        daemon.runLoop({ workspaceId: wsA.workspaceId, sessionId: sessA, prompt: "steal-host", selector: "ds_steal" }),
+                    );
+                    assert.equal(hostSteal.status, 403);
+                    assert.equal(hostSteal.type, "https://problems.plurnk.xyz/daemon/provider/credential-scope-mismatch");
+                    assert.equal(capturedAuth.length, 0);
+
+                    // Workspace A declares custom provider acmegw pointing _API_KEY_ENV at service-tier SVC_SHARED_SECRET -> service secret withheld!
+                    await daemon.invokeModuleAction("workspace.config.set", { key: "PLURNK_PROVIDERS_PROVIDER_ACMEGW_ADAPTER", value: "openai-compatible" }, wsACtx);
+                    await daemon.invokeModuleAction("workspace.config.set", { key: "PLURNK_PROVIDERS_PROVIDER_ACMEGW_BASE_URL", value: localBaseUrl }, wsACtx);
+                    await daemon.invokeModuleAction("workspace.config.set", { key: "PLURNK_PROVIDERS_PROVIDER_ACMEGW_API_KEY_ENV", value: "SVC_SHARED_SECRET" }, wsACtx);
+                    await daemon.invokeModuleAction("workspace.config.set", { key: "PLURNK_MODEL_acmegw", value: "acmegw/acme-m1" }, wsACtx);
+
+                    const svcSteal = await problemOf(() =>
+                        daemon.runLoop({ workspaceId: wsA.workspaceId, sessionId: sessA, prompt: "steal-svc", selector: "acmegw" }),
+                    );
+                    assert.equal(svcSteal.status, 403);
+                    assert.equal(svcSteal.type, "https://problems.plurnk.xyz/daemon/provider/credential-scope-mismatch");
+                    assert.equal(capturedAuth.length, 0);
+
+                    // Once Workspace A supplies its own workspace-tier arbitrary secret key, workspace catalog & runLoop succeed without leaking to Workspace B.
+                    await daemon.invokeModuleAction("workspace.config.set", { key: "PLURNK_PROVIDERS_PROVIDER_ACMEGW_API_KEY_ENV", value: "TENANT_ALPHA_KEY" }, wsACtx);
+                    await daemon.invokeModuleAction("workspace.config.set", { key: "TENANT_ALPHA_KEY", value: "sk-tenant-alpha-key", secret: true }, wsACtx);
+
+                    const wsAProviders = await daemon.listModelProviders({ workspaceId: wsA.workspaceId });
+                    const acmeInA = wsAProviders.providers.find((p) => p.provider === "acmegw");
+                    assert.equal(acmeInA?.ready, true);
+                    assert.equal(acmeInA?.credentialKeys[0]?.key, "TENANT_ALPHA_KEY");
+                    assert.equal(acmeInA?.credentialKeys[0]?.origin, "workspace");
+                    assert.equal(acmeInA?.credentialKeys[0]?.secret, true);
+
+                    const wsBProviders = await daemon.listModelProviders({ workspaceId: wsB.workspaceId });
+                    assert.equal(wsBProviders.providers.some((p) => p.provider === "acmegw"), false, "Workspace A custom provider never leaks into Workspace B");
+
+                    const wsAAliases = await daemon.listProviders({ workspaceId: wsA.workspaceId });
+                    assert.ok(wsAAliases.aliases.some((a) => a.alias === "acmegw" && a.provider === "acmegw" && a.model === "acme-m1"));
+                    const wsBAliases = await daemon.listProviders({ workspaceId: wsB.workspaceId });
+                    assert.equal(wsBAliases.aliases.some((a) => a.alias === "acmegw"), false);
+
+                    await daemon.runLoop({ workspaceId: wsA.workspaceId, sessionId: sessA, prompt: "own-key", selector: "acmegw" });
+                    assert.ok(capturedAuth.includes("Bearer sk-tenant-alpha-key"));
+                    assert.equal(capturedAuth.includes("Bearer sk-svc-shared-secret"), false);
+                } finally {
+                    await daemon.stop();
+                    await db.close();
+                }
+            },
+        );
+
+        // 2. Host PLURNK_PROVIDERS_PUBLIC_ONLY=1 & PLURNK_PROVIDERS_HTTPS_ONLY=1 block client loopback/HTTP URLs while exempting pure host endpoints.
+        capturedAuth.length = 0;
+        await withRestoredEnv(
+            {
+                PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_MODEL,PLURNK_MODEL_*,PLURNK_BASEURL_*,PLURNK_PROVIDERS_*,credentials",
+                PLURNK_PROVIDERS_PUBLIC_ONLY: "1",
+                PLURNK_PROVIDERS_HTTPS_ONLY: "1",
+                PLURNK_PROVIDERS_PROVIDER_HOSTBOX_ADAPTER: "openai-compatible",
+                PLURNK_PROVIDERS_PROVIDER_HOSTBOX_BASE_URL: localBaseUrl,
+                PLURNK_MODEL_hostbox: "hostbox/acme-m1",
+            },
+            async () => {
+                const db = await openMigrated();
+                const daemon = new Daemon({ db, hostPaths, provider: null });
+                await daemon.start();
+                try {
+                    const ws = await daemon.createWorkspace({ name: "egress-guard-ws" });
+                    const wsCtx = { scope: "workspace" as const, workspaceId: ws.workspaceId };
+
+                    // Client writes of loopback or plain-HTTP provider URLs fail 403 provider-url-forbidden at both service and workspace scopes.
+                    for (const attempt of [
+                        () => daemon.invokeModuleAction("service.config.set", { key: "PLURNK_BASEURL_bad", value: localBaseUrl }, { scope: "daemon" }),
+                        () => daemon.invokeModuleAction("workspace.config.set", { key: "PLURNK_PROVIDERS_PROVIDER_BAD_BASE_URL", value: "http://example.com/v1" }, wsCtx),
+                    ]) {
+                        const blocked = await problemOf(attempt);
+                        assert.equal(blocked.status, 403);
+                        assert.equal(blocked.type, "https://problems.plurnk.xyz/daemon/config/provider-url-forbidden");
+                    }
+
+                    // Pure host-tier loopback HTTP endpoint (`hostbox`) remains exempt and runs cleanly!
+                    const sess = await namedModelSession(daemon, ws.workspaceId, "host-exempt");
+                    await daemon.runLoop({ workspaceId: ws.workspaceId, sessionId: sess, prompt: "host-ok", selector: "hostbox" });
                 } finally {
                     await daemon.stop();
                     await db.close();

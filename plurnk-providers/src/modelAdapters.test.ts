@@ -1268,3 +1268,72 @@ test("{§provider-interface} {§provider-request-authority} bare outputSchema pr
         /supported only when callKind is 'bare'/u,
     );
 });
+
+test("{§model-fact-resolution} {§provider-configuration} custom providers bind arbitrary key names via _API_KEY_ENV while remaining keyless-ready on openai-compatible, and egress guards classify GuardBlockedError as 403 (#716)", async () => {
+    const {
+        assertProviderEgressTarget,
+        assertProviderEgressUrlSyntax,
+        providerEgressPolicyFromEnv,
+        providerFetchFromPolicy,
+    } = await import("./env.ts");
+    const { RETRYABLE_PROVIDER_KINDS, toProviderError } = await import("./errors.ts");
+
+    // 1. Keyless custom openai-compatible declaration invents zero credentials; _API_KEY_ENV binds any arbitrary key name.
+    const customEnvKeyless: NodeJS.ProcessEnv = {
+        PLURNK_PROVIDERS_PROVIDER_MY_GATEWAY_ADAPTER: "openai-compatible",
+        PLURNK_PROVIDERS_PROVIDER_MY_GATEWAY_BASE_URL: "https://gw.example.test/v1",
+    };
+    assert.deepEqual(providerReadiness("my-gateway", customEnvKeyless), { ready: true, causes: [] });
+    assert.deepEqual(providerCredentialSpecs("my-gateway", customEnvKeyless), {
+        credentialKeys: [],
+        baseUrlKey: "PLURNK_PROVIDERS_PROVIDER_MY_GATEWAY_BASE_URL",
+    });
+
+    const customEnvKeyed: NodeJS.ProcessEnv = {
+        ...customEnvKeyless,
+        PLURNK_PROVIDERS_PROVIDER_MY_GATEWAY_API_KEY_ENV: "ARBITRARY_TENANT_TOKEN",
+    };
+    assert.deepEqual(providerReadiness("my-gateway", customEnvKeyed), {
+        ready: false,
+        causes: [{ kind: "credential", alternatives: [["ARBITRARY_TENANT_TOKEN"]] }],
+    });
+    assert.deepEqual(providerCredentialSpecs("my-gateway", customEnvKeyed), {
+        credentialKeys: ["ARBITRARY_TENANT_TOKEN"],
+        baseUrlKey: "PLURNK_PROVIDERS_PROVIDER_MY_GATEWAY_BASE_URL",
+    });
+    const resolvedKeyed = resolveCompatibleEndpoint("my-gateway", {
+        ...customEnvKeyed,
+        ARBITRARY_TENANT_TOKEN: "sk-arbitrary-custom-gw",
+    });
+    assert.equal(resolvedKeyed.headers.Authorization, "Bearer sk-arbitrary-custom-gw");
+
+    // 2. Egress policy parsing, URL syntax guard, and fetch guard -> 403 non-retryable ProviderError.
+    assert.deepEqual(providerEgressPolicyFromEnv({}, "my-gateway"), { publicOnly: false, httpsOnly: false });
+    assert.deepEqual(providerEgressPolicyFromEnv({
+        PLURNK_PROVIDERS_PUBLIC_ONLY: "1",
+        PLURNK_PROVIDERS_HTTPS_ONLY: "1",
+    }, "my-gateway"), { publicOnly: true, httpsOnly: true });
+    assert.throws(
+        () => providerEgressPolicyFromEnv({ PLURNK_PROVIDERS_PUBLIC_ONLY: "yes" }, "my-gateway"),
+        /PLURNK_PROVIDERS_PUBLIC_ONLY must be "0" or "1"/u,
+    );
+
+    const strictPolicy = { publicOnly: true, httpsOnly: true };
+    const isForbiddenProviderError = (err: unknown): boolean => {
+        const pe = toProviderError(err, "provider:my-gateway");
+        return pe.kind === "unauthorized" && pe.status === 403 && !RETRYABLE_PROVIDER_KINDS.has(pe.kind);
+    };
+    assert.throws(
+        () => assertProviderEgressUrlSyntax("http://example.com/v1", strictPolicy, "my-gateway"),
+        isForbiddenProviderError,
+    );
+    await assert.rejects(
+        () => assertProviderEgressTarget("https://127.0.0.1:8443/v1", strictPolicy, "my-gateway"),
+        isForbiddenProviderError,
+    );
+    const guardedFetch = providerFetchFromPolicy(strictPolicy, "my-gateway");
+    await assert.rejects(
+        () => guardedFetch("https://127.0.0.1:8443/v1/models"),
+        isForbiddenProviderError,
+    );
+});

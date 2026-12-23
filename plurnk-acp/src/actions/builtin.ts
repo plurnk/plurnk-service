@@ -24,6 +24,7 @@ import {
     satisfiesCapabilityScope,
     sessionAllowsFiles,
     type ExteriorActorInput,
+    type ModelCatalogQuery,
     type PlurnkStatement,
     type SessionCapabilityScope,
 } from "@plurnk/plurnk-contracts";
@@ -128,6 +129,45 @@ export const resolveActionTarget = async (
         hasSession: session !== null,
         sessionCapabilityScope: session?.capabilityScope ?? null,
     };
+};
+
+const resolveOptionalModelsWorkspace = async (
+    seam: ApplicationPort,
+    params: Record<string, unknown>,
+    peer: AcpPeer | undefined,
+    verifiedScopes: readonly string[] | undefined,
+    requireGlobalAcpWhenUnscoped: boolean,
+): Promise<number | undefined> => {
+    const peerCaps = evaluatePeerCapabilities(seam, verifiedScopes);
+    const explicitWsId = typeof params.workspaceId === "number" ? params.workspaceId : undefined;
+    const workspaceHint = typeof params.workspace === "string" && params.workspace.trim().length > 0
+        ? params.workspace.trim()
+        : undefined;
+    if (explicitWsId !== undefined || workspaceHint !== undefined) {
+        const ws = await resolveWorkspace(seam, undefined, explicitWsId, workspaceHint, false);
+        assertPeerWorkspaceCeiling(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(ws.workspaceId, ws.workspaceName),
+        );
+        return ws.workspaceId;
+    }
+    if (!peerCaps.acp && !peerCaps.fullAuthority && !peerCaps.sessionAll) {
+        if (requireGlobalAcpWhenUnscoped) {
+            throwAcpInsufficientScope(["acp"]);
+        }
+        const firstBound = [...(peer?.sessions.values() ?? [])][0];
+        if (firstBound !== undefined) {
+            assertPeerWorkspaceCeiling(
+                seam,
+                verifiedScopes,
+                workspaceScopeTarget(firstBound.workspaceId, firstBound.workspaceName),
+            );
+            return firstBound.workspaceId;
+        }
+        throwAcpInsufficientScope(["acp", "session"]);
+    }
+    return undefined;
 };
 
 export const dispatchBuiltinAction = async (args: {
@@ -239,11 +279,18 @@ export const dispatchBuiltinAction = async (args: {
     }
 
     if (kind === "workspace.create") {
-        let config: Record<string, string> | undefined;
+        let config: Record<string, string | { readonly value: string; readonly secret?: boolean }> | undefined;
         if (isRecord(params.config)) {
             config = {};
             for (const [key, value] of Object.entries(params.config)) {
-                if (typeof value === "string") config[key] = value;
+                if (typeof value === "string") {
+                    config[key] = value;
+                } else if (isRecord(value) && typeof value.value === "string") {
+                    config[key] = {
+                        value: value.value,
+                        ...(typeof value.secret === "boolean" ? { secret: value.secret } : {}),
+                    };
+                }
             }
         }
         return {
@@ -282,6 +329,7 @@ export const dispatchBuiltinAction = async (args: {
     }
 
     if (kind === "models.list") {
+        const workspaceId = await resolveOptionalModelsWorkspace(seam, params, peer, verifiedScopes, false);
         const availability =
             params.availability === "configured" || params.availability === "all"
                 ? params.availability
@@ -295,18 +343,22 @@ export const dispatchBuiltinAction = async (args: {
             || params.sort === "context-desc"
                 ? params.sort
                 : undefined;
+        const query: ModelCatalogQuery = {
+            ...(typeof params.search === "string" ? { search: params.search } : {}),
+            ...(typeof params.provider === "string" ? { provider: params.provider } : {}),
+            ...(availability !== undefined ? { availability } : {}),
+            ...(typeof params.minInputPer1M === "number" ? { minInputPer1M: params.minInputPer1M } : {}),
+            ...(typeof params.maxInputPer1M === "number" ? { maxInputPer1M: params.maxInputPer1M } : {}),
+            ...(sort !== undefined ? { sort } : {}),
+            ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
+            ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+        };
         return {
             handled: true,
-            result: seam.listModels({
-                ...(typeof params.search === "string" ? { search: params.search } : {}),
-                ...(typeof params.provider === "string" ? { provider: params.provider } : {}),
-                ...(availability !== undefined ? { availability } : {}),
-                ...(typeof params.minInputPer1M === "number" ? { minInputPer1M: params.minInputPer1M } : {}),
-                ...(typeof params.maxInputPer1M === "number" ? { maxInputPer1M: params.maxInputPer1M } : {}),
-                ...(sort !== undefined ? { sort } : {}),
-                ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
-                ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
-            }),
+            result: await seam.listModels(
+                query,
+                workspaceId === undefined ? undefined : { workspaceId },
+            ),
         };
     }
 
@@ -314,7 +366,13 @@ export const dispatchBuiltinAction = async (args: {
         if (typeof seam.listModelProviders !== "function") {
             throw RequestError.internalError({ detail: "models.providers is not supported by this daemon." });
         }
-        return { handled: true, result: await seam.listModelProviders() };
+        const workspaceId = await resolveOptionalModelsWorkspace(seam, params, peer, verifiedScopes, true);
+        return {
+            handled: true,
+            result: await seam.listModelProviders(
+                workspaceId === undefined ? undefined : { workspaceId },
+            ),
+        };
     }
 
     if (kind === "service.quiescence") {
@@ -633,6 +691,17 @@ export const dispatchBuiltinAction = async (args: {
             if (typeof seam.writeWorkspaceFile !== "function") {
                 throw RequestError.internalError({ detail: "workspace.files.write is not supported by this daemon." });
             }
+            const isDirectory = params.directory === true;
+            if (!isDirectory && typeof params.content !== "string") {
+                const problem = Problems.create(
+                    "acp",
+                    "arguments-invalid",
+                    400,
+                    "Action 'workspace.files.write' rejected parameters. Property 'content' is required unless 'directory' is true.",
+                    { retryable: false },
+                );
+                throw new RequestError(-32602, problem.detail, { ...problem, problem });
+            }
             const expectedRevision = isRecord(params.expectedRevision)
                 ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
                 : undefined;
@@ -642,6 +711,7 @@ export const dispatchBuiltinAction = async (args: {
                     workspaceId,
                     path: typeof params.path === "string" ? params.path : "",
                     content: typeof params.content === "string" ? params.content : "",
+                    ...(typeof params.directory === "boolean" ? { directory: params.directory } : {}),
                     ...(expectedRevision === undefined ? {} : { expectedRevision }),
                     ...(typeof params.createOnly === "boolean" ? { createOnly: params.createOnly } : {}),
                     ...actorExt,

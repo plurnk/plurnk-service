@@ -45,6 +45,7 @@ export default class ServiceHelp {
   --days=<n>                   calendar window in days (1..366) for usage (default: PLURNK_SERVICE_USAGE_DAYS)
   --tz=<iana>                  IANA time zone or UTC for usage daily bucketing (default: host local)
   --force                      overwrite an existing backup <dest.db>
+  --secret                     encrypt any config set value in config-secrets.enc outside plurnk.db
   --requiem                    add the forensic interview during share (calls a model)
   --json                       emit JSON for config, config show, usage, backup, and host-cache
   -v, --version                show executable provenance

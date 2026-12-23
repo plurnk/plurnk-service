@@ -398,10 +398,11 @@ export default class Service {
         return true;
     }
 
-    static #configSet(key: string, rawValue: string | undefined): Promise<void> {
+    static #configSet(key: string, rawValue: string | undefined, secret?: boolean): Promise<void> {
         return runConfigSet({
             key,
             rawValue,
+            ...(secret === undefined ? {} : { secret }),
             cascade: Service.#cascade,
             hostPaths: Service.#hostPaths,
             dbPath: Service.#databasePath(),
@@ -956,6 +957,7 @@ export default class Service {
                 days: { type: "string" },
                 tz: { type: "string" },
                 force: { type: "boolean" },
+                secret: { type: "boolean" },
                 json: { type: "boolean" },
                 workspace: { type: "string" },
                 requiem: { type: "boolean" },
@@ -1070,11 +1072,11 @@ export default class Service {
             name = action === null ? "config" : `config ${action}`;
             if (action === "set") {
                 if (positionals.length < 3 || positionals.length > 4) {
-                    Service.#die(64, "usage: plurnk-service config set <KEY> [<VALUE>]");
+                    Service.#die(64, "usage: plurnk-service config set [--secret] <KEY> [<VALUE>]");
                 }
                 const key = positionals[2];
                 const rawValue = positionals.length === 4 ? positionals[3] : undefined;
-                handler = () => Service.#configSet(key, rawValue);
+                handler = () => Service.#configSet(key, rawValue, values.secret === true ? true : undefined);
             } else if (action === "unset") {
                 if (positionals.length !== 3) {
                     Service.#die(64, "usage: plurnk-service config unset <KEY>");
