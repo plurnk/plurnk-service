@@ -9,7 +9,7 @@ import {
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
 import { Problems, type ApplicationDaemonPolicy, type HttpModuleSurface } from "@plurnk/plurnk-contracts";
-import { WsConstructor, createAcpClient, createHarness } from "../test/harness.ts";
+import { WsConstructor, createAcpClient, createHarness, waitFor } from "../test/harness.ts";
 
 describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-acp project-root confinement", { concurrency: true }, () => {
     for (const mode of ["unrestricted", "confined", "none"] as const) {
@@ -229,7 +229,7 @@ describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-ac
                     handle: "alice",
                     name: "Alice Smith",
                 });
-                await new Promise((r) => setTimeout(r, 30));
+                await waitFor(() => structuredUpdates.some((u) => u.sessionUpdate === "agent_message_chunk"));
                 const agentReply = structuredUpdates.find((u) => u.sessionUpdate === "agent_message_chunk");
                 const agentReplyMeta = (agentReply?._meta as {
                     plurnk?: {
@@ -266,7 +266,7 @@ describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-ac
                         },
                     },
                 });
-                await new Promise((r) => setTimeout(r, 30));
+                await waitFor(() => structuredUpdates.some((u) => u.sessionUpdate === "agent_message_chunk"));
                 const renamedReply = structuredUpdates.find((u) => u.sessionUpdate === "agent_message_chunk");
                 const renamedReplyMeta = (renamedReply?._meta as {
                     plurnk?: { actor?: string; actorProfile?: { id?: string; handle?: string; name?: string } };
@@ -284,6 +284,7 @@ describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-ac
                     cwd: "/workspace/alpha",
                     replayFrom: { type: "start" },
                 });
+                await waitFor(() => structuredUpdates.some((u) => u.sessionUpdate === "replay_complete"));
                 const replayedAgentReplies = structuredUpdates
                     .filter((u) => u.sessionUpdate === "agent_message_chunk")
                     .map((u) => (u._meta as { plurnk?: { actor?: string; actorProfile?: { id?: string; handle?: string } } } | undefined)?.plurnk)

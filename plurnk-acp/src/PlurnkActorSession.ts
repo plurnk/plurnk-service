@@ -1031,11 +1031,13 @@ export class PlurnkActorSession {
             this.#notifyActorState(profile.id);
         }
 
+        let sessionOpenedForTurn = false;
         try {
             if (this.#client.hibernating !== null) {
                 await this.#client.wake();
             }
             const targetSessionId = await this.open();
+            sessionOpenedForTurn = true;
             const plurnkMeta: Record<string, unknown> = {
                 messageId,
                 ...(shouldDelegateActor
@@ -1051,12 +1053,15 @@ export class PlurnkActorSession {
                 ...(options.reply !== undefined ? { reply: options.reply } : {}),
                 ...(options.wake !== undefined ? { wake: options.wake } : {}),
             };
-            const promptRes = await this.#client.prompt({
-                sessionId: targetSessionId,
-                ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
-                prompt: blocks,
-                _meta: { plurnk: plurnkMeta },
-            });
+            const promptRes = await this.#client.prompt(
+                {
+                    sessionId: targetSessionId,
+                    idempotencyKey: options.idempotencyKey ?? messageId,
+                    prompt: blocks,
+                    _meta: { plurnk: plurnkMeta },
+                },
+                { retryOnMidFlightAbort: false },
+            );
             const resPlurnk = extractPlurnkRecord(promptRes._meta);
             pending.admittedLoopId = typeof resPlurnk?.loopId === "number" ? resPlurnk.loopId : null;
             if (typeof resPlurnk?.resource === "string") {
@@ -1099,6 +1104,28 @@ export class PlurnkActorSession {
             }
             return await pending.promise;
         } catch (err) {
+            if (sessionOpenedForTurn && !this.#client.connected) {
+                this.#sessionLifecycle = this.#client.hibernating !== null ? "hibernating" : "disconnected";
+                this.#openMessages = [];
+                this.#pendingChunks.clear();
+                if (!settled) {
+                    const disconnectProblem = Problems.create(
+                        "acp",
+                        "connection-disconnected",
+                        503,
+                        "ACP connection disconnected before turn completed.",
+                        { retryable: true },
+                    );
+                    const disconnectError = Object.assign(new Error(disconnectProblem.detail), {
+                        problem: disconnectProblem,
+                    });
+                    pending.reject(disconnectError);
+                    this.#broadcastAllActorStates();
+                    throw disconnectError;
+                }
+                this.#broadcastAllActorStates();
+                return await pending.promise;
+            }
             pending.reject(err);
             throw err;
         }

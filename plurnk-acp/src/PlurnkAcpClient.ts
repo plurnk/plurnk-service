@@ -1237,7 +1237,7 @@ export class PlurnkAcpClient {
 
     async #withAutoReconnect<T>(
         fn: (conn: ClientConnection) => Promise<T>,
-        options?: { readonly excludeSessionId?: string },
+        options?: { readonly excludeSessionId?: string; readonly retryOnMidFlightAbort?: boolean },
     ): Promise<T> {
         const conn = await this.#ensureConnection(options);
         let updatesDuringCall = 0;
@@ -1247,6 +1247,9 @@ export class PlurnkAcpClient {
         try {
             return await fn(conn);
         } catch (err) {
+            if (options?.retryOnMidFlightAbort === false && conn.signal.aborted) {
+                throw err;
+            }
             const classification = classifyPreFlightDisconnect(err, conn.signal);
             const isStalePreFlight = updatesDuringCall === 0 && classification.staleConnection;
             if (!isStalePreFlight || this.#explicitlyClosed) {
@@ -1521,9 +1524,13 @@ export class PlurnkAcpClient {
         );
     }
 
-    async prompt(params: PromptRequest): Promise<PromptResponse> {
-        return await this.#withAutoReconnect((conn) =>
-            conn.agent.request(methods.agent.session.prompt, params),
+    async prompt(
+        params: PromptRequest,
+        options?: { readonly retryOnMidFlightAbort?: boolean },
+    ): Promise<PromptResponse> {
+        return await this.#withAutoReconnect(
+            (conn) => conn.agent.request(methods.agent.session.prompt, params),
+            options,
         );
     }
 
