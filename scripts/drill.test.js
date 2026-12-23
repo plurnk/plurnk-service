@@ -217,9 +217,9 @@ describe("drill parallelism — the host's, shared by work", () => {
             scripts: { "test:unit": `node ${hangScript}` },
         }, null, 4));
 
-        const result = await runLane(fixture, "test:unit", 1, 250);
+        const result = await runLane(fixture, "test:unit", 1, 2_000);
         assert.equal(result.code, 124);
-        assert.match(result.out, /timed out after 250ms; killing lane process group/u);
+        assert.match(result.out, /timed out after 2000ms; killing lane process group/u);
         const grandchildPid = Number(readFileSync(pidFile, "utf8").trim());
         assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
         assert.throws(() => process.kill(grandchildPid, 0), { code: "ESRCH" });
