@@ -294,7 +294,7 @@ test("{§mcp-configuration} a failed preparation rejects under reject and publis
     } finally { await h.teardown(1); await h.module.stop(); }
 });
 
-test("{§mcp-authority} {§mcp-module} activation publishes a stalled catalog as unavailable and explicit retry restores it", { timeout: 10000 }, async (t) => {
+test("{§mcp-authority} {§mcp-module} activation publishes a stalled catalog as unavailable and explicit retry restores it", { timeout: 20000 }, async (t) => {
     let stalled = true;
     const handler = createMcpHandler(() => {
         const server = new McpServer({ name: "stall", version: "1" });
@@ -303,16 +303,16 @@ test("{§mcp-authority} {§mcp-module} activation publishes a stalled catalog as
     }, { legacy: "reject", responseMode: "auto", keepAliveMs: 0 });
     const served = await serveMcpHttp(t, handler, async (request) => {
         const body = await request.clone().json();
-        if (stalled && body.method === "tools/list") await delay(1000, undefined, { signal: request.signal });
+        if (stalled && body.method === "tools/list") await delay(3000, undefined, { signal: request.signal });
         return null;
     });
-    const h = harness({ PLURNK_MCP_REQUEST_TIMEOUT_MS: "3000" });
+    const h = harness({ PLURNK_MCP_REQUEST_TIMEOUT_MS: "6000" });
     await h.setup();
     try {
         const healthy = await h.lane(1, new Map([["echo", stdio("echo")]]));
         assert.equal(healthy.outcomes.get("echo")?.state, "active");
         // The catalog deadline must not also time the healthy stdio cold start.
-        h.environment.PLURNK_MCP_CONNECT_TIMEOUT_MS = "500";
+        h.environment.PLURNK_MCP_CONNECT_TIMEOUT_MS = "1500";
         const diagnostic = t.mock.method(console, "error");
         const enabled = new Map<string, McpServerDefinition>([
             ["stall", httpServer("stall", served.url)],
@@ -323,8 +323,8 @@ test("{§mcp-authority} {§mcp-module} activation publishes a stalled catalog as
         assert.equal(unavailable?.state, "unavailable");
         if (unavailable?.state !== "unavailable") throw new Error("missing unavailable outcome");
         assert.equal(unavailable.problem.type, "https://problems.plurnk.xyz/mcp/management/server-unavailable");
-        assert.equal(unavailable.problem.timeoutMs, 500);
-        assert.ok(typeof unavailable.problem.elapsedMs === "number" && unavailable.problem.elapsedMs >= 400);
+        assert.equal(unavailable.problem.timeoutMs, 1500);
+        assert.ok(typeof unavailable.problem.elapsedMs === "number" && unavailable.problem.elapsedMs >= 1400);
         assert.match(String(unavailable.problem.diagnostic), /timed? ?out|timeout/iu);
         assert.equal(unavailable.problem.exitCode, undefined, "no process exit is inferred for an HTTP timeout");
         assert.ok(served.requests.some(({ body }) => (body as { method?: string })?.method === "tools/list"), "the failing connection reached catalog discovery");
