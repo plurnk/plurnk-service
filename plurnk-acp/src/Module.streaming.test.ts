@@ -347,7 +347,15 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
 
                 await waitFor(
                     () =>
-                        updates.some((u) => u.sessionUpdate === "usage_update") &&
+                        updates.some(
+                            (u) =>
+                                SessionUpdate.isUsageUpdate(u) &&
+                                (
+                                    u._meta as
+                                        | { plurnk?: { budget?: { curationWeight?: unknown } } }
+                                        | undefined
+                                )?.plurnk?.budget?.curationWeight === 420,
+                        ) &&
                         updates.some(
                             (u) =>
                                 u.sessionUpdate === "_plurnk_telemetry" &&
