@@ -1,6 +1,6 @@
 # @plurnk/plurnk-mimetypes-text-html
 
-`text/html` (`.html`, `.htm`) and `application/xhtml+xml` (`.xhtml`) handler built on `parse5`, `xpath` / `@xmldom/xmldom`, `@mozilla/readability`, and `linkedom`, configured by `PLURNK_MIMETYPES_HTML_WRAP_COLUMNS` (`100` default; `0` disables wrapping; [`.env.defaults`](.env.defaults), [`SPEC.md`](SPEC.md)).
+`text/html` (`.html`, `.htm`) and `application/xhtml+xml` (`.xhtml`) handler built on `parse5`, `xpath` / `@xmldom/xmldom`, `@mozilla/readability`, and `jsdom`, configured by `PLURNK_MIMETYPES_HTML_WRAP_COLUMNS` (`100` default; `0` disables wrapping; [`.env.defaults`](.env.defaults), [`SPEC.md`](SPEC.md)).
 
 | Hook | Projection |
 | --- | --- |

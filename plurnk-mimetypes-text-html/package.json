@@ -1,7 +1,7 @@
 {
     "name": "@plurnk/plurnk-mimetypes-text-html",
     "version": "14.2.0",
-    "description": "text/html and application/xhtml+xml mimetype handler for plurnk-service. Structural extraction via parse5; readable markdown (content channel) via Readability + an owned serializer over linkedom.",
+    "description": "text/html and application/xhtml+xml mimetype handler for plurnk-service. Structural extraction via parse5; readable markdown (content channel) via Readability + an owned serializer over jsdom.",
     "keywords": [
         "plurnk",
         "mimetype",
@@ -65,10 +65,12 @@
         "@mozilla/readability": "^0.6.0",
         "@plurnk/plurnk-meta": "^14.2.0",
         "@xmldom/xmldom": "^0.9.12",
-        "linkedom": "^0.18.15",
+        "jsdom": "^31.3.0",
         "parse5": "^8.1.1"
     },
-    "devDependencies": {},
+    "devDependencies": {
+        "@types/jsdom": "^30.0.0"
+    },
     "peerDependencies": {
         "@plurnk/plurnk-mimetypes": "^14.0.0"
     },

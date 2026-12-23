@@ -1,4 +1,4 @@
-// Markdown serialization over the linkedom DOM already in hand (#344). Input is
+// Markdown serialization over the DOM already in hand (#344). Input is
 // always Readability article output or the noise-stripped body, a small closed
 // tag set; unknown elements flatten to their children. Tables serialize as pipe
 // tables.

@@ -4,7 +4,9 @@
 
 ### Patch Changes
 
-- @plurnk/plurnk-meta@14.2.0
+- Adopt `parse5`-backed `jsdom` (`^31.3.0`) for inert HTML-to-Markdown Readability DOM extraction (`#719`).
+- Updated dependencies
+  - @plurnk/plurnk-meta@14.2.0
 
 ## 14.1.0
 
