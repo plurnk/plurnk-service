@@ -1,4 +1,4 @@
-import { JSDOM } from "jsdom";
+import { JSDOM, VirtualConsole } from "jsdom";
 import { Readability } from "@mozilla/readability";
 import { domToMarkdown } from "./domToMarkdown.ts";
 import { wrapMarkdown } from "./wrapMarkdown.ts";
@@ -11,15 +11,17 @@ import { wrapMarkdown } from "./wrapMarkdown.ts";
 export function htmlToMarkdown(html: string): string | undefined {
     if (html.trim().length === 0) return undefined;
 
-    const dom = new JSDOM(html);
+    // {§html-readable-text}: inert window (no scripts, no resource loads) whose
+    // console is discarded, so a fetched page's malformed CSS never reaches the
+    // daemon's stderr.
+    const dom = new JSDOM(html, { virtualConsole: new VirtualConsole() });
     try {
         const { document } = dom.window;
-        if (document.documentElement === null) return undefined;
 
         // Readability mutates the document it walks; hand it a clone so the
-        // original stays intact for the body fallback below. Real-world fragments
-        // (unbalanced template partials — #449) can crash its heuristics mid-walk;
-        // a crash means "no article here", never a failed projection.
+        // original stays intact for the body fallback below. Its heuristics are
+        // third-party code over hostile input: a throw means "no article here",
+        // never a failed projection.
         let articleHtml: string | null | undefined;
         try {
             // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a cloned document is a document; Readability types its input by the browser's Document
@@ -34,18 +36,14 @@ export function htmlToMarkdown(html: string): string | undefined {
             articleHtml = readableBody(document);
         }
 
-        const articleDom = new JSDOM(`<html><body>${articleHtml}</body></html>`);
-        try {
-            const articleDocument = articleDom.window.document;
-            const articleRoot = articleDocument.body ?? articleDocument.documentElement;
-            let text = (articleRoot === null ? "" : domToMarkdown(articleRoot)).trim();
-            // Strip any residual HTML comments and tags to ensure zero raw markup leaks into the body
-            text = text.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]+>/g, "");
-            const markdown = wrapMarkdown(text.trim());
-            return markdown.length === 0 ? undefined : markdown;
-        } finally {
-            articleDom.window.close();
-        }
+        // Parse the chosen HTML as a body fragment in the same window.
+        const articleRoot = document.createElement("body");
+        articleRoot.innerHTML = articleHtml;
+        let text = domToMarkdown(articleRoot).trim();
+        // Strip any residual HTML comments and tags to ensure zero raw markup leaks into the body
+        text = text.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]+>/g, "");
+        const markdown = wrapMarkdown(text.trim());
+        return markdown.length === 0 ? undefined : markdown;
     } finally {
         dom.window.close();
     }
@@ -53,12 +51,9 @@ export function htmlToMarkdown(html: string): string | undefined {
 
 // The readable body with noise removed: script/style/noscript/template carry no
 // reading content but dominate app-shell byte weight — dropping them is what
-// keeps serialization proportional to real text, not
-// raw page size. Falls to the document element for unwrapped fragments.
+// keeps serialization proportional to real text, not raw page size. Head-only
+// content (a lone <title>) is not reading content.
 function readableBody(document: Document): string {
-    const el = document.documentElement;
-    if (el === null) return "";
-    for (const node of el.querySelectorAll("script, style, noscript, template")) node.remove();
-    const bodyHtml = document.body?.innerHTML ?? "";
-    return bodyHtml.trim().length > 0 ? bodyHtml : el.innerHTML;
+    for (const node of document.querySelectorAll("script, style, noscript, template")) node.remove();
+    return document.body?.innerHTML ?? "";
 }

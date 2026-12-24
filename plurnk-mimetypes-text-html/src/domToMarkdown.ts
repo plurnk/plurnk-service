@@ -24,6 +24,21 @@ const escapeLineStarts = (block: string): string =>
 
 const collapse = (text: string): string => text.replace(/\s+/g, " ");
 
+// {§html-readable-text}: a mark wraps only its non-blank core; the whitespace at
+// its edges stays outside the delimiters so adjacent words never fuse
+// (`foo<em> bar</em>` is `foo *bar*`, not `foo*bar*`).
+const marked = (body: string, open: string, close: string = open): string => {
+    const core = body.trim();
+    const lead = /^\s*/.exec(body)?.[0] ?? "";
+    if (core.length === 0) return lead;
+    const trail = /\s*$/.exec(body)?.[0] ?? "";
+    return `${lead}${open}${core}${close}${trail}`;
+};
+
+// Concatenate inline runs without doubling the single space a boundary already carries.
+const join = (left: string, right: string): string =>
+    left.endsWith(" ") && right.startsWith(" ") ? left + right.slice(1) : left + right;
+
 // A code span wrapped in one more backtick than its longest interior run.
 const codeSpan = (text: string): string => {
     const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
@@ -45,47 +60,35 @@ function inline(nodes: ArrayLike<AnyNode>): string {
     let out = "";
     for (const node of Array.from(nodes)) {
         if (node.nodeType === TEXT_NODE) {
-            out += escapeInline(collapse(node.nodeValue ?? ""));
+            out = join(out, escapeInline(collapse(node.nodeValue ?? "")));
             continue;
         }
         if (!isElement(node)) continue;
         const children = () => inline(node.childNodes);
         switch (node.tagName) {
-            case "STRONG": case "B": {
-                const body = children().trim();
-                out += body.length === 0 ? "" : `**${body}**`;
-                break;
-            }
-            case "EM": case "I": {
-                const body = children().trim();
-                out += body.length === 0 ? "" : `*${body}*`;
-                break;
-            }
-            case "DEL": case "S": case "STRIKE": {
-                const body = children().trim();
-                out += body.length === 0 ? "" : `~~${body}~~`;
-                break;
-            }
-            case "CODE": out += codeSpan(collapse(node.textContent ?? "")); break;
+            case "STRONG": case "B": out = join(out, marked(children(), "**")); break;
+            case "EM": case "I": out = join(out, marked(children(), "*")); break;
+            case "DEL": case "S": case "STRIKE": out = join(out, marked(children(), "~~")); break;
+            case "CODE": out = join(out, codeSpan(collapse(node.textContent ?? ""))); break;
             case "A": {
                 const href = node.getAttribute("href") ?? "";
                 const title = node.getAttribute("title");
                 const suffix = title === null || title.length === 0 ? "" : ` "${title.replace(/"/g, '\\"')}"`;
-                const body = children().trim();
-                out += href.length === 0 || href.startsWith("javascript:")
-                    ? body
-                    : `[${body.length === 0 ? href : body}](${href}${suffix})`;
+                const body = children();
+                if (href.length === 0 || href.startsWith("javascript:")) out = join(out, body);
+                else if (body.trim().length === 0) out = join(out, `[${href}](${href}${suffix})`);
+                else out = join(out, marked(body, "[", `](${href}${suffix})`));
                 break;
             }
             case "IMG": {
                 const alt = collapse(node.getAttribute("alt") ?? "").trim();
                 const src = node.getAttribute("src") ?? "";
-                if (src.length > 0 && !src.startsWith("data:")) out += `![${escapeInline(alt)}](${src})`;
+                if (src.length > 0 && !src.startsWith("data:")) out = join(out, `![${escapeInline(alt)}](${src})`);
                 break;
             }
             case "BR": out += "\n"; break;
             case "SCRIPT": case "STYLE": case "NOSCRIPT": case "TEMPLATE": break;
-            default: out += children();
+            default: out = join(out, children());
         }
     }
     return out;

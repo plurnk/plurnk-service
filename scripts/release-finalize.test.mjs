@@ -683,8 +683,8 @@ if (args[0] !== "audit") {
     await assert.rejects(exec(process.execPath, [gatesScript], { cwd, env }), /release:check/);
 });
 
-const OUT = { jsdom: { current: "31.2.0", latest: "31.3.0" } };
-const WAIVER = { reason: "32.0 drops required loose-fragment parsing", issue: "https://example.test/issues/500", lane: "mimetypes", whileLatest: "<32.0.0" };
+const OUT = { "example-dep": { current: "1.4.0", latest: "1.5.0" } };
+const WAIVER = { reason: "2.0 removes an API this workspace calls", issue: "https://example.test/issues/500", lane: "mimetypes", whileLatest: "<2.0.0" };
 
 describe("deps-preflight classify — fail on any unwaived update", () => {
     it("{§release-candidate-graph} passes a fresh tree (nothing outdated)", () => {
@@ -697,25 +697,25 @@ describe("deps-preflight classify — fail on any unwaived update", () => {
         const { blockers, excused } = classify(OUT, {}, [], new Set());
         assert.equal(excused.length, 0);
         assert.equal(blockers.length, 1);
-        assert.equal(blockers[0].name, "jsdom");
-        assert.equal(blockers[0].latest, "31.3.0");
+        assert.equal(blockers[0].name, "example-dep");
+        assert.equal(blockers[0].latest, "1.5.0");
     });
 
     it("{§release-candidate-graph} excuses an outdated package with a complete waiver", () => {
-        const { blockers, excused } = classify(OUT, { jsdom: WAIVER }, [], new Set());
+        const { blockers, excused } = classify(OUT, { "example-dep": WAIVER }, [], new Set());
         assert.equal(blockers.length, 0);
         assert.equal(excused.length, 1);
-        assert.equal(excused[0].name, "jsdom");
+        assert.equal(excused[0].name, "example-dep");
     });
 
     it("{§release-candidate-graph} blocks an incomplete waiver (missing issue)", () => {
-        const { blockers, excused } = classify(OUT, { jsdom: { reason: "later", lane: "mimetypes" } }, [], new Set());
+        const { blockers, excused } = classify(OUT, { "example-dep": { reason: "later", lane: "mimetypes" } }, [], new Set());
         assert.equal(excused.length, 0);
         assert.equal(blockers.length, 1);
     });
 
     it("{§release-candidate-graph} ownerVeto outranks a complete waiver — blocks and flags it vetoed", () => {
-        const { blockers, excused } = classify(OUT, { jsdom: WAIVER }, ["jsdom"], new Set());
+        const { blockers, excused } = classify(OUT, { "example-dep": WAIVER }, ["example-dep"], new Set());
         assert.equal(excused.length, 0);
         assert.equal(blockers.length, 1);
         assert.equal(blockers[0].vetoed, true);
