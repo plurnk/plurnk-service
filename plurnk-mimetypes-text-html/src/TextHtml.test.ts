@@ -3,6 +3,7 @@ import { htmlToMarkdown } from "./htmlToMarkdown.ts";
 import assert from "node:assert/strict";
 import TextHtml from "./TextHtml.ts";
 import { JSDOM } from "jsdom";
+import { Readability } from "@mozilla/readability";
 import { domToMarkdown } from "./domToMarkdown.ts";
 import { assertQueryEvidenceConformance } from "@plurnk/plurnk-mimetypes/conformance";
 import { TextCoordinates } from "@plurnk/plurnk-mimetypes";
@@ -320,9 +321,9 @@ describe("{§html-readable-text} deepJson is the parsed DOM as nested nodes", ()
     });
 });
 
-it("{§html-readable-text} an unbalanced template partial that crashes Readability still projects readable text", () => {
+it("{§html-readable-text} an unbalanced template partial still projects readable text", () => {
     // Verbatim member content from the corpus (scriggo test/compare header partial):
-    // stray closers and template actions walk Readability into a null tagName.
+    // stray closers and template actions inside an app shell with no article.
     const partial = "\n<header>\n\n  <div class=\"centered\">\n    <div class=\"search\">\n      <div id=\"search-panel\" class=\"panel\">\n        <div>\n          <input type=\"text\" name=\"keywords\" class=\"design-search-keywords\" placeholder=\"{Search...}\" size=\"15\">\n          <div class=\"search-button icon-search main-button\">\n          </div>\n          </form>\n        </div>\n      </div>\n    </div>\n\n    <div class=\"logo\">\n    </div>\n\n    <div class=\"cart\">\n      </a>\n      {{ render \"/partials/mini-cart.html\" }}\n    </div>\n  </div>\n\n</header>\n";
     const markdown = htmlToMarkdown(partial);
     assert.notEqual(markdown, undefined, "the noise-stripped body still reads");
@@ -504,6 +505,78 @@ test("{§html-readable-text} links carry titles; images carry alt; hr and headin
     assert.equal(md('<p><img src="/i.png" alt="a [b]"></p>'), "![a \\[b\\]](/i.png)");
     assert.equal(md("<hr>"), "---");
     assert.equal(md("<h3>Three</h3>"), "### Three");
+});
+
+test("{§html-readable-text} marks keep edge whitespace outside their delimiters so words never fuse", () => {
+    assert.equal(
+        md("<p>foo<em> bar</em>baz <strong>bold </strong>end <a href='https://x.example/'> link</a>!</p>"),
+        "foo *bar*baz **bold** end [link](https://x.example/)!",
+    );
+    assert.equal(md("<p>foo<em> </em>bar</p>"), "foo bar", "a blank mark leaves its separating space");
+    assert.equal(md("<p>foo <em> bar </em> baz</p>"), "foo *bar* baz", "boundary spaces never double");
+    assert.equal(md("<p>x<del> gone</del> <s>struck </s>y</p>"), "x ~~gone~~ ~~struck~~ y");
+});
+
+describe("{§html-readable-text} jsdom builds the spec tree the projection reads", () => {
+    it("{§html-readable-text} a leading <style> without head or body leaves the prose readable", () => {
+        assert.equal(
+            htmlToMarkdown("<style>body{color:red}p{margin:0}</style><p>First real paragraph of prose.</p><p>Second paragraph.</p>"),
+            "First real paragraph of prose.\n\nSecond paragraph.",
+        );
+    });
+
+    it("{§html-readable-text} bare text and loose fragments render as text", () => {
+        assert.equal(htmlToMarkdown("just some bare text with no tags"), "just some bare text with no tags");
+        assert.equal(htmlToMarkdown("<li>one</li><li>two</li><td>cell</td>"), "one\n\ntwo\n\ncell");
+    });
+
+    it("{§html-readable-text} nested anchors split into sibling links as the HTML parser builds them", () => {
+        assert.equal(
+            htmlToMarkdown('<p><a href="https://a.example/">outer <a href="https://b.example/">inner</a> tail</a></p>'),
+            "[outer](https://a.example/) [inner](https://b.example/) tail",
+        );
+    });
+
+    it("{§html-readable-text} <pre> drops its leading newline and code normalizes CRLF", () => {
+        assert.equal(htmlToMarkdown("<pre>\nline one\nline two</pre>"), "```\nline one\nline two\n```");
+        assert.equal(htmlToMarkdown("<pre><code>a\r\nb\r\n</code></pre>"), "```\na\nb\n```");
+    });
+
+    it("{§html-readable-text} absolute link URLs serialize per WHATWG; relative URLs stay as written", () => {
+        const markdown = htmlToMarkdown(
+            '<p><a href="HTTPS://EXAMPLE.COM:443/a/../b">x</a> <a href="https://example.com">y</a> <a href="/rel/../path">z</a> <a href="https://ex.example/Håkon">w</a></p>',
+        ) ?? "";
+        assert.ok(markdown.includes("[x](https://example.com/b)"), "scheme, host, default port, and dot segments canonicalize");
+        assert.ok(markdown.includes("[y](https://example.com/)"), "a bare origin gains its root path");
+        assert.ok(markdown.includes("[z](/rel/../path)"), "a relative URL has no base to resolve against");
+        assert.ok(markdown.includes("[w](https://ex.example/H%C3%A5kon)"), "non-ASCII path characters percent-encode");
+    });
+
+    it("{§html-readable-text} <template> content is inert and never renders", () => {
+        assert.equal(htmlToMarkdown("<div>visible</div><template><p>hidden template text</p></template>"), "visible");
+    });
+
+    it("{§html-readable-text} head-only and frameset documents have no readable projection", () => {
+        assert.equal(htmlToMarkdown("<html><head><title>Only Title</title></head><body></body></html>"), undefined);
+        assert.equal(htmlToMarkdown("<html><frameset><frame src='a.html'></frameset></html>"), undefined);
+    });
+
+    it("{§html-readable-text} a page's malformed CSS never reaches the process console", (t) => {
+        const calls: unknown[][] = [];
+        for (const method of ["error", "warn", "log", "info"] as const) {
+            t.mock.method(console, method, (...args: unknown[]) => { calls.push(args); });
+        }
+        assert.equal(htmlToMarkdown("<style>@@@ not css {{{</style><p>text after broken css</p>"), "text after broken css");
+        assert.deepEqual(calls, []);
+    });
+
+    it("{§html-readable-text} a Readability failure falls back to the noise-stripped body", (t) => {
+        t.mock.method(Readability.prototype, "parse", () => { throw new TypeError("heuristic walked into a null node"); });
+        assert.equal(
+            htmlToMarkdown("<script>track()</script><article><p>Body prose survives.</p></article>"),
+            "Body prose survives.",
+        );
+    });
 });
 }
 
