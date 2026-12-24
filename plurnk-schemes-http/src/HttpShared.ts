@@ -152,6 +152,34 @@ export const responseMimetype = (contentType: string | null): string => {
     }
 };
 
+const responseCharset = (contentType: string | null): string | undefined => {
+    if (contentType === null) return undefined;
+    try {
+        const charset = new MIMEType(contentType).params.get("charset")?.trim();
+        return charset === undefined || charset.length === 0 ? undefined : charset;
+    } catch {
+        return undefined;
+    }
+};
+
+// {§http-lifecycle} Decode HTTP text bodies using the WHATWG encoding declared
+// by Content-Type charset (replacement mode), falling back to UTF-8 when absent
+// or unrecognized.
+export const responseTextDecoder = (contentType: string | null): TextDecoder => {
+    const charset = responseCharset(contentType);
+    if (charset === undefined) return new TextDecoder();
+    try {
+        return new TextDecoder(charset);
+    } catch {
+        return new TextDecoder();
+    }
+};
+
+export const decodeResponseText = async (response: Response): Promise<string> => {
+    const bytes = await response.bytes();
+    return responseTextDecoder(response.headers.get("content-type")).decode(bytes);
+};
+
 const ERROR_DETAIL_LIMIT = "PLURNK_SCHEMES_HTTP_ERROR_DETAIL_LIMIT";
 
 export const errorDetail = new ErrorDetail(ERROR_DETAIL_LIMIT);
