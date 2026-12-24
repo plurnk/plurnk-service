@@ -114,6 +114,18 @@ describe("PlurnkParser MCP IR and statements", () => {
         const dottedDirect = singleStatement(PlurnkParser.lowerMcpCall({ name: "plurnk.read", arguments: { path: "README.md" } }));
         assert.deepEqual(PlurnkParser.toMcpCall(dottedDirect), { server: "plurnk", tool: "read", aside: "", arguments: { path: "README.md" } });
 
+        // {§reno}: an unslashed `(?i)` matcher reflects back as its canonical `/pattern/flags` (#1784)
+        const inlineFlags = singleStatement(PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: { server: "plurnk", tool: "find", aside: "", arguments: { path: "README.md", pattern: "(?i)gitea|forge" } },
+        }));
+        assert.deepEqual(PlurnkParser.toMcpCall(inlineFlags), {
+            server: "plurnk",
+            tool: "find",
+            aside: "",
+            arguments: { path: "README.md", pattern: "/gitea|forge/i" },
+        });
+
         const mcpPrefixed = singleStatement(PlurnkParser.lowerMcpCall(
             { name: "mcp__gitea__list_issues", arguments: { owner: "plurnk", repo: "plurnk-service" } },
             { executors: ["gitea"] },

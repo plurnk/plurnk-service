@@ -582,6 +582,25 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
         }
         return { dialect: "graph", raw: declNormalized };
     }
+    // {§parse-recovery} — on `find` and `read`, a matcher opening with a PCRE inline
+    // modifier group (`(?i)agy`, `(?i)gitea|forge`) is a regex written without slashes:
+    // no glob begins with `(?`, so the group lifts into flags and the regex reflects as
+    // canonical `/pattern/flags`.
+    if ((op === "find" || op === "read") && /^\(\?[ims]+\)./u.test(raw)) {
+        const inline = liftInlineFlags(normalizeRegexAnchors(raw), "");
+        try {
+            new RegExp(inline.pattern, inline.flags);
+            return { dialect: "regex", raw, pattern: inline.pattern, flags: inline.flags };
+        } catch {
+            const repaired = repairUnbalancedRegexDelimiters(inline.pattern);
+            if (repaired !== null) {
+                try {
+                    new RegExp(repaired, inline.flags);
+                    return { dialect: "regex", raw, pattern: repaired, flags: inline.flags };
+                } catch { /* fall through */ }
+            }
+        }
+    }
     if (
         (op === "find" || op === "read")
         && !/[*+?@!]\(/u.test(raw)

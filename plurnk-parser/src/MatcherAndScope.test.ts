@@ -130,6 +130,26 @@ describe("MatcherSyntax and ScopeSyntax", () => {
         assert.equal(parseMatcher("a || b", "find").dialect, "glob");
         assert.equal(parseMatcher("@(alpha|beta)", "find").dialect, "glob");
         assert.equal(parseMatcher("def zeros|def ones", "edit").dialect, "glob");
+
+        // Unslashed leading PCRE inline modifiers on `find`/`read` lift into flags and reflect as
+        // canonical `/pattern/flags`, with or without alternation; other ops keep `glob` (#1784)
+        assert.deepEqual(parseMatcher("(?i)agy", "find"), { dialect: "regex", raw: "(?i)agy", pattern: "agy", flags: "i" });
+        const inlineAlt = parseMatcher("(?i)gitea|forge|repo.possumtech", "read");
+        assert.deepEqual(inlineAlt, {
+            dialect: "regex",
+            raw: "(?i)gitea|forge|repo.possumtech",
+            pattern: "gitea|forge|repo.possumtech",
+            flags: "i",
+        });
+        if (inlineAlt.dialect === "regex") {
+            assert.equal(new RegExp(inlineAlt.pattern, inlineAlt.flags).test("See REPO.POSSUMTECH.COM"), true);
+        }
+        assert.deepEqual(parseMatcher("(?im)\\Atodo", "find"), { dialect: "regex", raw: "(?im)\\Atodo", pattern: "^todo", flags: "im" });
+        assert.deepEqual(parseMatcher("(?i)call(x", "find"), { dialect: "regex", raw: "(?i)call(x", pattern: "call\\(x", flags: "i" },
+            "an unbalanced delimiter after the lifted group is escaped as literal code");
+        assert.equal(parseMatcher("(?i)agy", "edit").dialect, "glob");
+        assert.equal(parseMatcher("(?i)", "find").dialect, "glob", "a bare modifier group has no pattern to lift onto");
+        assert.equal(parseMatcher("?(a|b)", "find").dialect, "glob", "extglob `?(...)` is not an inline modifier");
     });
 
     test("{§matcher-prefix-claims} {§parse-recovery}: parseMatcher handles XPath (//, escaped-slash, single-slash recovery, @attr repair), JSONPath, FTS, Graph, and soft unreadability", () => {
