@@ -28,6 +28,7 @@ import {
     requirePositiveIntegerEnv,
     responseHeader,
     responseMimetype,
+    responseTextDecoder,
     seedEntry,
     webUserAgent,
     writeProjectionIdentity,
@@ -132,7 +133,8 @@ export default class HttpRequester {
             }
             response = limitResponseBytes(response, httpMaxResponseBytes(), url);
 
-            const responseMime = responseMimetype(response.headers.get("content-type"));
+            const contentType = response.headers.get("content-type");
+            const responseMime = responseMimetype(contentType);
 
             // {§http-lifecycle} — completed binary input uses ordinary entry byte storage;
             // text responses retain their incremental subscription path.
@@ -181,10 +183,10 @@ export default class HttpRequester {
                 await subscription.close({ status: 200 }, `HTTP ${response.status}; ${projected.bytes.byteLength} bytes`);
                 return { shape: "passthrough", status: 102 };
             }
-            // {§http-lifecycle} Fetch text is replacement-mode UTF-8;
-            // Content-Type charset remains response evidence, not a second decoder.
+            // {§http-lifecycle} Decode streamed HTTP text using the declared
+            // Content-Type charset (replacement mode), falling back to UTF-8.
             let bytes = 0;
-            const decoder = new TextDecoder();
+            const decoder = responseTextDecoder(contentType);
             if (MimetypeClassifier.isJson(bodyMime)) pendingJson = { content: "", mimetype: bodyMime };
             for await (const chunk of responseBody as AsyncIterable<Uint8Array>) {
                 bytes += chunk.length;

@@ -33,7 +33,7 @@ flowchart TD
     get["GET acquisition"] --> live{"text/event-stream?"}
     live -->|yes| sse["Seed canonical channels, retain subscription, return 102"]
     live -->|no| origin{"Finite origin outcome"}
-    origin -->|text / negotiated Markdown| text["Fetch UTF-8 text in body (JSON formatted via contract-representations)"]
+    origin -->|text / negotiated Markdown| text["Decoded text in body (Content-Type charset -> UTF-8; JSON via contract-representations)"]
     origin -->|binary| bin["Bounded original bytes in body + optional projection in readable"]
     origin -->|server HTML or transport loss| local["Installed HTML projection -> readable (or origin failure on both channels)"]
     text & bin & local --> settle["Write complete canonical channels & durable producerResults atomically"]
@@ -46,7 +46,7 @@ flowchart TD
 | `text/event-stream` (SSE) | One joined `data` value + `\n` per `text/plain` chunk | Initial response metadata in `header` | `102`; origin close settles subscription |
 | Empty response body | Present empty text `""` | Response and package metadata in `header` | Static representation (`READ` of `body` returns `204`) |
 | Origin HTTP `4xx`/`5xx` | Available origin text or bytes preserved | Origin-backed channels carry durable `http-response-status` Problem | Selected channel's durable outcome |
-| Configured textual / JSON type | Fetch `Response.text()` UTF-8 (streamed mutations use incremental `TextDecoder`; finite JSON formats via {§contract-representations}) | Response and package metadata in `header` (`charset` preserved as evidence) | Static representation |
+| Configured textual / JSON type | Decoded using the WHATWG `TextDecoder` for the `Content-Type` `charset` parameter (replacement mode), falling back to UTF-8 when absent or unrecognized (streamed mutations use the same incremental `TextDecoder`; finite JSON formats via {§contract-representations}) | Response and package metadata in `header` (`charset` preserved as evidence) | Static representation |
 | Configured binary type | Complete original bytes via {§mimetype-binary-input} (native attachment eligible on `READ` of `body`, `#bytes`, or `#readable`, {§log-wire-format}) | Derived Unicode in `readable` (when reader exists); `x-plurnk-projection-id` in `header` | Static representation, or `413 projection-input-limit` if over byte ceiling |
 | Unreadable binary or unknown bytes | Complete original bytes (`application/octet-stream`) | No `readable` projection or native media claim | Static representation; ordinary hex `READ` |
 
@@ -54,7 +54,7 @@ flowchart TD
 
 | Input or event | Action | Result |
 |---|---|---|
-| Configured non-HTML text | Decode with Fetch UTF-8 | Original representation in `body` |
+| Configured non-HTML text | Decode via `Content-Type` `charset` (UTF-8 fallback) | Original representation in `body` |
 | Configured binary with / without reader | Retain bounded bytes (and apply projection when present) | Original `body`, optional `readable`, and `projectionIdentity` (or `WebMaterializationError` from `ProjectionInputLimitError` when over limit) |
 | Negotiated origin `text/markdown` | Accept directly | Exact Markdown in `body`; no `readable`, no second request |
 | Origin HTML | Run installed HTML projection | Origin HTML in `body`; local Markdown in `readable` (or `422 no-readable-projection` when no readable body exists) |
@@ -128,7 +128,7 @@ flowchart TD
 | Origin HTML / Negotiated origin Markdown | Exact source text (negotiated Markdown skips a second HTML request), MIME type, and package-stamped headers |
 | Other accepted body | Unconsumed byte stream, MIME type, package-stamped headers, and cancellation owner |
 | Preserved origin transport failure | Bounded origin failure recorded on `body` and `readable` when `preserveUnavailable` is requested |
-| `materialize`: text / binary / HTML page | Complete UTF-8 `body`; bounded `body` bytes + optional `readable` + `projectionIdentity`; or independent HTML `body`/`readable` outcomes |
+| `materialize`: text / binary / HTML page | Complete decoded text `body`; bounded `body` bytes + optional `readable` + `projectionIdentity`; or independent HTML `body`/`readable` outcomes |
 | Automatic top-level `null` vs caller cancellation | Refused target, non-`2xx` automatic response, or unavailable target returns `null`; caller `AbortSignal` aborts reject with the caller's exact reason |
 
 ## §ws-lifecycle WebSocket scheme and lifecycle

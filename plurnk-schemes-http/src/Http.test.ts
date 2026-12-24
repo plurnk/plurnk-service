@@ -660,26 +660,96 @@ test("{§http-lifecycle} READ: non-HTML body is labelled with its real content-t
     assert.equal(inspect().wrote?.entry.channels.body?.mimetype, "application/json");
 });
 
-test("{§http-lifecycle} READ: textual bytes follow Fetch UTF-8 decoding regardless of charset metadata", async () => {
-    const { ctx, inspect } = makeCtx();
+test("{§http-lifecycle} READ: textual and HTML bytes honor declared Content-Type charset and fall back to UTF-8", async () => {
     const windows1252 = Uint8Array.from([0x63, 0x61, 0x66, 0xe9]);
-    await withFetch(mockFetch(200, "OK", [windows1252], {
-        "content-type": "text/plain; charset=windows-1252",
-    }), async () => {
-        assert.equal(
-            (await prepareRepresentation(new Http(), readStmt(urlTarget("https://example.com/plain.txt", "/plain.txt")), ctx)).status,
-            200,
+    const shiftJisHtml = Uint8Array.from([
+        ...new TextEncoder().encode("<html><body><h1>"),
+        0x93, 0x8c, 0x8b, 0x9e,
+        ...new TextEncoder().encode("</h1></body></html>"),
+    ]);
+
+    const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly url: string;
+        readonly path: string;
+        readonly bytes: Uint8Array;
+        readonly contentType: string;
+        readonly expectedBody: string;
+        readonly expectedReadable?: string;
+    }> = [
+        {
+            label: "windows-1252 plain text",
+            url: "https://example.com/plain.txt",
+            path: "/plain.txt",
+            bytes: windows1252,
+            contentType: "text/plain; charset=windows-1252",
+            expectedBody: "café",
+        },
+        {
+            label: "shift_jis HTML projects decoded text to body and readable",
+            url: "https://example.com/tokyo.html",
+            path: "/tokyo.html",
+            bytes: shiftJisHtml,
+            contentType: "text/html; charset=shift_jis",
+            expectedBody: "<html><body><h1>東京</h1></body></html>",
+            expectedReadable: "東京",
+        },
+        {
+            label: "unrecognized charset falls back to replacement-mode UTF-8",
+            url: "https://example.com/unknown.txt",
+            path: "/unknown.txt",
+            bytes: windows1252,
+            contentType: "text/plain; charset=not-a-real-encoding",
+            expectedBody: "caf\uFFFD",
+        },
+    ];
+
+    for (const item of cases) {
+        const { ctx, inspect } = makeCtx();
+        await withFetch(mockFetch(200, "OK", [item.bytes], {
+            "content-type": item.contentType,
+        }), async () => {
+            assert.equal(
+                (await prepareRepresentation(new Http(), readStmt(urlTarget(item.url, item.path)), ctx)).status,
+                200,
+                item.label,
+            );
+        });
+
+        assert.equal(inspect().wrote?.entry.channels.body?.content, item.expectedBody, item.label);
+        if (item.expectedReadable !== undefined) {
+            assert.equal(inspect().wrote?.entry.channels.readable?.content, item.expectedReadable, item.label);
+        }
+        assert.ok(
+            (inspect().wrote?.entry.channels.header?.content ?? "").includes(`content-type: ${item.contentType}`),
+            `${item.label}: preserves content-type header`,
         );
+    }
+});
+
+test("{§http-lifecycle} SEND: streamed response honors Content-Type charset across multi-byte chunk boundaries", async () => {
+    const { ctx, inspect } = makeCtx();
+    // Split Shift_JIS "東京" ([0x93, 0x8c, 0x8b, 0x9e]) mid-character across chunks.
+    await withFetch(mockFetch(200, "OK", [
+        Uint8Array.from([0x93]),
+        Uint8Array.from([0x8c, 0x8b]),
+        Uint8Array.from([0x9e]),
+    ], {
+        "content-type": "text/plain; charset=shift_jis",
+    }), async () => {
+        const res = await httpSend(
+            sendStmt(urlTarget("https://example.com/echo", "/echo"), "ping"),
+            ctx,
+        );
+        assert.equal(res.status, 102);
     });
 
-    assert.equal(
-        inspect().wrote?.entry.channels.body?.content,
-        "caf�",
-    );
-    assert.match(
-        inspect().wrote?.entry.channels.header?.content ?? "",
-        /^content-type: text\/plain; charset=windows-1252$/m,
-    );
+    const bodyText = inspect().chunks
+        .filter((c) => c.channel === "body")
+        .map((c) => c.chunk)
+        .join("");
+    assert.equal(bodyText, "東京");
+    assert.equal(inspect().closed?.result.status, 200);
 });
 
 test("{§http-lifecycle} READ: an unparseable Content-Type is an unknown binary representation", async () => {

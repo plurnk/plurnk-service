@@ -670,11 +670,17 @@ test("{§http-lifecycle} a direct PDF retains its complete bytes beside facts an
     }
 });
 
-test("{§http-lifecycle} a direct textual response durably preserves Fetch UTF-8 normalization and charset evidence", async () => {
+test("{§http-lifecycle} direct textual and HTML responses durably honor Content-Type charset and preserve header evidence", async () => {
     const db = await openMigrated();
     const originalFetch = globalThis.fetch;
     const http = new Http();
     try {
+        const workspaceId = await insertWorkspace(db, `http-text-${crypto.randomUUID()}`);
+        const sessionId = await insertSession(db, workspaceId);
+        const ctx = makeSchemeCtx({ db, workspaceId, sessionId });
+        const manifest = { ...Http.manifest, name: "https" };
+        const handlerCtx = await makeHandlerCtx(ctx, manifest, "93.184.216.34");
+
         globalThis.fetch = async () => new Response(
             Uint8Array.from([0x63, 0x61, 0x66, 0xe9]),
             {
@@ -683,21 +689,37 @@ test("{§http-lifecycle} a direct textual response durably preserves Fetch UTF-8
                 headers: { "content-type": "text/plain; charset=windows-1252" },
             },
         );
-        const workspaceId = await insertWorkspace(db, `http-text-${crypto.randomUUID()}`);
-        const sessionId = await insertSession(db, workspaceId);
-        const ctx = makeSchemeCtx({ db, workspaceId, sessionId });
-        const manifest = { ...Http.manifest, name: "https" };
-        const handlerCtx = await makeHandlerCtx(ctx, manifest, "93.184.216.34");
-
         assert.equal((await readHttp(http, plainTextStatement(), ctx)).status, 200);
 
-        const entry = await handlerCtx.entries.read("/plain.txt");
-        assert.equal(entry.entry?.channels.body.content, "caf�");
-        assert.equal(entry.entry?.channels.body.mimetype, "text/plain");
-        assert.equal(entry.entry?.channels.body.state, "static");
+        const textEntry = await handlerCtx.entries.read("/plain.txt");
+        assert.equal(textEntry.entry?.channels.body.content, "café");
+        assert.equal(textEntry.entry?.channels.body.mimetype, "text/plain");
+        assert.equal(textEntry.entry?.channels.body.state, "static");
         assert.match(
-            entry.entry?.channels.header.content ?? "",
+            textEntry.entry?.channels.header.content ?? "",
             /^content-type: text\/plain; charset=windows-1252$/m,
+        );
+
+        const shiftJisHtml = Uint8Array.from([
+            ...new TextEncoder().encode("<html><body><article><h1>"),
+            0x93, 0x8c, 0x8b, 0x9e,
+            ...new TextEncoder().encode("</h1><p>"),
+            0x93, 0x8c, 0x8b, 0x9e,
+            ...new TextEncoder().encode(" guide</p></article></body></html>"),
+        ]);
+        globalThis.fetch = async () => new Response(shiftJisHtml, {
+            status: 200,
+            statusText: "OK",
+            headers: { "content-type": "text/html; charset=shift_jis" },
+        });
+        assert.equal((await readHttp(http, statement(null, "/tokyo.html"), ctx)).status, 200);
+
+        const htmlEntry = await handlerCtx.entries.read("/tokyo.html");
+        assert.match(htmlEntry.entry?.channels.body.content ?? "", /東京 guide/);
+        assert.match(htmlEntry.entry?.channels.readable?.content ?? "", /東京/);
+        assert.match(
+            htmlEntry.entry?.channels.header.content ?? "",
+            /^content-type: text\/html; charset=shift_jis$/m,
         );
     } finally {
         globalThis.fetch = originalFetch;

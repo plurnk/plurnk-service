@@ -22,6 +22,7 @@ import {
     PROJECTION_ID_HEADER,
     cacheVariantEvidence,
     classifyCacheVariant,
+    decodeResponseText,
     errorDetail,
     httpHttpsOnly,
     httpMaxConcurrent,
@@ -535,7 +536,7 @@ export default class WebFetcher implements WebMaterializer {
         let pageBody: string | undefined;
         if (MimetypeClassifier.isHtml(mimetype) || mimetype === "text/markdown") {
             try {
-                pageBody = await response.text();
+                pageBody = await decodeResponseText(response);
             } catch (cause) {
                 return unavailableAfterResponse(cause);
             }
@@ -570,7 +571,7 @@ export default class WebFetcher implements WebMaterializer {
                 chunks: guardedChunks(),
                 text: async () => {
                     try {
-                        return await response.text();
+                        return await decodeResponseText(response);
                     } finally {
                         releaseOnFinish();
                     }

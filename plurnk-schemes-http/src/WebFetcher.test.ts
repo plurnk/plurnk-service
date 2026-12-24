@@ -72,26 +72,82 @@ test("{§prefetch} the shared textual taxonomy accepts application/yaml", async 
     });
 });
 
-test("{§prefetch} text acquisition uses Fetch UTF-8 decoding and retains charset as metadata", async () => {
-    const windows1252 = Uint8Array.from([0x63, 0x61, 0x66, 0xe9]);
-    await withFetch((async () => resp(windows1252, 200, {
-        "content-type": "text/plain; charset=windows-1252",
-    })), async () => {
-        const fetched = await new WebFetcher().fetch(PUB);
-        const materialized = fetched === null ? null : await WebFetcher.materialize(fetched, PROJECTION);
-        assert.equal(materialized?.body?.content, "caf\uFFFD");
-        assert.equal(fetched?.mimetype, "text/plain");
-        assert.match(fetched?.header ?? "", /^content-type: text\/plain; charset=windows-1252$/m);
-    });
+test("{§prefetch} text and HTML acquisition honor Content-Type charset and retain charset as metadata", async () => {
+    const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly contentType: string;
+        readonly bytes: Uint8Array<ArrayBuffer>;
+        readonly expectedMime: string;
+        readonly expectedBody: string;
+    }> = [
+        {
+            label: "windows-1252 text/plain",
+            contentType: "text/plain; charset=windows-1252",
+            bytes: Uint8Array.from([0x63, 0x61, 0x66, 0xe9]),
+            expectedMime: "text/plain",
+            expectedBody: "café",
+        },
+        {
+            label: "windows-1252 text/markdown",
+            contentType: "text/markdown; charset=windows-1252",
+            bytes: Uint8Array.from([0x23, 0x20, 0x63, 0x61, 0x66, 0xe9]),
+            expectedMime: "text/markdown",
+            expectedBody: "# café",
+        },
+        {
+            label: "shift_jis HTML",
+            contentType: "text/html; charset=shift_jis",
+            bytes: Uint8Array.from([
+                ...new TextEncoder().encode("<html><body><p>"),
+                0x93, 0x8c, 0x8b, 0x9e,
+                ...new TextEncoder().encode("</p></body></html>"),
+            ]),
+            expectedMime: "text/html",
+            expectedBody: "<html><body><p>東京</p></body></html>",
+        },
+        {
+            label: "quoted uppercase KOI8-R HTML",
+            contentType: 'text/html; CHARSET="KOI8-R"',
+            bytes: Uint8Array.from([
+                ...new TextEncoder().encode("<p>"),
+                0xd0, 0xd2, 0xc9, 0xd7, 0xc5, 0xd4,
+                ...new TextEncoder().encode("</p>"),
+            ]),
+            expectedMime: "text/html",
+            expectedBody: "<p>привет</p>",
+        },
+        {
+            label: "absent charset defaults to UTF-8",
+            contentType: "text/plain",
+            bytes: new TextEncoder().encode("café 東京"),
+            expectedMime: "text/plain",
+            expectedBody: "café 東京",
+        },
+    ];
+
+    for (const item of cases) {
+        await withFetch((async () => resp(item.bytes, 200, {
+            "content-type": item.contentType,
+        })), async () => {
+            const fetched = await new WebFetcher().fetch(PUB);
+            const materialized = fetched === null ? null : await WebFetcher.materialize(fetched, PROJECTION);
+            assert.equal(materialized?.body?.content, item.expectedBody, item.label);
+            assert.equal(fetched?.mimetype, item.expectedMime, item.label);
+            assert.ok(
+                (fetched?.header ?? "").includes(`content-type: ${item.contentType}`),
+                `${item.label}: preserves content-type header evidence`,
+            );
+        });
+    }
 });
 
-test("{§prefetch} an unsupported charset does not invent a non-Fetch decoder", async () => {
-    await withFetch((async () => resp("Unicode stays Unicode", 200, {
+test("{§prefetch} an unrecognized charset falls back to replacement-mode UTF-8", async () => {
+    await withFetch((async () => resp(Uint8Array.from([0x63, 0x61, 0x66, 0xe9]), 200, {
         "content-type": "text/plain; charset=not-a-real-encoding",
     })), async () => {
         const fetched = await new WebFetcher().fetch(PUB);
         const materialized = fetched === null ? null : await WebFetcher.materialize(fetched, PROJECTION);
-        assert.equal(materialized?.body?.content, "Unicode stays Unicode");
+        assert.equal(materialized?.body?.content, "caf\uFFFD");
         assert.equal(fetched?.mimetype, "text/plain");
     });
 });

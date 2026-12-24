@@ -22,7 +22,7 @@ Read and modify web resources through addressable http, https, ws, wss, and sse 
 | Negotiated origin Markdown | Exact origin Markdown | Status and headers in `#header`; nothing else |
 | GET HTML | Original server HTML | Local HTML-reader projection in `#readable` |
 | GET `text/event-stream` | Event `data` chunks after `read` `102` | Initial response in `#header` |
-| Configured textual response | Complete Fetch-decoded text under its declared type | Status and headers in `#header` |
+| Configured textual response | Complete decoded text under its declared type and charset | Status and headers in `#header` |
 | Origin HTTP `4xx`/`5xx` | Preserve available origin text or bytes | Exact `http-response-status` Problem on origin-backed channels; `#header` remains readable |
 | Binary response | Original bytes (shown as hex in `#bytes`, native media attached when supported) | Facts/text in `#readable` when available; evidence in `#header` |
 
