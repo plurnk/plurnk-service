@@ -319,12 +319,11 @@ export default class ShareEndpoint implements DaemonModule {
         };
         res.once("close", onClientClose);
 
-        let leaseHeld = true;
-        const releaseLease = (): void => {
-            if (!leaseHeld) return;
-            leaseHeld = false;
+        let generationLeaseHeld = true;
+        const releaseGenerationLease = (): void => {
+            if (!generationLeaseHeld) return;
+            generationLeaseHeld = false;
             this.#exportBusy = false;
-            this.#activeExports -= 1;
         };
 
         let exportDownload: Awaited<ReturnType<NonNullable<ApplicationPort["openShareExport"]>>> | undefined;
@@ -335,6 +334,12 @@ export default class ShareEndpoint implements DaemonModule {
                 ...(workspaceName === undefined ? {} : { workspaceName }),
                 signal: abortController.signal,
             });
+            // {§http-host} Release the single-flight generation lease once the worker has
+            // finished producing the isolated scratch artifact, before writing headers/bytes.
+            // Keeping it held across streaming lets a client reading Content-Length bytes fire
+            // a sequential follow-up GET /share before the file stream's trailing EOF close and
+            // hit a spurious 503 share-busy (#1794).
+            releaseGenerationLease();
             if (abortController.signal.aborted || res.destroyed) {
                 return;
             }
@@ -351,7 +356,6 @@ export default class ShareEndpoint implements DaemonModule {
                 const toClose = exportDownload;
                 exportDownload = undefined;
                 await toClose.close().catch(() => undefined);
-                releaseLease();
                 res.writeHead(200, headers);
                 res.end();
                 return;
@@ -366,10 +370,9 @@ export default class ShareEndpoint implements DaemonModule {
                 await pipeline(stream, res);
             } finally {
                 abortController.signal.removeEventListener("abort", abortStream);
-                releaseLease();
             }
         } catch (cause) {
-            releaseLease();
+            releaseGenerationLease();
             if (!res.headersSent && !res.destroyed && !abortController.signal.aborted) {
                 const problem = Problems.fromError(cause)
                     ?? shareProblem("export-failed", 500, cause instanceof Error ? cause.message : String(cause), {
@@ -380,8 +383,12 @@ export default class ShareEndpoint implements DaemonModule {
             }
         } finally {
             res.removeListener("close", onClientClose);
-            releaseLease();
-            await exportDownload?.close().catch(() => undefined);
+            releaseGenerationLease();
+            try {
+                await exportDownload?.close().catch(() => undefined);
+            } finally {
+                this.#activeExports -= 1;
+            }
         }
     }
 }
