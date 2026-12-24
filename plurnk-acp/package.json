@@ -82,11 +82,11 @@
         "access": "public"
     },
     "dependencies": {
-        "@agentclientprotocol/sdk": "^2.16.0",
+        "@agentclientprotocol/sdk": "^2.16.1",
         "@plurnk/plurnk-client-kit": "^14.2.0",
         "@plurnk/plurnk-contracts": "^14.2.0",
         "@plurnk/plurnk-parser": "^14.2.0",
-        "diff": "^9.0.0",
+        "diff": "^10.0.1",
         "ws": "^8.23.4"
     }
 }

@@ -110,7 +110,7 @@
         "@plurnk/plurnk-schemes": "14.2.0",
         "@plurnk/plurnk-skills": "14.2.0",
         "@possumtech/sqlrite": "^7.0.0",
-        "diff": "^9.0.0",
+        "diff": "^10.0.1",
         "glob": "^15.0.10",
         "lib0": "^0.2.121",
         "minimatch": "^11.0.22",
