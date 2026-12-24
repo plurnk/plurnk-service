@@ -24,10 +24,10 @@ npm test
 |---|---|
 | `npm start` | Run the daemon from TypeScript source. |
 | `npm run build` | Clean-build every publishable workspace into `dist/`. |
-| `npm test` | Build the platform, run deterministic `lint`, `unit`, and `intg` tiers, run `test:client-conformance` (`../plurnk` / `PLURNK_CLIENT_CHECKOUT`) and `test:web-conformance` (`../plurnk-web` / `PLURNK_WEB_CHECKOUT`) when present (required on canonical `main` pushes), and run offline `deps:check` (plus live `deps:drift` on canonical `main` pushes). |
+| `npm test` | Build the platform, run deterministic `lint`, `unit`, and `intg` tiers, run `test:client-conformance` (`../plurnk` / `PLURNK_CLIENT_CHECKOUT`) and `test:web-conformance` (`../plurnk-web` / `PLURNK_WEB_CHECKOUT`) when present (required on canonical `main` pushes), and run offline `deps:check` (plus live monorepo-scoped `deps:drift` on canonical `main` pushes). |
 | `npm run test:<tier>` | Run one canonical `lint`, `unit`, `intg`, `client-conformance`, or `web-conformance` tier. |
 | `npm run deps:check` | Offline check of dependency age budgets, `deps-waivers.json`, and manifest/lockfile invariants. |
-| `npm run deps:drift` | Live npm registry and git release freshness gate ({§release-candidate-graph}). `ownerVeto` protocol SDK updates (`@agentclientprotocol/sdk`, `@modelcontextprotocol/*`) require diffing new protocol surfaces and adopting or filing Forge issues immediately. |
+| `npm run deps:drift` | Live npm registry freshness gate over the monorepo; `-- --universe` adds the sibling repositories, `plurnk-mimetypes-extra` and its upstream grammar pins, and distribution recipes ({§release-candidate-graph}). `ownerVeto` protocol SDK updates (`@agentclientprotocol/sdk`, `@modelcontextprotocol/*`) require diffing new protocol surfaces and adopting or filing Forge issues immediately. |
 | `npm run test:live` | Real-model live smoke and digest witness; full `live` and `demo` corpora live in `../plurnk-bench/tiers/`. |
 | `npm run test:benchlet -w @plurnk/plurnk-service` | Quick benchmark lane (`PLURNK_BENCH_ROOT`, default `../plurnk-bench`). |
 | `npm run probe:providers` | Paid one-call probe per keyed provider, retaining sanitized response evidence outside the checkout. |
@@ -43,7 +43,7 @@ The deterministic gate requires Node/npm, Git, POSIX `sh`, and `pgrep`/`pkill`. 
 | Boundary | Required evidence |
 |---|---|
 | Feature branch | Affected canonical tier; feature branch pushes are unhooked. |
-| `main` push | Hooked `npm test` (including client and web conformance and `deps:drift`). |
+| `main` push | Hooked `npm test` (including client and web conformance and monorepo-scoped `deps:drift`). |
 | Release candidate | Applicable `test:live`, `tier:live`, `tier:demo`, and bench evidence, then `release:check`. |
 | Publication | `release:publish` over qualified archives, registry-install verification, and GitHub mirror sync. |
 
@@ -69,10 +69,10 @@ Update the owning package, cover externally meaningful behavior with `{§tag}`-c
 
 ## Release
 
-Published runtime workspaces release in lockstep under one Changesets `fixed` group ({§package-release-contract}). `MAJOR` advances in lockstep across `plurnk-service`, `plurnk`, and `plurnk-web` (exempting development-only `@plurnk/plurnk-spec-check`, bundled WASM `@plurnk/plurnk-mimetypes-grammar-*` leaves, and standalone `plurnkbot`); within a major line, each repository derives `.MINOR.PATCH` from its commits since its last tag (`feat` -> `M.(N+1).0`, `fix`-only -> `M.N.(P+1)`, `chore`/`docs`/`test`-only or zero commits -> do not republish). Public changes in this monorepo land with a changeset (`npm run changeset`). Every external dependency across the root and workspaces must match registry `latest` unless waived in `deps-waivers.json` ({§release-candidate-graph}); `deps:drift` runs automatically in `release:version` and `release:check`.
+Published runtime workspaces release in lockstep under one Changesets `fixed` group ({§package-release-contract}). `MAJOR` advances in lockstep across `plurnk-service`, `plurnk`, and `plurnk-web` (exempting development-only `@plurnk/plurnk-spec-check`, bundled WASM `@plurnk/plurnk-mimetypes-grammar-*` leaves, and standalone `plurnkbot`); within a major line, each repository derives `.MINOR.PATCH` from its commits since its last tag (`feat` -> `M.(N+1).0`, `fix`-only -> `M.N.(P+1)`, `chore`/`docs`/`test`-only or zero commits -> do not republish). Public changes in this monorepo land with a changeset (`npm run changeset`). Every external dependency across the root and workspaces must match registry `latest` unless waived in `deps-waivers.json` ({§release-candidate-graph}); `deps:drift -- --universe` runs automatically in `release:version` and `release:check`.
 
 ```sh
-npm run deps:drift
+npm run deps:drift -- --universe
 npm run changeset
 npm run release:version
 # Review manifests, per-package changelogs, and lockfile; land on main through the gate.

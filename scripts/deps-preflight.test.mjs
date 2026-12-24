@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { classify, evaluateLocalPolicy, waiverMatchesLatest } from "./deps-preflight.mjs";
+
+const exec = promisify(execFile);
 
 test("{§release-candidate-graph} repository deps-waivers.json and lockfile satisfy evaluateLocalPolicy", async () => {
     const policy = JSON.parse(await readFile("deps-waivers.json", "utf8"));
@@ -126,4 +132,39 @@ test("{§release-candidate-graph} classify excuses waived drift while whileLates
             { name: "@modelcontextprotocol/server", vetoed: true, expiredWaiver: false },
         ],
     );
+});
+
+test("{§release-candidate-graph} live drift scopes to the monorepo on push and sweeps siblings only with --universe", async (t) => {
+    const parent = await mkdtemp(path.join(tmpdir(), "plurnk-drift-scope-"));
+    t.after(() => rm(parent, { recursive: true, force: true }));
+    const cwd = path.join(parent, "plurnk-service");
+    const write = async (file, content) => {
+        await mkdir(path.dirname(path.join(cwd, file)), { recursive: true });
+        await writeFile(path.join(cwd, file), typeof content === "string" ? content : JSON.stringify(content));
+    };
+    const record = (label) => `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(path.join(cwd, "calls.jsonl"))}, JSON.stringify([${JSON.stringify(label)}, ...process.argv.slice(2)]) + "\\n");`;
+    await write("scripts/deps-preflight.mjs", await readFile(path.join(import.meta.dirname, "deps-preflight.mjs"), "utf8"));
+    await write("scripts/lib/usage.mjs", await readFile(path.join(import.meta.dirname, "lib", "usage.mjs"), "utf8"));
+    await write("scripts/lib/release-distro.mjs", `import { appendFileSync } from "node:fs";\nexport const checkDistributionDrift = async () => {\n    appendFileSync(${JSON.stringify(path.join(cwd, "calls.jsonl"))}, JSON.stringify(["distro"]) + "\\n");\n    return { violations: [] };\n};\n`);
+    await write("plurnk-mimetypes/scripts/deps-check.mjs", record("deps-check"));
+    await write("plurnk-mimetypes/package.json", { name: "@plurnk/plurnk-mimetypes", version: "1.0.0" });
+    await write("package.json", { name: "fixture", private: true, workspaces: ["plurnk-mimetypes"] });
+    await write("package-lock.json", { lockfileVersion: 3, packages: { "plurnk-mimetypes": { version: "1.0.0" } } });
+    await write("deps-waivers.json", { waivers: {}, ownerVeto: [], watchedFamilies: [] });
+    await write("bin/npm", "#!/bin/sh\nif [ \"$1\" = outdated ]; then echo '{}'; exit 0; fi\necho \"unexpected npm $*\" >&2\nexit 99\n");
+    await chmod(path.join(cwd, "bin", "npm"), 0o755);
+    // A sibling distribution recipe beside the checkout: only the universe sweep may read it.
+    await mkdir(path.join(parent, "homebrew-tap", "Formula"), { recursive: true });
+    await writeFile(path.join(parent, "homebrew-tap", "Formula", "plurnk.rb"), "class Plurnk < Formula\nend\n");
+    const env = { ...process.env, PATH: `${path.join(cwd, "bin")}${path.delimiter}${process.env.PATH}` };
+    const calls = async () => (await readFile(path.join(cwd, "calls.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+
+    const push = await exec(process.execPath, ["scripts/deps-preflight.mjs"], { cwd, env });
+    assert.match(push.stdout, /deps-preflight OK \(monorepo\)/u);
+    assert.deepEqual(await calls(), [["deps-check", "--only", "pins", "--scope", "monorepo"]]);
+
+    await rm(path.join(cwd, "calls.jsonl"));
+    const release = await exec(process.execPath, ["scripts/deps-preflight.mjs", "--universe"], { cwd, env });
+    assert.match(release.stdout, /deps-preflight OK \(universe\)/u);
+    assert.deepEqual(await calls(), [["deps-check", "--only", "pins", "--scope", "universe"], ["distro"]]);
 });

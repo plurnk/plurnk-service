@@ -22,8 +22,8 @@ import { waiverMatchesLatest } from "../../scripts/deps-preflight.mjs";
 import { runGrammarLifecycle } from "./update-grammars.mjs";
 
 usage(import.meta, `
-usage: npm run deps:check [-- --only pins|audit]   (from plurnk-mimetypes)
-Checks exact pins, external ranges, committed lockfiles, peer ranges, upstream grammar pins, and npm audit across the mimetypes package family ({§release-candidate-graph}, {§mimetype-grammar-packages}).
+usage: npm run deps:check [-- --only pins|audit] [--scope universe|monorepo]   (from plurnk-mimetypes)
+Checks exact pins, external ranges, committed lockfiles, peer ranges, upstream grammar pins, and npm audit across the mimetypes package family ({§release-candidate-graph}, {§mimetype-grammar-packages}). --scope universe (default) includes the sibling plurnk-mimetypes-extra workspaces, standalone @plurnk/plurnk-mimetypes* packages, sibling plurnk repositories, and upstream grammar pins; --scope monorepo checks only this monorepo's root and workspaces.
 Reads: PLURNK_MIMETYPES_PACKAGES_ROOT, PLURNK_MIMETYPES_AUDIT_LEVEL, package manifests, lockfiles, and npm registry metadata.
 Writes: findings to stdout; exit 1 on any issue.
 `);
@@ -34,6 +34,9 @@ const args = process.argv.slice(2);
 const only = args.includes("--only") ? args[args.indexOf("--only") + 1] : null;
 const runPins = !only || only === "pins";
 const runAudit = !only || only === "audit";
+const scope = args.includes("--scope") ? args[args.indexOf("--scope") + 1] : "universe";
+if (scope !== "universe" && scope !== "monorepo") throw new Error(`Invalid --scope "${scope}" — expected universe|monorepo`);
+const universe = scope === "universe";
 
 const SEVERITIES = ["info", "low", "moderate", "high", "critical"];
 const auditLevel = process.env.PLURNK_MIMETYPES_AUDIT_LEVEL || "moderate";
@@ -77,7 +80,7 @@ pkgs.push({ dir: monorepoRoot, slug: "plurnk-service", pj: monorepoRootManifest,
 seenDirs.add(monorepoRoot);
 
 const extraRoot = path.join(root, "plurnk-mimetypes-extra");
-if (existsSync(path.join(extraRoot, "package.json"))) {
+if (universe && existsSync(path.join(extraRoot, "package.json"))) {
     const extraManifest = JSON.parse(readFileSync(path.join(extraRoot, "package.json"), "utf8"));
     seenDirs.add(extraRoot);
     pkgs.push({
@@ -130,7 +133,7 @@ const scanDir = (baseDir, includeAllSiblingPlurnk = false) => {
     }
 };
 scanDir(monorepoRoot, false);
-scanDir(root, true);
+if (universe) scanDir(root, true);
 
 const triplet = (v) => v.replace(/^[\^~>=<\s]+/, "").split("-")[0].split(".").map(Number);
 const cmp = (a, b) => { const [A, B] = [triplet(a), triplet(b)]; for (let i = 0; i < 3; i += 1) { if ((A[i] || 0) !== (B[i] || 0)) return (A[i] || 0) - (B[i] || 0); } return 0; };
@@ -343,7 +346,7 @@ if (runPins) {
     const grammarsRoot = existsSync(path.join(extraRoot, "plurnk-mimetypes-grammar-bash", "package.json"))
         ? extraRoot
         : root;
-    const hasGrammars = existsSync(path.join(grammarsRoot, "plurnk-mimetypes-grammar-bash", "package.json"));
+    const hasGrammars = universe && existsSync(path.join(grammarsRoot, "plurnk-mimetypes-grammar-bash", "package.json"));
     if (hasGrammars) {
         console.log("GRAMMARS — upstream .grammar-pin commits vs upstream stable release tags\n");
         const probes = await runGrammarLifecycle({ check: true, frameworkRoot, grammarsRoot });
