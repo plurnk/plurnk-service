@@ -15,9 +15,9 @@ import { usage } from "./lib/usage.mjs";
 
 usage(import.meta, `
 usage: npm run deps:check   (node scripts/deps-preflight.mjs --offline)
-       npm run deps:drift   (node scripts/deps-preflight.mjs)
-Verifies watched dependency verification age budgets, deps-waivers.json schema/expiry/ownerVeto rules, and local manifest/lockfile invariants (--offline); without --offline, also verifies every external dependency across the root and workspaces against live npm registry and upstream git release metadata ({§release-candidate-graph}).
-Reads: package.json, workspace package.json files, package-lock.json, deps-waivers.json; without --offline, also npm outdated --json, npm view, and plurnk-mimetypes/scripts/deps-check.mjs.
+       npm run deps:drift   (node scripts/deps-preflight.mjs [--universe])
+Verifies watched dependency verification age budgets, deps-waivers.json schema/expiry/ownerVeto rules, and local manifest/lockfile invariants (--offline); without --offline, also verifies the monorepo's external dependencies against the live npm registry ({§release-candidate-graph}). --universe (release:version, release:gate) widens the live sweep to the sibling plurnk-mimetypes-extra workspaces and upstream grammar pins, the sibling plurnk, plurnk-web, and plurnk-bench repositories, and the homebrew-tap and plurnk-omarchy distribution recipes.
+Reads: package.json, workspace package.json files, package-lock.json, deps-waivers.json; without --offline, also npm outdated --json, npm view, and plurnk-mimetypes/scripts/deps-check.mjs; with --universe, the sibling checkouts beside this one.
 Writes: nothing (exits 1 on any local policy violation or unwaived/vetoed/watched drift).
 `);
 
@@ -343,9 +343,12 @@ if (import.meta.main) {
     const { values } = parseArgs({
         options: {
             offline: { type: "boolean", default: false },
+            universe: { type: "boolean", default: false },
         },
         strict: true,
     });
+    // {§release-candidate-graph}: the push gate owns the monorepo; release gates own the universe.
+    const scope = values.universe ? "universe" : "monorepo";
     const policy = JSON.parse(await readFile("deps-waivers.json", "utf8"));
     const { waivers = {}, ownerVeto = [], watched = [] } = policy;
     const { rootManifest, workspaceManifests, workspaces, lockfile } = await loadWorkspaceState();
@@ -406,7 +409,7 @@ if (import.meta.main) {
 
     if (workspaces.has("@plurnk/plurnk-mimetypes")) {
         try {
-            const { stdout } = await run(process.execPath, ["--conditions=plurnk-dev", "plurnk-mimetypes/scripts/deps-check.mjs", "--only", "pins"]);
+            const { stdout } = await run(process.execPath, ["--conditions=plurnk-dev", "plurnk-mimetypes/scripts/deps-check.mjs", "--only", "pins", "--scope", scope]);
             process.stdout.write(stdout);
         } catch (err) {
             if (err.stdout) process.stdout.write(err.stdout);
@@ -417,8 +420,9 @@ if (import.meta.main) {
 
     const siblingParent = path.resolve(process.cwd(), "..");
     if (
-        existsSync(path.join(siblingParent, "homebrew-tap", "Formula", "plurnk.rb"))
-        || existsSync(path.join(siblingParent, "plurnk-omarchy", "manifest.json"))
+        values.universe
+        && (existsSync(path.join(siblingParent, "homebrew-tap", "Formula", "plurnk.rb"))
+            || existsSync(path.join(siblingParent, "plurnk-omarchy", "manifest.json")))
     ) {
         try {
             const { checkDistributionDrift } = await import("./lib/release-distro.mjs");
@@ -435,5 +439,5 @@ if (import.meta.main) {
         }
     }
 
-    console.log(`deps-preflight OK — ${watched.length} watched, ${excused.length} waived, 0 blocking`);
+    console.log(`deps-preflight OK (${scope}) — ${watched.length} watched, ${excused.length} waived, 0 blocking`);
 }

@@ -85,7 +85,7 @@
         "standards:drift": "node scripts/standards-check.mjs",
         "changeset": "changeset",
         "release:version": "node scripts/release-version.mjs",
-        "release:gate": "npm run deps:drift && npm run standards:drift && node scripts/release-gates.mjs",
+        "release:gate": "npm run deps:drift -- --universe && npm run standards:drift && node scripts/release-gates.mjs",
         "release:check": "node scripts/release-check.mjs",
         "release:order": "node scripts/release-order.mjs",
         "release:publish": "node scripts/release-publish.mjs",
