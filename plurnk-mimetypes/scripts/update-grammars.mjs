@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Coordinated grammar maintenance for {§mimetype-grammar-packages}.
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs, promisify } from "node:util";
@@ -9,16 +8,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { usage } from "../../scripts/lib/usage.mjs";
 
 usage(import.meta, `
-usage: npm run grammars:check | npm run grammars:update   (from plurnk-mimetypes)
-Coordinated grammar package maintenance ({§mimetype-grammar-packages}): check reports what an update would change; update regenerates the packages and commits them, signed.
-Reads: PLURNK_MIMETYPES_GRAMMARS_ROOT and the grammar sources.
-Writes: with update, the grammar packages and one signed commit.
+usage: npm run grammars:check | npm run grammars:update -- --issue <N>   (from plurnk-mimetypes)
+Coordinated grammar package maintenance ({§mimetype-grammar-packages}) over the consolidated plurnk-mimetypes-extra checkout: check reports what an update would change; update advances every behind grammar on one topic branch, commits them signed against one plurnk-mimetypes-extra issue, and pushes the branch to the canonical Gitea origin.
+Reads: --grammars-root or PLURNK_MIMETYPES_GRAMMARS_ROOT (default: the sibling plurnk-mimetypes-extra checkout) and the grammar sources.
+Writes: with update, the grammar workspaces, the checkout's lockfile, one signed commit, and its pushed topic branch.
 `);
 
 const execFileAsync = promisify(execFile);
 const PACKAGE_PREFIX = "@plurnk/plurnk-mimetypes-grammar-";
 const DIRECTORY_PREFIX = "plurnk-mimetypes-grammar-";
-const CANONICAL_REMOTE_PREFIX = "ssh://git@ssh.possumtech.com/plurnk/";
+const GRAMMARS_REPOSITORY = "plurnk-mimetypes-extra";
+const CANONICAL_ORIGIN = `ssh://git@ssh.possumtech.com/plurnk/${GRAMMARS_REPOSITORY}.git`;
 
 const invariant = (condition, message) => {
     if (!condition) throw new Error(message);
@@ -83,31 +83,28 @@ const checkIdentity = async (run, directory) => {
     invariant(email.trim() !== "", `${path.basename(directory)}: Git signer identity is unavailable`);
 };
 
-const admitGrammarForUpdate = async (run, grammar, issue) => {
-    const { directory, slug } = grammar;
+// One admission for the consolidated checkout that holds every grammar workspace.
+const admitRepositoryForUpdate = async (run, root, issue) => {
     const [{ stdout: status }, { stdout: branch }, { stdout: remote }, { stdout: head }, { stdout: upstream }] = await Promise.all([
-        run("git", ["status", "--porcelain"], directory),
-        run("git", ["branch", "--show-current"], directory),
-        run("git", ["remote", "get-url", "origin"], directory),
-        run("git", ["rev-parse", "HEAD"], directory),
-        run("git", ["rev-parse", "origin/main"], directory),
+        run("git", ["status", "--porcelain"], root),
+        run("git", ["branch", "--show-current"], root),
+        run("git", ["remote", "get-url", "origin"], root),
+        run("git", ["rev-parse", "HEAD"], root),
+        run("git", ["rev-parse", "origin/main"], root),
     ]);
-    invariant(status === "", `${slug}: checkout is dirty`);
-    invariant(branch.trim() === "main", `${slug}: expected main, found ${branch.trim() || "detached HEAD"}`);
-    invariant(remote.trim() === `${CANONICAL_REMOTE_PREFIX}${DIRECTORY_PREFIX}${slug}.git`,
-        `${slug}: origin is not the canonical Gitea repository`);
-    invariant(head.trim() === upstream.trim(), `${slug}: main does not equal origin/main`);
-    await checkIdentity(run, directory);
+    invariant(status === "", `${GRAMMARS_REPOSITORY}: checkout is dirty`);
+    invariant(branch.trim() === "main", `${GRAMMARS_REPOSITORY}: expected main, found ${branch.trim() || "detached HEAD"}`);
+    invariant(remote.trim() === CANONICAL_ORIGIN, `${GRAMMARS_REPOSITORY}: origin is not the canonical Gitea repository`);
+    invariant(head.trim() === upstream.trim(), `${GRAMMARS_REPOSITORY}: main does not equal origin/main`);
+    await checkIdentity(run, root);
     return `chore/grammar-upstream-${issue}`;
 };
 
-const readIssueMap = async (filename, grammars) => {
-    const issueMap = await readJson(filename);
-    for (const { slug } of grammars) {
-        invariant(Number.isSafeInteger(issueMap[slug]) && issueMap[slug] > 0,
-            `${slug}: issue map must contain a positive repository-local issue number`);
-    }
-    return issueMap;
+const parseIssue = (issue) => {
+    const number = typeof issue === "string" && /^[1-9]\d*$/u.test(issue) ? Number(issue) : issue;
+    invariant(Number.isSafeInteger(number) && number > 0,
+        `update requires --issue with a positive ${GRAMMARS_REPOSITORY} issue number`);
+    return number;
 };
 
 const probeGrammar = async (run, grammar) => {
@@ -119,29 +116,35 @@ const probeGrammar = async (run, grammar) => {
     return { ...grammar, state: "current" };
 };
 
-const updateGrammar = async (run, grammar, issue) => {
-    const branch = await admitGrammarForUpdate(run, grammar, issue);
-    await run("git", ["switch", "-c", branch], grammar.directory);
+// Every behind grammar advances on one branch; one signed commit carries them all.
+const updateGrammars = async (run, root, behind, issue) => {
+    const branch = await admitRepositoryForUpdate(run, root, issue);
+    await run("git", ["switch", "-c", branch], root);
+    const updated = [];
     try {
-        await run("node", ["scripts/update-pin.mjs"], grammar.directory);
-        await run("npm", ["run", "build:wasm"], grammar.directory);
-        await run("npm", ["run", "verify:wasm"], grammar.directory);
-        await run("npm", ["version", "patch", "--no-git-tag-version"], grammar.directory);
-        const manifest = await readJson(path.join(grammar.directory, "package.json"));
-        await run("git", ["add", "-A"], grammar.directory);
-        await run("git", ["commit", "-S", "-m", `chore(grammar): update upstream pin (#${issue})`], grammar.directory);
-        await run("git", ["push", "--set-upstream", "origin", branch], grammar.directory);
-        return { ...grammar, state: "pushed", note: `${manifest.version} on ${branch}` };
+        for (const grammar of behind) {
+            await run("node", ["scripts/update-pin.mjs"], grammar.directory);
+            await run("npm", ["run", "build:wasm"], grammar.directory);
+            await run("npm", ["run", "verify:wasm"], grammar.directory);
+            await run("npm", ["version", "patch", "--no-git-tag-version"], grammar.directory);
+            const manifest = await readJson(path.join(grammar.directory, "package.json"));
+            updated.push({ ...grammar, state: "pushed", note: `${manifest.version} on ${branch}` });
+        }
+        const paths = behind.map(({ directory }) => path.relative(root, directory));
+        await run("git", ["add", "--", ...paths, "package-lock.json"], root);
+        await run("git", ["commit", "-S", "-m", `chore(grammar): update upstream pins (#${issue})`], root);
+        await run("git", ["push", "--set-upstream", "origin", branch], root);
     } catch (cause) {
-        throw new Error(`${grammar.slug}: update stopped on ${branch}`, { cause });
+        throw new Error(`${GRAMMARS_REPOSITORY}: update stopped on ${branch}`, { cause });
     }
+    return updated;
 };
 
 export const runGrammarLifecycle = async ({
     check,
     grammarsRoot,
     frameworkRoot,
-    issueMapPath,
+    issue,
     only,
     run = defaultRun,
 }) => {
@@ -152,11 +155,9 @@ export const runGrammarLifecycle = async ({
 
     const behind = probes.filter(({ state }) => state === "behind");
     if (behind.length === 0) return probes;
-    invariant(issueMapPath !== undefined, "update requires --issue-map with repository-local issue numbers");
-    const issueMap = await readIssueMap(issueMapPath, behind);
-    const results = probes.filter(({ state }) => state === "current");
-    for (const grammar of behind) results.push(await updateGrammar(run, grammar, issueMap[grammar.slug]));
-    return results.toSorted((left, right) => left.slug.localeCompare(right.slug));
+    const updated = await updateGrammars(run, grammarsRoot, behind, parseIssue(issue));
+    return [...probes.filter(({ state }) => state === "current"), ...updated]
+        .toSorted((left, right) => left.slug.localeCompare(right.slug));
 };
 
 const main = async () => {
@@ -164,26 +165,20 @@ const main = async () => {
         options: {
             check: { type: "boolean", default: false },
             "grammars-root": { type: "string" },
-            "issue-map": { type: "string" },
+            issue: { type: "string" },
             only: { type: "string" },
         },
     });
     const here = path.dirname(fileURLToPath(import.meta.url));
     const frameworkRoot = path.resolve(here, "..");
-    const extraCandidate = path.join(frameworkRoot, "..", "..", "plurnk-mimetypes-extra");
-    const defaultRoot = existsSync(path.join(extraCandidate, "package.json"))
-        ? extraCandidate
-        : path.join(frameworkRoot, "..", "..");
     const grammarsRoot = path.resolve(values["grammars-root"]
         ?? process.env.PLURNK_MIMETYPES_GRAMMARS_ROOT
-        ?? defaultRoot);
+        ?? path.join(frameworkRoot, "..", "..", GRAMMARS_REPOSITORY));
     const results = await runGrammarLifecycle({
         check: values.check,
         grammarsRoot,
         frameworkRoot,
-        issueMapPath: values["issue-map"] === undefined
-            ? undefined
-            : path.resolve(values["issue-map"]),
+        issue: values.issue,
         only: values.only,
     });
     console.log(`${values.check ? "CHECK" : "UPDATE"} — ${results.length} grammar packages under ${grammarsRoot}`);

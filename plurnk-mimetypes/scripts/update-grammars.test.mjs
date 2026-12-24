@@ -92,40 +92,71 @@ test("{§mimetype-grammar-packages} update refuses mutation without repository-l
     await using fixture = await makeGrammars(["alpha"]);
     const run = async () => ({ stdout: "BUMP old -> new\n", stderr: "" });
     await assert.rejects(runGrammarLifecycle({ ...fixture, check: false, run }),
-        /update requires --issue-map/);
+        /update requires --issue with a positive plurnk-mimetypes-extra issue number/);
+    await assert.rejects(runGrammarLifecycle({ ...fixture, check: false, issue: "0", run }), /update requires --issue/);
 });
 
-test("{§mimetype-grammar-packages} update stops at the first failed lifecycle command", async () => {
-    await using fixture = await makeGrammars(["alpha"]);
-    const issueMapPath = path.join(fixture.temporary.path, "issues.json");
-    await writeFile(issueMapPath, JSON.stringify({ alpha: 7 }));
-    const calls = [];
-    const run = async (command, args) => {
-        calls.push([command, args]);
+// A scripted consolidated checkout: every grammar workspace lives under one plurnk-mimetypes-extra root.
+const consolidatedRun = (calls, { behind, origin = "ssh://git@ssh.possumtech.com/plurnk/plurnk-mimetypes-extra.git", failOn } = {}) =>
+    async (command, args, cwd) => {
+        calls.push({ command, args, cwd });
+        if (failOn?.(command, args)) throw new Error("lifecycle command failed");
         if (command === "node" && args[0] === "scripts/update-pin.mjs" && args.includes("--check")) {
-            return { stdout: "BUMP old -> new\n", stderr: "" };
-        }
-        if (command === "node" && args[0] === "scripts/update-pin.mjs" && args.length === 1) {
-            throw new Error("pin failed");
+            return { stdout: behind.some((slug) => cwd.endsWith(slug)) ? "BUMP old -> new\n" : "up to date\n", stderr: "" };
         }
         if (command === "git" && args[0] === "status") return { stdout: "", stderr: "" };
         if (command === "git" && args[0] === "branch") return { stdout: "main\n", stderr: "" };
-        if (command === "git" && args[0] === "remote") {
-            return { stdout: "ssh://git@ssh.possumtech.com/plurnk/plurnk-mimetypes-grammar-alpha.git\n", stderr: "" };
-        }
+        if (command === "git" && args[0] === "remote") return { stdout: `${origin}\n`, stderr: "" };
         if (command === "git" && args[0] === "rev-parse") return { stdout: "abc\n", stderr: "" };
         if (command === "git" && args[0] === "var") return { stdout: "an-agent <agent@example.test> 0 +0000\n", stderr: "" };
         if (command === "git" && args[0] === "config") return { stdout: "signer@example.test\n", stderr: "" };
         return { stdout: "", stderr: "" };
     };
-    await assert.rejects(runGrammarLifecycle({
-        ...fixture,
-        check: false,
-        issueMapPath,
-        run,
-    }), /alpha: update stopped/);
-    assert.equal(calls.some(([command, args]) => command === "npm" && args[0] === "run"), false);
-    assert.equal(calls.some(([command, args]) => command === "git" && args[0] === "push"), false);
+
+test("{§mimetype-grammar-packages} update stops at the first failed lifecycle command", async () => {
+    await using fixture = await makeGrammars(["alpha"]);
+    const calls = [];
+    const run = consolidatedRun(calls, {
+        behind: ["alpha"],
+        failOn: (command, args) => command === "node" && args[0] === "scripts/update-pin.mjs" && args.length === 1,
+    });
+    await assert.rejects(runGrammarLifecycle({ ...fixture, check: false, issue: "7", run }),
+        /plurnk-mimetypes-extra: update stopped on chore\/grammar-upstream-7/);
+    assert.equal(calls.some(({ command, args }) => command === "npm" && args[0] === "run"), false);
+    assert.equal(calls.some(({ command, args }) => command === "git" && (args[0] === "commit" || args[0] === "push")), false);
+});
+
+test("{§mimetype-grammar-packages} update refuses a checkout whose origin is not canonical plurnk-mimetypes-extra", async () => {
+    await using fixture = await makeGrammars(["alpha"]);
+    const calls = [];
+    const run = consolidatedRun(calls, {
+        behind: ["alpha"],
+        origin: "ssh://git@ssh.possumtech.com/plurnk/plurnk-mimetypes-grammar-alpha.git",
+    });
+    await assert.rejects(runGrammarLifecycle({ ...fixture, check: false, issue: "7", run }),
+        /plurnk-mimetypes-extra: origin is not the canonical Gitea repository/);
+    assert.equal(calls.some(({ command, args }) => command === "git" && args[0] === "switch"), false);
+});
+
+test("{§mimetype-grammar-packages} update advances every behind grammar on one branch, one signed commit, one push", async () => {
+    await using fixture = await makeGrammars(["alpha", "beta", "gamma"]);
+    const calls = [];
+    const run = consolidatedRun(calls, { behind: ["alpha", "gamma"] });
+    const results = await runGrammarLifecycle({ ...fixture, check: false, issue: "12", run });
+    assert.deepEqual(results.map(({ slug, state }) => ({ slug, state })), [
+        { slug: "alpha", state: "pushed" },
+        { slug: "beta", state: "current" },
+        { slug: "gamma", state: "pushed" },
+    ]);
+    const atRoot = calls.filter(({ cwd }) => cwd === fixture.grammarsRoot).map(({ command, args }) => [command, ...args]);
+    assert.deepEqual(atRoot.filter(([, verb]) => ["switch", "add", "commit", "push"].includes(verb)), [
+        ["git", "switch", "-c", "chore/grammar-upstream-12"],
+        ["git", "add", "--", "plurnk-mimetypes-grammar-alpha", "plurnk-mimetypes-grammar-gamma", "package-lock.json"],
+        ["git", "commit", "-S", "-m", "chore(grammar): update upstream pins (#12)"],
+        ["git", "push", "--set-upstream", "origin", "chore/grammar-upstream-12"],
+    ]);
+    const rebuilt = calls.filter(({ command, args }) => command === "npm" && args[1] === "build:wasm").map(({ cwd }) => path.basename(cwd));
+    assert.deepEqual(rebuilt, ["plurnk-mimetypes-grammar-alpha", "plurnk-mimetypes-grammar-gamma"]);
 });
 }
 
