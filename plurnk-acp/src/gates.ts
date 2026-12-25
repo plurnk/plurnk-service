@@ -87,7 +87,6 @@ const peerCanReceiveProposal = (
     wsTarget: WorkspaceScopeTarget,
 ): boolean => {
     if (session.isolatedActorId !== undefined) return false;
-    if (seam.credentials.face() === null) return true;
     const evaluated = evaluatePrincipalCapabilities(peer.scopes, {
         scopesSupported: seam.credentials.face()?.scopesSupported,
     });
@@ -112,7 +111,7 @@ const peerCanReceiveInteraction = (
     if (session.isolatedActorId !== undefined) {
         return session.isolatedActorId === targetActor.id;
     }
-    if (seam.credentials.face() === null || peer.canDelegateActor === true) {
+    if ((seam.credentials.face() === null && peer.scopes === undefined) || peer.canDelegateActor === true) {
         return true;
     }
     const evaluated = evaluatePrincipalCapabilities(peer.scopes, {
@@ -133,7 +132,6 @@ const peerCanWriteStandingRules = (
     peer: AcpPeer,
     wsTarget: WorkspaceScopeTarget,
 ): boolean => {
-    if (seam.credentials.face() === null) return true;
     const evaluated = evaluatePrincipalCapabilities(peer.scopes, {
         scopesSupported: seam.credentials.face()?.scopesSupported,
     });

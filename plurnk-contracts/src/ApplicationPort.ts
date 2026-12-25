@@ -23,7 +23,7 @@ import type {
 } from "./types.generated.ts";
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
 import type { TraceContextCarrier } from "./TraceContext.ts";
-import type { GrantedFileCapability } from "./Capabilities.ts";
+import type { GrantedWorkspaceCapability } from "./Capabilities.ts";
 import type { ApplicationInboxMessage, ApplicationMessage, MessageResource } from "./MessageResource.ts";
 import type { ApplicationStream } from "./ApplicationStream.ts";
 import type {
@@ -339,7 +339,7 @@ export interface ApplicationPort extends HttpHost {
         readonly createdAt: string;
         /** {§machine-processes} When the workspace was archived, or null while it is unarchived. */
         readonly archivedAt: string | null;
-        readonly capabilities?: readonly GrantedFileCapability[];
+        readonly capabilities?: readonly GrantedWorkspaceCapability[];
     }>>;
     listSessions(
         workspaceId: number,

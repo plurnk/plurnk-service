@@ -14,6 +14,12 @@ export type WorkspaceFileAccessLevel = "read" | "write";
 export type WorkspaceScheduleAccessLevel = "read" | "write";
 export type GrantedFileCapability = "files:read" | "files:write";
 export type GrantedScheduleCapability = "schedule:read" | "schedule:write";
+export type GrantedWorkspaceCapability =
+    | "acp"
+    | "session"
+    | "actor"
+    | GrantedFileCapability
+    | GrantedScheduleCapability;
 export type WorkspaceScopeTarget =
     | number
     | { readonly id?: number | null; readonly name?: string | null };
@@ -115,6 +121,23 @@ export type CapabilityEvaluationResult =
 export type SessionCapabilityNormalizationResult =
     | { readonly ok: true; readonly scope: SessionCapabilityScope }
     | { readonly ok: false; readonly malformedScopes: readonly string[] };
+
+export type PrincipalScopeAttenuationResult =
+    | {
+          readonly ok: true;
+          readonly scopes: readonly string[];
+          readonly capabilities: PrincipalCapabilities;
+      }
+    | {
+          readonly ok: false;
+          readonly reason: "malformed-capability-scope";
+          readonly malformedScopes: readonly string[];
+      }
+    | {
+          readonly ok: false;
+          readonly reason: "capability-attenuation-exceeded";
+          readonly exceededScopes: readonly string[];
+      };
 
 const CAPABILITY_NAMESPACES: ReadonlySet<string> = new Set([
     "acp",
@@ -900,6 +923,93 @@ export const listGrantedWorkspaceScheduleCapabilities = (
     return [];
 };
 
+export const listGrantedWorkspaceCapabilities = (
+    capabilities: PrincipalCapabilities,
+    workspace: WorkspaceScopeTarget,
+    options: { readonly workspaceName?: string | null; readonly fileAccess?: FileAccessLevel } = {},
+): readonly GrantedWorkspaceCapability[] => {
+    const { workspaceName, fileAccess } = options;
+    const out: GrantedWorkspaceCapability[] = [];
+    if (isWorkspaceFullAuthority(capabilities, workspace, workspaceName)) {
+        out.push("acp");
+    }
+    if (hasWorkspaceSessionAccess(capabilities, workspace, workspaceName)) {
+        out.push("session");
+    }
+    if (hasWorkspaceParticipantAccess(capabilities, workspace, workspaceName)) {
+        out.push("actor");
+    }
+    const effectiveFiles = fileAccess ?? effectiveWorkspaceFileAccess(capabilities, workspace, workspaceName);
+    if (effectiveFiles === "read" || effectiveFiles === "write") {
+        out.push("files:read");
+    }
+    if (effectiveFiles === "write") {
+        out.push("files:write");
+    }
+    const effectiveSchedule = effectiveWorkspaceScheduleAccess(capabilities, workspace, workspaceName);
+    if (effectiveSchedule === "read" || effectiveSchedule === "write") {
+        out.push("schedule:read");
+    }
+    if (effectiveSchedule === "write") {
+        out.push("schedule:write");
+    }
+    return out;
+};
+
+/**
+ * {§credential-authority} {§http-admission} {§session-capability-scope} Validate a request-supplied
+ * capability attenuation mask (`Plurnk-Assume-Scope` or `?assume_scope=`) and assert that every
+ * requested capability token is satisfied by `verifiedCapabilities` (`Assumed ⊑ Verified`).
+ * Rejects empty, neutral-only, or malformed tokens fail-closed so attenuation can only narrow authority.
+ */
+export const attenuatePrincipalScopes = (
+    verifiedCapabilities: PrincipalCapabilities,
+    rawAssumed: string | readonly string[],
+    workspaces?: ReadonlyArray<{ readonly id: number; readonly name: string }>,
+): PrincipalScopeAttenuationResult => {
+    const tokens = (typeof rawAssumed === "string" ? [rawAssumed] : rawAssumed)
+        .flatMap((part) => (typeof part === "string" ? part.split(/[\s,]+/u) : [String(part)]))
+        .map((token) => token.trim())
+        .filter((token) => token.length > 0);
+    if (tokens.length === 0) {
+        return { ok: false, reason: "malformed-capability-scope", malformedScopes: [] };
+    }
+    const malformedScopes: string[] = [];
+    const deduped: string[] = [];
+    for (const token of tokens) {
+        const parsed = parseCapabilityScope(token);
+        if (parsed.kind === "malformed" || parsed.kind === "neutral") {
+            malformedScopes.push(token);
+            continue;
+        }
+        if (!deduped.includes(token)) {
+            deduped.push(token);
+        }
+    }
+    if (malformedScopes.length > 0) {
+        return { ok: false, reason: "malformed-capability-scope", malformedScopes };
+    }
+    const exceededScopes = deduped.filter(
+        (token) => !satisfiesCapabilityScope(verifiedCapabilities, token, workspaces),
+    );
+    if (exceededScopes.length > 0) {
+        return { ok: false, reason: "capability-attenuation-exceeded", exceededScopes };
+    }
+    const evaluated = evaluatePrincipalCapabilities(deduped, { scopesSupported: ["acp"] });
+    if (!evaluated.ok) {
+        return {
+            ok: false,
+            reason: "malformed-capability-scope",
+            malformedScopes: evaluated.reason === "malformed-capability-scope" ? evaluated.malformedScopes : deduped,
+        };
+    }
+    return {
+        ok: true,
+        scopes: deduped,
+        capabilities: evaluated.capabilities,
+    };
+};
+
 interface StructuredSessionGrants {
     files: FileAccessLevel;
     schedule: ScheduleAccessLevel;
@@ -1364,6 +1474,27 @@ export const globalFilesAccessCeiling = (
         ceiling = maxAccess(ceiling, access);
     }
     for (const access of capabilities.filesByWorkspaceName.values()) {
+        ceiling = maxAccess(ceiling, access);
+    }
+    return ceiling;
+};
+
+export const globalScheduleAccessCeiling = (
+    capabilities: PrincipalCapabilities,
+): ScheduleAccessLevel => {
+    if (
+        capabilities.acp ||
+        capabilities.fullAuthority ||
+        capabilities.acpWorkspaces.size > 0 ||
+        capabilities.acpWorkspaceNames.size > 0
+    ) {
+        return "write";
+    }
+    let ceiling = capabilities.scheduleAll;
+    for (const access of capabilities.scheduleByWorkspace.values()) {
+        ceiling = maxAccess(ceiling, access);
+    }
+    for (const access of capabilities.scheduleByWorkspaceName.values()) {
         ceiling = maxAccess(ceiling, access);
     }
     return ceiling;

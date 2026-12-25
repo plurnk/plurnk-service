@@ -59,10 +59,13 @@ export interface ApplicationConfigPolicy {
     readonly writable: boolean;
 }
 
-/** {§credential-authority} {§workspace-files} Effective capability ceiling reflected to a principal in `initialize`. */
+/** {§credential-authority} {§workspace-files} {§session-capability-scope} Effective capability ceiling reflected to a non-global-full-authority principal in `initialize`. */
 export interface ApplicationPrincipalCapabilities {
     readonly acp: boolean;
+    readonly session?: boolean;
+    readonly actor?: boolean;
     readonly files: "none" | "read" | "write";
+    readonly schedule?: ScheduleAccessLevel;
 }
 
 /** {§operator-config-workspace-settings} Operator-enforced daemon policy advertised to clients. */

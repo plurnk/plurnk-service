@@ -788,7 +788,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                   key === "channel" ||
                   key === "session" ||
                   key === "download" ||
-                  key === "access_token"
+                  key === "access_token" ||
+                  key === "assume_scope"
                 : key === "target" || key === "channel" || key === "session";
             if (!allowed) {
                 writeHttpProblem(
@@ -1550,7 +1551,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                         key !== "channel" &&
                         key !== "offset" &&
                         key !== "download" &&
-                        key !== "access_token"
+                        key !== "access_token" &&
+                        key !== "assume_scope"
                     ) {
                         validEntryQuery = false;
                         break;
@@ -2060,7 +2062,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             return;
         }
         for (const key of url.searchParams.keys()) {
-            if (key !== "path" && key !== "access_token") {
+            if (key !== "path" && key !== "access_token" && key !== "assume_scope") {
                 writeSocketProblem(
                     socket,
                     httpProblem("files-query-invalid", 400, `Unsupported query parameter '${key}'.`, {
