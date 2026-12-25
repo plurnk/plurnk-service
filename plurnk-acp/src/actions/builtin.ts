@@ -1555,7 +1555,7 @@ export const dispatchBuiltinAction = async (args: {
                 },
             };
         }
-        const authActive = seam.credentials?.face() !== null;
+        const authActive = seam.credentials?.face() !== null || peerCaps.hasRecognizedCapability;
         const enrichedStatements: PlurnkStatement[] = [];
         for (const stmt of statements) {
             if (stmt.op === "send" && stmt.actor !== undefined && stmt.actor !== null) {

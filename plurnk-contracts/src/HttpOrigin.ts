@@ -1,7 +1,9 @@
 import type { CredentialAuthority } from "./Application.ts";
 import {
+    attenuatePrincipalScopes,
     evaluatePrincipalCapabilities,
     satisfiesAnyCapabilityScope,
+    type PrincipalCapabilities,
 } from "./Capabilities.ts";
 import { isLoopbackHost } from "./guards.ts";
 import Problems from "./Problems.ts";
@@ -21,8 +23,25 @@ export interface RequestHeaders {
     };
 }
 
+export const HEADER_ASSUME_SCOPE = "plurnk-assume-scope" as const;
+export const QUERY_ASSUME_SCOPE = "assume_scope" as const;
+
 const firstHeader = (raw: string | readonly string[] | undefined): string | undefined =>
     typeof raw === "string" ? raw : Array.isArray(raw) ? raw[0] : undefined;
+
+const findHeaderIgnoreCase = (
+    headers: Readonly<Record<string, string | readonly string[] | undefined>>,
+    lowerName: string,
+): string | undefined => {
+    const direct = firstHeader(headers[lowerName]);
+    if (direct !== undefined) return direct;
+    for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() === lowerName) {
+            return firstHeader(value);
+        }
+    }
+    return undefined;
+};
 
 const isWildcardBindHost = (host: string): boolean =>
     host === "0.0.0.0" || host === "::" || host === "[::]";
@@ -446,25 +465,144 @@ const extractWsProtocolBearer = (rawProtocol: string | readonly string[] | undef
     return null;
 };
 
+const extractRequestedAssumeScope = (
+    req: RequestHeaders & { readonly url?: string | undefined },
+    allowQueryToken: boolean,
+): string | null => {
+    const headerVal = findHeaderIgnoreCase(req.headers, HEADER_ASSUME_SCOPE);
+    if (headerVal !== undefined) {
+        return headerVal.trim();
+    }
+    if (allowQueryToken && typeof req.url === "string" && req.url.length > 0) {
+        try {
+            const url = new URL(req.url, "http://listener");
+            const values = url.searchParams.getAll(QUERY_ASSUME_SCOPE);
+            if (values.length > 0) {
+                return values.join(" ").trim();
+            }
+        } catch {
+            return null;
+        }
+    }
+    return null;
+};
+
+const applyAssumeScopeAttenuation = (args: {
+    readonly verifiedCapabilities: PrincipalCapabilities;
+    readonly rawAssumeScope: string;
+    readonly domain: string;
+    readonly codePrefix: string | undefined;
+    readonly resourceOrigin: string | undefined;
+    readonly fallbackRequiredScopes: readonly string[];
+}):
+    | {
+          readonly ok: true;
+          readonly scopes: readonly string[];
+          readonly capabilities: PrincipalCapabilities;
+      }
+    | {
+          readonly ok: false;
+          readonly challenge: string;
+          readonly problem: ProblemDetails;
+      } => {
+    const attenuated = attenuatePrincipalScopes(args.verifiedCapabilities, args.rawAssumeScope);
+    if (!attenuated.ok) {
+        if (attenuated.reason === "malformed-capability-scope") {
+            const safeMalformed = attenuated.malformedScopes
+                .slice(0, 8)
+                .map((s) => sanitizeHeaderValue(s).slice(0, 64))
+                .filter((s) => s.length > 0);
+            const suffix = safeMalformed.length > 0 ? `: ${safeMalformed.join(", ")}` : "";
+            return createInsufficientScopeRefusal({
+                domain: args.domain,
+                codePrefix: args.codePrefix,
+                slug: "capability-scope-malformed",
+                resourceOrigin: args.resourceOrigin,
+                requiredScopes: args.fallbackRequiredScopes,
+                detail:
+                    safeMalformed.length > 0
+                        ? `The requested capability attenuation scope carried malformed or non-capability token(s)${suffix}.`
+                        : "The requested capability attenuation scope must specify at least one valid capability token.",
+                recovery: `Supply valid capability tokens in \`Plurnk-Assume-Scope\` (for example \`files:read\`, \`files:write\`, \`session:<workspace>\`, or \`acp:<workspace>\`).`,
+            });
+        }
+        const safeExceeded = attenuated.exceededScopes
+            .slice(0, 8)
+            .map((s) => sanitizeHeaderValue(s).slice(0, 64))
+            .filter((s) => s.length > 0);
+        return createInsufficientScopeRefusal({
+            domain: args.domain,
+            codePrefix: args.codePrefix,
+            slug: "capability-attenuation-exceeded",
+            resourceOrigin: args.resourceOrigin,
+            requiredScopes: safeExceeded.length > 0 ? safeExceeded : args.fallbackRequiredScopes,
+            detail: `The requested capability attenuation scope (${safeExceeded.join(", ")}) exceeds the principal's verified authority.`,
+            recovery: "Request only capability scopes satisfied by the verified principal.",
+        });
+    }
+    return {
+        ok: true,
+        scopes: attenuated.scopes,
+        capabilities: attenuated.capabilities,
+    };
+};
+
 /**
  * {§credential-authority} {§http-host} {§http-admission} Verifies an HTTP/WebSocket request against the daemon's
  * `CredentialAuthority` using `Authorization: Bearer <token>` (or `Sec-WebSocket-Protocol: bearer.<token>` /
- * `?access_token=<token>` when `allowQueryToken` is set), returning the admitted principal `subject` and `scopes`,
- * or an RFC 9457 Problem and RFC 6750 / RFC 9728 `WWW-Authenticate` challenge.
+ * `?access_token=<token>` when `allowQueryToken` is set) and applies optional monotonic request capability
+ * attenuation (`Plurnk-Assume-Scope` or `?assume_scope=` when `allowQueryToken` is set), returning the admitted
+ * principal `subject` and effective `scopes`, or an RFC 9457 Problem and RFC 6750 / RFC 9728 `WWW-Authenticate` challenge.
  */
 export const admitBearerRequest = async (
     credentials: CredentialAuthority,
     req: RequestHeaders & { readonly url?: string | undefined },
     options: BearerAdmissionOptions = {},
 ): Promise<BearerAdmission> => {
+    const domain = options.domain ?? "daemon:http";
+    const codePrefix = options.codePrefix;
+    const rawAssumeScope = extractRequestedAssumeScope(req, options.allowQueryToken === true);
     const face = credentials.face();
     const resourceOrigin = face?.issuer(req);
     if (face === null || resourceOrigin === undefined) {
-        return { ok: true, subject: null };
+        if (rawAssumeScope === null) {
+            return { ok: true, subject: null };
+        }
+        const unconfiguredVerified = evaluatePrincipalCapabilities(undefined);
+        if (!unconfiguredVerified.ok) {
+            return createInsufficientScopeRefusal({
+                domain,
+                codePrefix,
+                requiredScopes: unconfiguredVerified.requiredScopes,
+            });
+        }
+        const attenuated = applyAssumeScopeAttenuation({
+            verifiedCapabilities: unconfiguredVerified.capabilities,
+            rawAssumeScope,
+            domain,
+            codePrefix,
+            resourceOrigin: undefined,
+            fallbackRequiredScopes: ["acp", "files:read", "files:write"],
+        });
+        if (!attenuated.ok) {
+            return attenuated;
+        }
+        if (options.requiredScopes !== undefined && options.requiredScopes.length > 0) {
+            if (!satisfiesAnyCapabilityScope(attenuated.capabilities, options.requiredScopes)) {
+                return createInsufficientScopeRefusal({
+                    domain,
+                    codePrefix,
+                    requiredScopes: options.requiredScopes,
+                });
+            }
+        }
+        return {
+            ok: true,
+            subject: null,
+            scopes: attenuated.scopes,
+        };
     }
 
-    const domain = options.domain ?? "daemon:http";
-    const codePrefix = options.codePrefix;
     const problem = (slug: string, status: number, detail: string, fields: Readonly<Record<string, unknown>>): ProblemDetails =>
         Problems.create(domain, slug, status, detail, {
             ...(codePrefix === undefined ? {} : { code: `${codePrefix}/${slug}` }),
@@ -542,8 +680,31 @@ export const admitBearerRequest = async (
         });
     }
 
+    let effectiveCapabilities = evaluated.capabilities;
+    let effectiveScopes = claims.scopes;
+    let effectiveCanDelegate = claims.canDelegateActor === true;
+
+    if (rawAssumeScope !== null) {
+        const attenuated = applyAssumeScopeAttenuation({
+            verifiedCapabilities: evaluated.capabilities,
+            rawAssumeScope,
+            domain,
+            codePrefix,
+            resourceOrigin,
+            fallbackRequiredScopes: ["acp", "files:read", "files:write"],
+        });
+        if (!attenuated.ok) {
+            return attenuated;
+        }
+        effectiveCapabilities = attenuated.capabilities;
+        effectiveScopes = attenuated.scopes;
+        effectiveCanDelegate =
+            claims.canDelegateActor === true &&
+            (effectiveCapabilities.acp || effectiveCapabilities.fullAuthority);
+    }
+
     if (options.requiredScopes !== undefined && options.requiredScopes.length > 0) {
-        if (!satisfiesAnyCapabilityScope(evaluated.capabilities, options.requiredScopes)) {
+        if (!satisfiesAnyCapabilityScope(effectiveCapabilities, options.requiredScopes)) {
             return createInsufficientScopeRefusal({
                 domain,
                 codePrefix,
@@ -561,8 +722,8 @@ export const admitBearerRequest = async (
         ...(claims.picture !== undefined ? { picture: claims.picture } : {}),
         ...(claims.locale !== undefined ? { locale: claims.locale } : {}),
         ...(claims.zoneinfo !== undefined ? { zoneinfo: claims.zoneinfo } : {}),
-        ...(claims.scopes !== undefined ? { scopes: claims.scopes } : {}),
-        ...(claims.canDelegateActor === true ? { canDelegateActor: true } : {}),
+        ...(effectiveScopes !== undefined ? { scopes: effectiveScopes } : {}),
+        ...(effectiveCanDelegate ? { canDelegateActor: true } : {}),
         ...(typeof claims.expiresAt === "number" && Number.isFinite(claims.expiresAt)
             ? { expiresAt: claims.expiresAt }
             : {}),

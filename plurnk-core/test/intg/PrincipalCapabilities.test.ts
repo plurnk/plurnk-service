@@ -97,7 +97,8 @@ const startMockOidc = async (): Promise<{
 
 const openAcpWs = async (
     baseUrl: string,
-    token: string,
+    token?: string,
+    query = "",
 ): Promise<{
     readonly init: {
         capabilities?: { session?: unknown };
@@ -106,8 +107,9 @@ const openAcpWs = async (
     request(method: string, params: unknown): Promise<{ readonly result?: unknown; readonly error?: unknown }>;
     close(): void;
 }> => {
-    const wsUrl = baseUrl.replace(/^http/u, "ws") + "/acp";
-    const ws = new WebSocket(wsUrl, ["acp", `bearer.${token}`]);
+    const wsUrl = baseUrl.replace(/^http/u, "ws") + "/acp" + query;
+    const protocols = token !== undefined ? ["acp", `bearer.${token}`] : ["acp"];
+    const ws = new WebSocket(wsUrl, protocols);
     let nextId = 1;
     const pending = new Map<
         number,
@@ -385,7 +387,7 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
     assert.deepEqual(collabClient.init.capabilities, {});
     assert.deepEqual(collabClient.init._meta?.plurnk?.policy, {
         projectRoot: "confined",
-        capabilities: { acp: false, files: "write" },
+        capabilities: { acp: false, session: false, actor: false, files: "write", schedule: "none" },
         families: [],
         familyScopes: {},
     });
@@ -593,4 +595,194 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
         });
         assert.equal((deleted.result as { path: string }).path, "notes.md");
     });
+
+    // 8. Multi-role capability projection (`acp:<ws1>`, `session:<ws1>`) & OIDC `Plurnk-Assume-Scope` / `?assume_scope=` attenuation.
+    const wsAdminToken = idp.sign({ sub: "wsadmin|1", scope: `openid acp:${ctx.ws1}` });
+    const sessionToken = idp.sign({ sub: "sessuser|1", scope: `openid session:${ctx.ws1} files:read:${ctx.ws1}` });
+    const wsAdminClient = await openAcpWs(ctx.baseUrl, wsAdminToken);
+    const sessionClient = await openAcpWs(ctx.baseUrl, sessionToken);
+    const attenuatedOidcClient = await openAcpWs(
+        ctx.baseUrl,
+        acpToken,
+        `?assume_scope=${encodeURIComponent(`files:read:${ctx.ws2}`)}`,
+    );
+    t.after(() => {
+        wsAdminClient.close();
+        sessionClient.close();
+        attenuatedOidcClient.close();
+    });
+
+    assert.deepEqual(wsAdminClient.init._meta?.plurnk?.policy?.capabilities, {
+        acp: false,
+        session: true,
+        actor: true,
+        files: "write",
+        schedule: "write",
+    });
+    const wsAdminList = await wsAdminClient.request("_plurnk/action", { kind: "workspace.list", params: {} });
+    assert.deepEqual(
+        (wsAdminList.result as { workspaces: Array<{ id: number; capabilities?: string[] }> }).workspaces.map((w) => ({
+            id: w.id,
+            capabilities: w.capabilities,
+        })),
+        [
+            {
+                id: ctx.ws1,
+                capabilities: [
+                    "acp",
+                    "session",
+                    "actor",
+                    "files:read",
+                    "files:write",
+                    "schedule:read",
+                    "schedule:write",
+                ],
+            },
+        ],
+    );
+
+    assert.deepEqual(sessionClient.init._meta?.plurnk?.policy?.capabilities, {
+        acp: false,
+        session: true,
+        actor: true,
+        files: "read",
+        schedule: "none",
+    });
+    const sessionList = await sessionClient.request("_plurnk/action", { kind: "workspace.list", params: {} });
+    assert.deepEqual(
+        (sessionList.result as { workspaces: Array<{ id: number; capabilities?: string[] }> }).workspaces.map((w) => ({
+            id: w.id,
+            capabilities: w.capabilities,
+        })),
+        [{ id: ctx.ws1, capabilities: ["session", "actor", "files:read"] }],
+    );
+
+    assert.deepEqual(attenuatedOidcClient.init._meta?.plurnk?.policy?.capabilities, {
+        acp: false,
+        session: false,
+        actor: false,
+        files: "read",
+        schedule: "none",
+    });
+    const attenuatedWrite = await attenuatedOidcClient.request("_plurnk/action", {
+        kind: "workspace.files.write",
+        params: { workspaceId: ctx.ws2, path: "readme.md", content: "blocked" },
+    });
+    assert.equal(Problems.fromError(attenuatedWrite.error)?.status, 403);
+    assert.equal(
+        (
+            await fetch(`${ctx.baseUrl}/share`, {
+                headers: {
+                    authorization: `Bearer ${acpToken}`,
+                    "plurnk-assume-scope": `files:read:${ctx.ws2}`,
+                },
+            })
+        ).status,
+        403,
+    );
+    const escalatedRes = await fetch(`${ctx.baseUrl}/quiescence`, {
+        headers: {
+            authorization: `Bearer ${collabToken}`,
+            "plurnk-assume-scope": "acp",
+        },
+    });
+    assert.equal(escalatedRes.status, 403);
+    const escalatedProblem = (await escalatedRes.json()) as { code?: string };
+    assert.match(escalatedProblem.code ?? "", /capability-attenuation-exceeded$/u);
+});
+
+test("{§credential-authority} {§http-admission} {§acp-http-authorization} unauthenticated loopback enforces Plurnk-Assume-Scope and ?assume_scope= attenuation across ACP, HTTP files, /share, /quiescence, and /notifications", async (t) => {
+    const ctx = await startComposedDaemon(t, {
+        PLURNK_AUTH_ISSUER: "",
+    });
+
+    const previewClient = await openAcpWs(
+        ctx.baseUrl,
+        undefined,
+        `?assume_scope=${encodeURIComponent(`files:read:${ctx.ws2}`)}`,
+    );
+    t.after(() => previewClient.close());
+
+    assert.deepEqual(previewClient.init.capabilities, {});
+    assert.deepEqual(previewClient.init._meta?.plurnk?.policy, {
+        projectRoot: "confined",
+        capabilities: { acp: false, session: false, actor: false, files: "read", schedule: "none" },
+        families: [],
+        familyScopes: {},
+    });
+
+    const wsList = await previewClient.request("_plurnk/action", { kind: "workspace.list", params: {} });
+    assert.deepEqual(
+        (wsList.result as { workspaces: Array<{ id: number; capabilities?: string[] }> }).workspaces.map((w) => ({
+            id: w.id,
+            capabilities: w.capabilities,
+        })),
+        [{ id: ctx.ws2, capabilities: ["files:read"] }],
+    );
+
+    const readOk = await previewClient.request("_plurnk/action", {
+        kind: "workspace.files.read",
+        params: { workspaceId: ctx.ws2, path: "readme.md" },
+    });
+    assert.equal((readOk.result as { content: string }).content, "ws2 readonly\n");
+
+    const writeDenied = await previewClient.request("_plurnk/action", {
+        kind: "workspace.files.write",
+        params: { workspaceId: ctx.ws2, path: "readme.md", content: "denied" },
+    });
+    assert.equal(Problems.fromError(writeDenied.error)?.status, 403);
+
+    const ungrantedRead = await previewClient.request("_plurnk/action", {
+        kind: "workspace.files.read",
+        params: { workspaceId: ctx.ws1, path: "notes.md" },
+    });
+    assert.equal(Problems.fromError(ungrantedRead.error)?.status, 404);
+
+    assert.equal(
+        (
+            await fetch(`${ctx.baseUrl}/acp/${ctx.ws2}/files?path=readme.md`, {
+                method: "PUT",
+                headers: {
+                    "content-type": "text/plain",
+                    "Plurnk-Assume-Scope": `files:read:${ctx.ws2}`,
+                },
+                body: "denied",
+            })
+        ).status,
+        403,
+    );
+    assert.equal(
+        (
+            await fetch(`${ctx.baseUrl}/share?assume_scope=${encodeURIComponent(`files:read:${ctx.ws2}`)}`)
+        ).status,
+        403,
+    );
+    assert.equal(
+        (
+            await fetch(`${ctx.baseUrl}/quiescence`, {
+                headers: { "Plurnk-Assume-Scope": `files:read:${ctx.ws2}` },
+            })
+        ).status,
+        403,
+    );
+
+    const sseAc = new AbortController();
+    t.after(() => sseAc.abort());
+    const sseRes = await fetch(
+        `${ctx.baseUrl}/notifications?assume_scope=${encodeURIComponent(`files:read:${ctx.ws2}`)}`,
+        { signal: sseAc.signal },
+    );
+    assert.equal(sseRes.status, 200);
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseText = "";
+    while (!sseText.includes("event: notifications/snapshot")) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseText += decoder.decode(value, { stream: true });
+    }
+    sseAc.abort();
+    await reader.cancel().catch(() => undefined);
+    assert.doesNotMatch(sseText, /ws1|ws3|headless|outside/u);
+    assert.match(sseText, /"sessions":\[\]/u);
 });

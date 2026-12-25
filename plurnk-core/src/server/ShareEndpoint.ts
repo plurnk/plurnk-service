@@ -31,7 +31,7 @@ const shareProblem = (
         ...fields,
     });
 
-const ALLOWED_QUERY_KEYS = new Set(["format", "workspace", "workspaceId", "access_token"]);
+const ALLOWED_QUERY_KEYS = new Set(["format", "workspace", "workspaceId", "access_token", "assume_scope"]);
 
 export default class ShareEndpoint implements DaemonModule {
     readonly mounts: readonly string[] = Object.freeze(["/share"]);
@@ -71,7 +71,7 @@ export default class ShareEndpoint implements DaemonModule {
         }
         const corsHeaders = buildCorsHeaders(allowOrigin, {
             methods: "GET, HEAD, OPTIONS",
-            allowHeaders: "Authorization",
+            allowHeaders: "Authorization, Plurnk-Assume-Scope",
         });
         for (const [key, value] of Object.entries(corsHeaders)) {
             res.setHeader(key, value);

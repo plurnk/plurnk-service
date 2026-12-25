@@ -28,7 +28,7 @@ export const isInitializePayload = (parsedBody: unknown): boolean =>
     isRecord(parsedBody) && parsedBody.jsonrpc === "2.0" && parsedBody.method === "initialize";
 
 const BASE_CORS_ALLOW_HEADERS =
-    "authorization, content-type, accept, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id, traceparent, tracestate";
+    "authorization, plurnk-assume-scope, content-type, accept, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id, traceparent, tracestate";
 
 const HEADER_TOKEN_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u;
 
@@ -99,9 +99,9 @@ export const evaluateMcpBearerCapabilities = (
     scopes: readonly string[] | undefined,
 ): PrincipalCapabilities | null => {
     const face = credentials.face();
-    if (face === null) return null;
+    if (face === null && scopes === undefined) return null;
     const evaluated = evaluatePrincipalCapabilities(scopes, {
-        scopesSupported: face.scopesSupported,
+        scopesSupported: face?.scopesSupported,
     });
     return evaluated.ok ? evaluated.capabilities : null;
 };

@@ -265,6 +265,75 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
         await admitBearerRequest(scopedActive, { headers: { authorization: "Bearer acp-jwt" } }),
         { ok: true, subject: "owner|2", scopes: ["openid", "acp"], expiresAt: 9_999_999_999_999 },
     );
+
+    // Monotonic Plurnk-Assume-Scope / assume_scope attenuation on unconfigured loopback and active OIDC.
+    assert.deepEqual(
+        await admitBearerRequest(unconfigured, {
+            headers: { "Plurnk-Assume-Scope": "files:read:12" },
+        }),
+        { ok: true, subject: null, scopes: ["files:read:12"] },
+    );
+    assert.deepEqual(
+        await admitBearerRequest(
+            unconfigured,
+            { headers: {}, url: "/notifications?assume_scope=files%3Awrite%3Aalpha" },
+            { allowQueryToken: true },
+        ),
+        { ok: true, subject: null, scopes: ["files:write:alpha"] },
+    );
+    // Query assume_scope is ignored when allowQueryToken is false/omitted.
+    assert.deepEqual(
+        await admitBearerRequest(unconfigured, {
+            headers: {},
+            url: "/quiescence?assume_scope=files%3Aread%3A12",
+        }),
+        { ok: true, subject: null },
+    );
+    const loopbackShortfall = await admitBearerRequest(
+        unconfigured,
+        { headers: { "plurnk-assume-scope": "files:read:12" } },
+        { domain: "daemon:quiescence", codePrefix: "daemon/quiescence", requiredScopes: ["acp"] },
+    );
+    assert.equal(loopbackShortfall.ok, false);
+    if (!loopbackShortfall.ok) {
+        assert.equal(loopbackShortfall.problem.status, 403);
+        assert.equal(loopbackShortfall.problem.code, "daemon/quiescence/insufficient-scope");
+    }
+
+    // Active OIDC attenuation narrows scopes, clears canDelegateActor below global acp, and refuses escalation.
+    assert.deepEqual(
+        await admitBearerRequest(scopedActive, {
+            headers: { authorization: "Bearer acp-jwt", "Plurnk-Assume-Scope": "files:write:alpha" },
+        }),
+        { ok: true, subject: "owner|2", scopes: ["files:write:alpha"], expiresAt: 9_999_999_999_999 },
+    );
+    assert.deepEqual(
+        await admitBearerRequest(active, {
+            headers: { authorization: "Bearer delegate-jwt", "Plurnk-Assume-Scope": "acp:alpha" },
+        }),
+        { ok: true, subject: "plurnkbot", scopes: ["acp:alpha"], expiresAt: 9_999_999_999_999 },
+    );
+    const escalated = await admitBearerRequest(
+        active,
+        { headers: { authorization: "Bearer files-ro-jwt", "Plurnk-Assume-Scope": "files:write:12" } },
+        { domain: "acp:http", codePrefix: "acp/http" },
+    );
+    assert.equal(escalated.ok, false);
+    if (!escalated.ok) {
+        assert.equal(escalated.problem.status, 403);
+        assert.equal(escalated.problem.code, "acp/http/capability-attenuation-exceeded");
+        assert.match(escalated.challenge, /scope="files:write:12"/u);
+    }
+    const malformedAssume = await admitBearerRequest(
+        active,
+        { headers: { authorization: "Bearer acp-jwt", "Plurnk-Assume-Scope": "openid" } },
+        { domain: "acp:http", codePrefix: "acp/http" },
+    );
+    assert.equal(malformedAssume.ok, false);
+    if (!malformedAssume.ok) {
+        assert.equal(malformedAssume.problem.status, 403);
+        assert.equal(malformedAssume.problem.code, "acp/http/capability-scope-malformed");
+    }
 });
 test("{§http-host} admitBrowserOrigin blocks cross-site CSRF, cross-site WebSockets, and loopback DNS rebinding while admitting CLI, same-origin, proxied, and CORS-allowed callers", () => {
     const loopback = { host: "127.0.0.1", port: 1066 };

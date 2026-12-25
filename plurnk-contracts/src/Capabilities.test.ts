@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
     NEUTRAL_IDENTITY_SCOPES,
+    attenuatePrincipalScopes,
     configuredCapabilityScopes,
     deriveWorkspaceSessionCapabilityScope,
     effectiveWorkspaceFileAccess,
     effectiveWorkspaceScheduleAccess,
     evaluatePrincipalCapabilities,
+    globalScheduleAccessCeiling,
     hasAnyActorAccess,
     hasAnySessionAccess,
     hasConfiguredCapabilityScopes,
@@ -21,6 +23,7 @@ import {
     globalFilesAccessCeiling,
     hasAnyWorkspaceFileGrant,
     isAllowedFilesOnlyAcpAction,
+    listGrantedWorkspaceCapabilities,
     listGrantedWorkspaceFileCapabilities,
     listGrantedWorkspaceScheduleCapabilities,
     normalizeSessionCapabilityScope,
@@ -621,4 +624,81 @@ test("{§session-capability-scope} {§credential-authority} symbolic workspace n
     assert.equal(sessionAllowsSchedule(["schedule:read"], "write"), false);
     assert.equal(sessionAllowsSchedule(["schedule:write"], "write"), true);
     assert.equal(sessionAllowsSchedule(null, "write"), true);
+    assert.equal(globalScheduleAccessCeiling(schedulePrincipal.capabilities), "write");
+
+    // Per-workspace full capability projection across roles
+    assert.deepEqual(listGrantedWorkspaceCapabilities(resolvedSteward, 12), [
+        "acp",
+        "session",
+        "actor",
+        "files:read",
+        "files:write",
+        "schedule:read",
+        "schedule:write",
+    ]);
+    assert.deepEqual(listGrantedWorkspaceCapabilities(resolvedSteward, 12, { fileAccess: "none" }), [
+        "acp",
+        "session",
+        "actor",
+        "schedule:read",
+        "schedule:write",
+    ]);
+    assert.deepEqual(listGrantedWorkspaceCapabilities(resolvedActor, 12), ["actor"]);
+    assert.deepEqual(listGrantedWorkspaceCapabilities(resolvedSchedule, 12), [
+        "session",
+        "actor",
+        "schedule:read",
+        "schedule:write",
+    ]);
+    assert.deepEqual(listGrantedWorkspaceCapabilities(resolvedSchedule, 15), ["schedule:read"]);
+});
+
+test("{§credential-authority} {§http-admission} {§session-capability-scope} attenuatePrincipalScopes enforces monotonic narrowing and rejects malformed, neutral, or escalating masks", () => {
+    const full = evaluatePrincipalCapabilities(undefined);
+    assert.ok(full.ok);
+
+    const narrowed = attenuatePrincipalScopes(full.capabilities, "files:read:alpha, schedule:write:alpha");
+    assert.equal(narrowed.ok, true);
+    if (narrowed.ok) {
+        assert.deepEqual(narrowed.scopes, ["files:read:alpha", "schedule:write:alpha"]);
+        assert.equal(narrowed.capabilities.fullAuthority, false);
+        assert.equal(narrowed.capabilities.acp, false);
+        assert.equal(effectiveWorkspaceFileAccess(narrowed.capabilities, { name: "alpha" }), "read");
+        assert.equal(effectiveWorkspaceScheduleAccess(narrowed.capabilities, { name: "alpha" }), "write");
+    }
+
+    const wsAdmin = evaluatePrincipalCapabilities(["acp:alpha"]);
+    assert.ok(wsAdmin.ok);
+    const wsNarrowed = attenuatePrincipalScopes(wsAdmin.capabilities, ["session:alpha", "files:write:alpha"]);
+    assert.equal(wsNarrowed.ok, true);
+    if (wsNarrowed.ok) {
+        assert.deepEqual(wsNarrowed.scopes, ["session:alpha", "files:write:alpha"]);
+        assert.equal(isWorkspaceFullAuthority(wsNarrowed.capabilities, { name: "alpha" }), false);
+        assert.equal(hasWorkspaceSessionAccess(wsNarrowed.capabilities, { name: "alpha" }), true);
+        assert.equal(effectiveWorkspaceFileAccess(wsNarrowed.capabilities, { name: "alpha" }), "write");
+    }
+
+    for (const bad of ["", "   ", "openid", "openid profile", "files:read:0", "acp:"]) {
+        const res = attenuatePrincipalScopes(full.capabilities, bad);
+        assert.equal(res.ok, false, bad);
+        if (!res.ok) {
+            assert.equal(res.reason, "malformed-capability-scope", bad);
+        }
+    }
+
+    const readOnly = evaluatePrincipalCapabilities(["files:read:alpha"]);
+    assert.ok(readOnly.ok);
+    for (const [mask, expectedExceeded] of [
+        ["files:write:alpha", ["files:write:alpha"]],
+        ["acp", ["acp"]],
+        ["files:read:alpha session:alpha", ["session:alpha"]],
+        ["files:read:beta", ["files:read:beta"]],
+    ] as const) {
+        const res = attenuatePrincipalScopes(readOnly.capabilities, mask);
+        assert.deepEqual(res, {
+            ok: false,
+            reason: "capability-attenuation-exceeded",
+            exceededScopes: expectedExceeded,
+        });
+    }
 });

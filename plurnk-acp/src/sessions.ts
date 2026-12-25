@@ -931,7 +931,7 @@ export const canPeerDelegateInWorkspace = (
     canDelegateActor: boolean,
     wsTarget?: WorkspaceScopeTarget,
 ): boolean => {
-    if (seam.credentials?.face() === null) return true;
+    if (seam.credentials?.face() === null && !capabilities.hasRecognizedCapability) return true;
     if (canDelegateActor) return true;
     if (!capabilities.hasRecognizedCapability) return false;
     if (capabilities.acp) return true;
@@ -960,7 +960,7 @@ export const resolveCallerIdentity = (
     },
     explicitActor?: ExteriorActorInput,
 ): ResolvedCallerIdentity => {
-    const authActive = seam.credentials?.face() !== null;
+    const authActive = seam.credentials?.face() !== null || identity.scopes !== undefined;
     const verifiedSubject = identity.subject ?? null;
     const verifiedHandle = identity.handle;
     const verifiedName = identity.name;

@@ -71,7 +71,7 @@ const notificationsProblem = (
 const applyCorsHeaders = (res: ServerResponse, allowOrigin: string): void => {
     const headers = buildCorsHeaders(allowOrigin, {
         methods: "GET, HEAD, OPTIONS",
-        allowHeaders: "Authorization, Last-Event-ID",
+        allowHeaders: "Authorization, Last-Event-ID, Plurnk-Assume-Scope",
     });
     for (const [key, value] of Object.entries(headers)) {
         res.setHeader(key, value);
@@ -895,7 +895,13 @@ export default class NotificationsEndpoint implements DaemonModule {
         | { readonly ok: false; readonly problem: ProblemDetails }
     > {
         for (const key of params.keys()) {
-            if (key !== "event" && key !== "since" && key !== "access_token" && key !== "passive") {
+            if (
+                key !== "event" &&
+                key !== "since" &&
+                key !== "access_token" &&
+                key !== "assume_scope" &&
+                key !== "passive"
+            ) {
                 return {
                     ok: false,
                     problem: notificationsProblem(
@@ -905,7 +911,7 @@ export default class NotificationsEndpoint implements DaemonModule {
                         {
                             parameter: key,
                             stage: "validation",
-                            recovery: "Supported query parameters: event, since, passive, access_token.",
+                            recovery: "Supported query parameters: event, since, passive, access_token, assume_scope.",
                             retryable: false,
                         },
                     ),

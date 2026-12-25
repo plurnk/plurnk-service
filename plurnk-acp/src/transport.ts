@@ -60,7 +60,7 @@ export const applyCorsHeaders = (res: ServerResponse, allowOrigin: string): void
     const headers = buildCorsHeaders(allowOrigin, {
         methods: "GET, HEAD, POST, PUT, DELETE, OPTIONS",
         allowHeaders:
-            "authorization, content-type, acp-connection-id, acp-session-id, accept, if-match, if-none-match, last-event-id, mcp-protocol-version, traceparent, tracestate",
+            "authorization, content-type, acp-connection-id, acp-session-id, accept, if-match, if-none-match, last-event-id, mcp-protocol-version, plurnk-assume-scope, traceparent, tracestate",
         exposeHeaders: "acp-connection-id, acp-session-id, etag, x-plurnk-revision, content-disposition",
     });
     for (const [key, value] of Object.entries(headers)) {
@@ -447,7 +447,8 @@ export const handleEntryRoute = async (
             key !== "channel" &&
             key !== "offset" &&
             key !== "download" &&
-            key !== "access_token"
+            key !== "access_token" &&
+            key !== "assume_scope"
         ) {
             writeHttpProblem(
                 res,
@@ -663,7 +664,7 @@ export const handleWorkspaceFileDownloadRoute = async (
         return;
     }
     for (const key of url.searchParams.keys()) {
-        if (key !== "path" && key !== "download" && key !== "access_token") {
+        if (key !== "path" && key !== "download" && key !== "access_token" && key !== "assume_scope") {
             writeHttpProblem(
                 res,
                 httpProblem("files-query-invalid", 400, `Unsupported query parameter '${key}'.`, {

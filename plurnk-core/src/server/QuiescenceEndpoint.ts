@@ -53,7 +53,7 @@ export default class QuiescenceEndpoint implements DaemonModule {
         }
         const corsHeaders = buildCorsHeaders(allowOrigin, {
             methods: "GET, HEAD, OPTIONS",
-            allowHeaders: "Authorization",
+            allowHeaders: "Authorization, Plurnk-Assume-Scope",
         });
         for (const [key, value] of Object.entries(corsHeaders)) {
             res.setHeader(key, value);

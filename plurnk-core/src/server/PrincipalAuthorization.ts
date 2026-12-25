@@ -6,15 +6,20 @@ import {
     effectiveWorkspaceScheduleAccess,
     evaluatePrincipalCapabilities,
     globalFilesAccessCeiling,
+    globalScheduleAccessCeiling,
+    hasAnyActorAccess,
+    hasAnySessionAccess,
     hasWorkspaceParticipantAccess,
-    listGrantedWorkspaceFileCapabilities,
+    listGrantedWorkspaceCapabilities,
     sanitizeActorDisplayName,
     type ApplicationDaemonPolicy,
     type CredentialAuthority,
     type DaemonNotification,
     type FileAccessLevel,
-    type GrantedFileCapability,
+    type FunctionalityScope,
+    type GrantedWorkspaceCapability,
     type PrincipalCapabilities,
+    type ScheduleAccessLevel,
 } from "@plurnk/plurnk-contracts";
 import ProjectRootPolicy from "../config/ProjectRootPolicy.ts";
 
@@ -31,7 +36,7 @@ export interface ListedWorkspaceSummary {
     readonly projectLabel: string | null;
     readonly createdAt: string;
     readonly archivedAt: string | null;
-    readonly capabilities?: readonly GrantedFileCapability[];
+    readonly capabilities?: readonly GrantedWorkspaceCapability[];
 }
 
 export type WorkspaceFileAccessDecision =
@@ -106,13 +111,64 @@ export const reflectDaemonPolicyForPrincipal = (
     if (isPrincipalFullAuthority(capabilities)) {
         return basePolicy;
     }
+    const hasWorkspaceAcp =
+        capabilities.acpWorkspaces.size > 0 || capabilities.acpWorkspaceNames.size > 0;
+    const sessionGranted = hasAnySessionAccess(capabilities);
+    const actorGranted = sessionGranted || hasAnyActorAccess(capabilities);
     const filesCeiling: FileAccessLevel = globalFilesAccessCeiling(capabilities, basePolicy.projectRoot);
+    const scheduleCeiling: ScheduleAccessLevel = globalScheduleAccessCeiling(capabilities);
+
+    const reflectedCapabilities = {
+        acp: false,
+        session: sessionGranted,
+        actor: actorGranted,
+        files: filesCeiling,
+        schedule: scheduleCeiling,
+    } as const;
+
+    if (hasWorkspaceAcp) {
+        const familyScopes: Record<string, readonly FunctionalityScope[]> = {};
+        if (basePolicy.familyScopes !== undefined) {
+            for (const [family, scopes] of Object.entries(basePolicy.familyScopes)) {
+                const scoped = scopes.filter((scope) => scope !== "service");
+                if (scoped.length > 0) {
+                    familyScopes[family] = scoped;
+                }
+            }
+        }
+        const families = (basePolicy.families ?? []).filter(
+            (family) => basePolicy.familyScopes === undefined || familyScopes[family] !== undefined,
+        );
+        return {
+            projectRoot: basePolicy.projectRoot,
+            capabilities: reflectedCapabilities,
+            families,
+            familyScopes,
+            ...(basePolicy.config !== undefined ? { config: basePolicy.config } : {}),
+            ...(basePolicy.mcp !== undefined ? { mcp: basePolicy.mcp } : {}),
+            ...(basePolicy.skills !== undefined ? { skills: basePolicy.skills } : {}),
+            ...(basePolicy.schedule !== undefined ? { schedule: basePolicy.schedule } : {}),
+        };
+    }
+
+    if (scheduleCeiling !== "none") {
+        const baseHasSchedule =
+            (basePolicy.families ?? []).includes("schedule") &&
+            (basePolicy.familyScopes?.schedule ?? ["workspace"]).includes("workspace");
+        if (baseHasSchedule) {
+            return {
+                projectRoot: basePolicy.projectRoot,
+                capabilities: reflectedCapabilities,
+                families: ["schedule"],
+                familyScopes: { schedule: ["workspace"] },
+                ...(basePolicy.schedule !== undefined ? { schedule: basePolicy.schedule } : {}),
+            };
+        }
+    }
+
     return {
         projectRoot: basePolicy.projectRoot,
-        capabilities: {
-            acp: false,
-            files: filesCeiling,
-        },
+        capabilities: reflectedCapabilities,
         families: [],
         familyScopes: {},
     };
@@ -171,11 +227,11 @@ export const filterWorkspacesForPrincipal = async <T extends WorkspaceAuthorizat
     workspaces: readonly T[],
     capabilities: PrincipalCapabilities,
     options: { readonly env?: NodeJS.ProcessEnv; readonly home?: string } = {},
-): Promise<Array<T & { readonly capabilities?: readonly GrantedFileCapability[] }>> => {
+): Promise<Array<T & { readonly capabilities?: readonly GrantedWorkspaceCapability[] }>> => {
     if (isPrincipalFullAuthority(capabilities)) {
         return [...workspaces];
     }
-    const out: Array<T & { readonly capabilities?: readonly GrantedFileCapability[] }> = [];
+    const out: Array<T & { readonly capabilities?: readonly GrantedWorkspaceCapability[] }> = [];
     for (const ws of workspaces) {
         const target = toWorkspaceScopeTarget(ws);
         const access = await resolvePrincipalWorkspaceFileAccess(capabilities, ws, options);
@@ -184,7 +240,7 @@ export const filterWorkspacesForPrincipal = async <T extends WorkspaceAuthorizat
         if (access === "none" && !participantGranted && !scheduleGranted) continue;
         out.push({
             ...ws,
-            capabilities: access === "none" ? [] : listGrantedWorkspaceFileCapabilities(capabilities, target),
+            capabilities: listGrantedWorkspaceCapabilities(capabilities, target, { fileAccess: access }),
         });
     }
     return out;

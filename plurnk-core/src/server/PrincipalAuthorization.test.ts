@@ -54,7 +54,7 @@ test("{§credential-authority} {§operator-config-workspace-settings} reflectDae
     assert.equal(isPrincipalFullAuthority(roCaps), false);
     assert.deepEqual(reflectDaemonPolicyForPrincipal(basePolicy, roCaps), {
         projectRoot: "confined",
-        capabilities: { acp: false, files: "read" },
+        capabilities: { acp: false, session: false, actor: false, files: "read", schedule: "none" },
         families: [],
         familyScopes: {},
     });
@@ -62,7 +62,7 @@ test("{§credential-authority} {§operator-config-workspace-settings} reflectDae
     const rwCaps = evaluatePrincipalFromCredentials(["files:write:12"], makeCredentials(["acp", "files:write"]));
     assert.deepEqual(reflectDaemonPolicyForPrincipal(basePolicy, rwCaps), {
         projectRoot: "confined",
-        capabilities: { acp: false, files: "write" },
+        capabilities: { acp: false, session: false, actor: false, files: "write", schedule: "none" },
         families: [],
         familyScopes: {},
     });
@@ -75,9 +75,45 @@ test("{§credential-authority} {§operator-config-workspace-settings} reflectDae
     };
     assert.deepEqual(reflectDaemonPolicyForPrincipal(headlessPolicy, rwCaps), {
         projectRoot: "none",
-        capabilities: { acp: false, files: "none" },
+        capabilities: { acp: false, session: false, actor: false, files: "none", schedule: "none" },
         families: [],
         familyScopes: {},
+    });
+
+    const wsAdminCaps = evaluatePrincipalFromCredentials(["acp:alpha"], makeCredentials(["acp"]));
+    assert.deepEqual(reflectDaemonPolicyForPrincipal(basePolicy, wsAdminCaps), {
+        projectRoot: "confined",
+        capabilities: { acp: false, session: true, actor: true, files: "write", schedule: "write" },
+        families: ["env", "mcp", "members", "personas", "schedule", "skills"],
+        familyScopes: {
+            env: ["workspace", "session"],
+            mcp: ["workspace"],
+            members: ["workspace"],
+            personas: ["workspace"],
+            schedule: ["workspace"],
+            skills: ["workspace"],
+        },
+        config: { allowlist: ["PLURNK_MODEL"], writable: true },
+        mcp: { workspaceTransports: ["stdio", "streamable-http"], publicOnly: false },
+        skills: { workspaceSources: ["local", "git"], publicOnly: false },
+        schedule: { minIntervalSeconds: 60, maxPerWorkspace: 10, maxTotal: 50 },
+    });
+
+    const sessionCaps = evaluatePrincipalFromCredentials(["session:alpha", "files:read:alpha"], makeCredentials(["acp"]));
+    assert.deepEqual(reflectDaemonPolicyForPrincipal(basePolicy, sessionCaps), {
+        projectRoot: "confined",
+        capabilities: { acp: false, session: true, actor: true, files: "read", schedule: "none" },
+        families: [],
+        familyScopes: {},
+    });
+
+    const scheduleOnlyCaps = evaluatePrincipalFromCredentials(["schedule:write:alpha"], makeCredentials(["acp"]));
+    assert.deepEqual(reflectDaemonPolicyForPrincipal(basePolicy, scheduleOnlyCaps), {
+        projectRoot: "confined",
+        capabilities: { acp: false, session: false, actor: false, files: "none", schedule: "write" },
+        families: ["schedule"],
+        familyScopes: { schedule: ["workspace"] },
+        schedule: { minIntervalSeconds: 60, maxPerWorkspace: 10, maxTotal: 50 },
     });
 });
 
@@ -256,8 +292,8 @@ test("{§credential-authority} {§notifications} {§workspace-files} symbolic wo
     assert.deepEqual(
         filteredActor.map((w) => ({ id: w.id, name: w.name, capabilities: w.capabilities })),
         [
-            { id: 7, name: "gookie", capabilities: [] },
-            { id: 8, name: "headless-gookie", capabilities: [] },
+            { id: 7, name: "gookie", capabilities: ["actor"] },
+            { id: 8, name: "headless-gookie", capabilities: ["actor"] },
         ],
     );
 
@@ -269,14 +305,27 @@ test("{§credential-authority} {§notifications} {§workspace-files} symbolic wo
     );
     assert.deepEqual(
         filteredSession.map((w) => ({ id: w.id, name: w.name, capabilities: w.capabilities })),
-        [{ id: 7, name: "gookie", capabilities: [] }],
+        [{ id: 7, name: "gookie", capabilities: ["session", "actor"] }],
     );
 
     const acpSymbolicCaps = evaluatePrincipalFromCredentials(["acp:gookie"], makeCredentials());
     const filteredAcp = await filterWorkspacesForPrincipal([wsGookie, wsOther], acpSymbolicCaps, { env });
     assert.deepEqual(
         filteredAcp.map((w) => ({ id: w.id, capabilities: w.capabilities })),
-        [{ id: 7, capabilities: ["files:read", "files:write"] }],
+        [
+            {
+                id: 7,
+                capabilities: [
+                    "acp",
+                    "session",
+                    "actor",
+                    "files:read",
+                    "files:write",
+                    "schedule:read",
+                    "schedule:write",
+                ],
+            },
+        ],
     );
 
     const grantedIds = new Set([7]);
@@ -321,8 +370,8 @@ test("{§credential-authority} {§notifications} {§workspace-files} symbolic wo
     assert.deepEqual(
         filteredSchedule.map((w) => ({ id: w.id, name: w.name, capabilities: w.capabilities })),
         [
-            { id: 7, name: "gookie", capabilities: [] },
-            { id: 8, name: "headless-gookie", capabilities: [] },
+            { id: 7, name: "gookie", capabilities: ["schedule:read"] },
+            { id: 8, name: "headless-gookie", capabilities: ["schedule:read", "schedule:write"] },
         ],
     );
     const scheduleChanged7 = toDaemonNotification(

@@ -29,6 +29,7 @@ import type {
     FunctionalityListResult,
     FunctionalityPreparationActivity,
     GrantedFileCapability,
+    GrantedWorkspaceCapability,
     HttpModuleSurface,
     LogEntryWire,
     LoopLifecycle,
@@ -69,6 +70,8 @@ export type {
     ClientEntryFindItem,
     ClientEntryFindResult,
     ClientEntryWriteResult,
+    GrantedFileCapability,
+    GrantedWorkspaceCapability,
     ScheduleDefinitionState,
     ScheduleKind,
     ScheduleListResult,
@@ -277,7 +280,7 @@ export interface AcpWorkspaceListEntry {
     readonly projectLabel: string | null;
     readonly createdAt: string;
     readonly archivedAt: string | null;
-    readonly capabilities?: readonly GrantedFileCapability[];
+    readonly capabilities?: readonly GrantedWorkspaceCapability[];
 }
 
 export interface AcpSessionLoopItem {
