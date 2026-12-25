@@ -1,7 +1,7 @@
 // {§env-functionality} — the environment registry as a referentially transparent address space:
 // `env:///NAME` addresses the workspace scope (including unmasked service ceiling defaults), and
 // `env://<session>/NAME` addresses explicit overrides in `<session>`.
-import { isRecord, PathSyntax, type FindStatement, type KillStatement, type ParsedPath } from "@plurnk/plurnk-contracts";
+import { isRecord, PathSyntax, type FindStatement, type FunctionalityCaller, type KillStatement, type ParsedPath } from "@plurnk/plurnk-contracts";
 import { parsePath } from "@plurnk/plurnk-parser";
 import {
     Results,
@@ -29,8 +29,8 @@ interface EnvSessionTarget {
 
 export type EnvWriteVerb = "replace" | "remove" | "disable";
 export type EnvWriteIdentity =
-    | { readonly workspaceId: number; readonly sessionId: number; readonly scope: "session" }
-    | { readonly workspaceId: number; readonly scope: "workspace" };
+    | { readonly workspaceId: number; readonly sessionId: number; readonly scope: "session"; readonly writer?: "model" | "client" | "_plurnk" }
+    | { readonly workspaceId: number; readonly scope: "workspace"; readonly writer?: "model" | "client" | "_plurnk" };
 
 export interface EnvSchemePort {
     readonly resolveWorkspace: (workspaceId: number) => Promise<EnvWorkspaceRegistry>;
@@ -42,7 +42,7 @@ export interface EnvSchemePort {
     }>>;
     readonly writeProjection: (workspaceId: number, authority: string, pathname: string, value: string) => Promise<SchemeResult>;
     readonly deleteProjection: (workspaceId: number, authority: string, pathname: string) => Promise<void>;
-    readonly invoke: (verb: EnvWriteVerb, params: unknown, identity: EnvWriteIdentity) => Promise<unknown>;
+    readonly invoke: (verb: EnvWriteVerb, params: unknown, identity: EnvWriteIdentity, caller?: FunctionalityCaller) => Promise<unknown>;
 }
 
 const OWNER = "scheme:env";
@@ -130,9 +130,9 @@ export default class EnvScheme implements RuntimeSchemeFacet {
         });
     }
 
-    async #write(verb: EnvWriteVerb, params: unknown, identity: EnvWriteIdentity): Promise<SchemeResult | null> {
+    async #write(verb: EnvWriteVerb, params: unknown, identity: EnvWriteIdentity, caller: FunctionalityCaller): Promise<SchemeResult | null> {
         try {
-            await this.#port.invoke(verb, params, identity);
+            await this.#port.invoke(verb, params, identity, caller);
             return null;
         } catch (cause) {
             if (cause instanceof OperationFailureError) return cause.result;
@@ -286,7 +286,8 @@ export default class EnvScheme implements RuntimeSchemeFacet {
             const refused = await this.#write(
                 "replace",
                 { alias: named.name, value: statement.body ?? "" },
-                { workspaceId: ctx.workspaceId, scope: "workspace" },
+                { workspaceId: ctx.workspaceId, scope: "workspace", writer: ctx.writer },
+                "operation",
             );
             if (refused !== null) return refused;
             await this.#port.deleteProjection(ctx.workspaceId, "", named.pathname);
@@ -312,7 +313,8 @@ export default class EnvScheme implements RuntimeSchemeFacet {
         const refused = await this.#write(
             "replace",
             { alias: named.name, value: statement.body ?? "" },
-            { workspaceId: ctx.workspaceId, sessionId: session.id, scope: "session" },
+            { workspaceId: ctx.workspaceId, sessionId: session.id, scope: "session", writer: ctx.writer },
+            "operation",
         );
         if (refused !== null) return refused;
         await this.#port.deleteProjection(ctx.workspaceId, session.name, named.pathname);
@@ -334,7 +336,8 @@ export default class EnvScheme implements RuntimeSchemeFacet {
             const refused = await this.#write(
                 entry.source === "workspace" ? "remove" : "disable",
                 { alias: named.name },
-                { workspaceId: ctx.workspaceId, scope: "workspace" },
+                { workspaceId: ctx.workspaceId, scope: "workspace", writer: ctx.writer },
+                "operation",
             );
             if (refused !== null) return refused;
             await this.#port.deleteProjection(ctx.workspaceId, "", named.pathname);
@@ -353,7 +356,8 @@ export default class EnvScheme implements RuntimeSchemeFacet {
         const refused = await this.#write(
             "remove",
             { alias: named.name },
-            { workspaceId: ctx.workspaceId, sessionId: session.id, scope: "session" },
+            { workspaceId: ctx.workspaceId, sessionId: session.id, scope: "session", writer: ctx.writer },
+            "operation",
         );
         if (refused !== null) return refused;
         await this.#port.deleteProjection(ctx.workspaceId, session.name, named.pathname);

@@ -361,7 +361,7 @@ for (const caller of ["action", "operation"] as const) {
         await action("disable", { alias: "local" });
         assert.equal((await replace("local", "fail")).status, 200, "disabled definitions do not prepare their unavailable candidate");
         assert.deepEqual((await listed()).find(({ alias }) => alias === "local"), {
-            alias: "local", origin: "workspace", definition: { kind: "fail" }, state: "disabled",
+            alias: "local", origin: "workspace", definition: { kind: "fail" }, state: "disabled", disabledBy: "client",
         });
         assert.equal((await replace("local", "doc")).status, 200);
         assert.equal((await listed()).find(({ alias }) => alias === "local")?.state, "disabled");
@@ -379,7 +379,7 @@ for (const caller of ["action", "operation"] as const) {
         await action("disable", { alias: "svc" });
         assert.equal((await replace("svc", "doc")).status, 201, "replacement can create a local override");
         assert.deepEqual((await listed()).find(({ alias }) => alias === "svc"), {
-            alias: "svc", origin: "workspace", definition: { kind: "doc" }, state: "disabled",
+            alias: "svc", origin: "workspace", definition: { kind: "doc" }, state: "disabled", disabledBy: "client",
         }, "an inherited disabled definition stays disabled when overridden");
         await action("remove", { alias: "svc" });
         assert.deepEqual((await listed()).find(({ alias }) => alias === "svc"), {
@@ -867,7 +867,7 @@ test("{§configuration-repair-path} a workspace definition replaces the whole ba
 
     await invoke("disable", { alias: "svc" });
     baseline = { kind: "ok", args: ["changed-service-argument"], env: { SERVICE: "second" } };
-    assert.deepEqual(await listed(), [{ alias: "svc", origin: "host", state: "disabled", definition: baseline }],
+    assert.deepEqual(await listed(), [{ alias: "svc", origin: "host", state: "disabled", disabledBy: "client", definition: baseline }],
         "a local enabledness override still reads the current complete baseline");
     await invoke("enable", { alias: "svc" });
     assert.deepEqual(prepared, baseline, "preparation receives that same current definition");
@@ -895,7 +895,7 @@ test("{§configuration-repair-path} a workspace definition replaces the whole ba
 });
 
 for (const [label, inheritedEnabled] of [["enabled", true], ["disabled", false], ["absent", undefined]] as const) {
-    test(`{§configuration-repair-path} removing an override restores the ${label} baseline without persisting a mask`, async (t) => {
+    test(`{§configuration-repair-path} ${label} baseline enforces host-disable ceiling or restores baseline on override removal without persisting a mask`, async (t) => {
         const db = await openMigrated();
         const adapter = fixtureAdapter([]);
         let baseline = inheritedEnabled === undefined ? [] : [{ alias: "svc", definition: { kind: "ok" }, enabled: inheritedEnabled }];
@@ -909,20 +909,33 @@ for (const [label, inheritedEnabled] of [["enabled", true], ["disabled", false],
         t.after(async () => { await daemon.stop(); await db.close(); });
         const workspaceId = await insertWorkspace(db, `inheritance-${String(inheritedEnabled)}`);
         const invoke = (verb: string, params = {}) => daemon.invokeModuleAction(`workspace.fx.${verb}`, params, workspaceContext(workspaceId));
-        await invoke("add", { alias: "svc", kind: "doc" });
-        const removed = await invoke("remove", { alias: "svc" });
-        assert.deepEqual(removed, {
-            status: 200, family: "fx", alias: "svc", removed: true,
-            ...(inheritedEnabled === undefined ? {} : {
-                definition: { alias: "svc", origin: "host", state: inheritedEnabled ? "active" : "disabled", definition: { kind: "ok" } },
-            }),
-        }, "removal restores the complete inherited definition and its enabledness, or leaves no entry");
+        if (inheritedEnabled === false) {
+            for (const [verb, params] of [["add", { alias: "svc", kind: "doc" }], ["enable", { alias: "svc" }]] as const) {
+                const locked = await rejectedProblem(() => invoke(verb, params));
+                assert.equal(locked.status, 403);
+                assert.equal(locked.type, "https://problems.plurnk.xyz/functionality/alias-disabled");
+                assert.equal(locked.disabledBy, "host");
+            }
+        } else {
+            await invoke("add", { alias: "svc", kind: "doc" });
+            const removed = await invoke("remove", { alias: "svc" });
+            assert.deepEqual(removed, {
+                status: 200, family: "fx", alias: "svc", removed: true,
+                ...(inheritedEnabled === undefined ? {} : {
+                    definition: { alias: "svc", origin: "host", state: "active", definition: { kind: "ok" } },
+                }),
+            }, "removal restores the complete inherited definition and its enabledness, or leaves no entry");
+        }
 
         await daemon.stop();
         baseline = [{ alias: "svc", definition: { kind: "doc" }, enabled: !inheritedEnabled }];
         daemon = await start();
         assert.deepEqual((await invoke("list") as FunctionalityListResult).definitions, [{
-            alias: "svc", origin: "host", state: !inheritedEnabled ? "dormant" : "disabled", definition: { kind: "doc" },
+            alias: "svc",
+            origin: "host",
+            state: !inheritedEnabled ? "dormant" : "disabled",
+            ...(!inheritedEnabled ? {} : { disabledBy: "host" }),
+            definition: { kind: "doc" },
         }], "restart follows later baseline changes instead of retaining a synthetic local overlay");
     });
 }

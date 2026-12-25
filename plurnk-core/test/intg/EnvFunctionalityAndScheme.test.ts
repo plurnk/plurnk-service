@@ -338,11 +338,31 @@ test("{§functionality-coordinator} readSessionEnvironment layers the Session's 
         assert.deepEqual(removed.definition, { alias: "TZ", origin: "workspace", state: "active", definition: { value: "Europe/Paris" } });
         assert.equal((await daemon.readSessionEnvironment(workspaceId, alice))(ambient).TZ, "Europe/Paris", "removal restores the shared value for subsequent commands");
         await daemon.invokeModuleAction("session.env.add", { alias: "TZ", value: "Asia/Tokyo" }, sessionContext);
-        await daemon.invokeModuleAction("workspace.env.disable", { alias: "TZ" }, { scope: "workspace", workspaceId });
-        const disabled = await daemon.invokeModuleAction("session.env.remove", { alias: "TZ" }, sessionContext) as FunctionalityMutationResult;
-        assert.deepEqual(disabled.definition, { alias: "TZ", origin: "workspace", state: "disabled", definition: { value: "Europe/Paris" } });
-        assert.equal((await daemon.readSessionEnvironment(workspaceId, alice))(ambient).TZ, undefined, "removal also inherits a workspace mask");
+        const disabled = await daemon.invokeModuleAction("workspace.env.disable", { alias: "TZ" }, { scope: "workspace", workspaceId }) as FunctionalityMutationResult;
+        assert.deepEqual(disabled.definition, {
+            alias: "TZ",
+            origin: "workspace",
+            state: "disabled",
+            disabledBy: "client",
+            definition: { value: "Europe/Paris" },
+        });
+        assert.equal((await daemon.readSessionEnvironment(workspaceId, alice))(ambient).TZ, undefined, "workspace disable retroactively clamps session override");
+        for (const [verb, params] of [
+            ["enable", { alias: "TZ" }],
+            ["replace", { alias: "TZ", value: "America/New_York" }],
+            ["remove", { alias: "TZ" }],
+        ] as const) {
+            await assert.rejects(
+                () => daemon.invokeModuleAction(`session.env.${verb}`, params, sessionContext),
+                (err: unknown) =>
+                    err instanceof OperationFailureError
+                    && err.result.status === 403
+                    && err.result.problem.type === "https://problems.plurnk.xyz/functionality/alias-disabled"
+                    && err.result.problem.disabledBy === "workspace",
+            );
+        }
         await daemon.invokeModuleAction("workspace.env.enable", { alias: "TZ" }, { scope: "workspace", workspaceId });
+        await daemon.invokeModuleAction("session.env.remove", { alias: "TZ" }, sessionContext);
         assert.equal((await daemon.readSessionEnvironment(workspaceId, alice))(ambient).TZ, "Europe/Paris", "no session mask is left behind when the workspace changes");
     } finally {
         await daemon.stop();
@@ -441,7 +461,16 @@ test("{§env-functionality} env:///NAME addresses workspace scope and env://<ses
     assert.equal((await dispatch(editStmt(sessionEnv("alice", "CARGO_TARGET_DIR"), ""))).status, 200);
     assert.equal(await readAt(alice, sessionEnv("alice", "CARGO_TARGET_DIR")), 204);
     await daemon.invokeModuleAction("session.env.disable", { alias: "CARGO_TARGET_DIR" }, { scope: "session", workspaceId, sessionId: alice });
-    assert.equal((await dispatch(editStmt(sessionEnv("alice", "CARGO_TARGET_DIR"), "/tmp/offline"))).status, 200);
+    assert.equal((await dispatch(editStmt(sessionEnv("alice", "CARGO_TARGET_DIR"), "/tmp/blocked"))).status, 403, "client session.env.disable blocks model env:// edit (#1798)");
+    assert.equal(
+        (await daemon.dispatchClientAction({
+            workspaceId,
+            actor: TEST_OWNER,
+            statements: [editStmt(sessionEnv("alice", "CARGO_TARGET_DIR"), "/tmp/offline")],
+        }))[0].status,
+        200,
+        "client env:// edit updates disabled value while preserving disabledness",
+    );
     assert.equal(await state(alice, "CARGO_TARGET_DIR"), "session:disabled");
     assert.equal(await readAt(alice, sessionEnv("alice", "CARGO_TARGET_DIR")), 404);
     await daemon.invokeModuleAction("session.env.enable", { alias: "CARGO_TARGET_DIR" }, { scope: "session", workspaceId, sessionId: alice });
@@ -743,5 +772,85 @@ test("{§functionality-coordinator} a child starts with a copy of its parent's s
         const loner = await insertSession(db, workspaceId, null, "loner");
         assert.deepEqual(await definitionsOf(db, loner), {});
     } finally { await db.close(); }
+});
+
+test("{§env-functionality} {§functionality-coordinator} client session/workspace env disable blocks model env://, plurnk.env, $PLURNK_ENV sink, and inherited child sessions (#1798)", async (t) => {
+    serverProposals(t, "accept");
+    const wsEnv = (name: string) => parsePath(`env:///${name}`)!;
+    const sessionEnv = (session: string, name: string) => parsePath(`env://${session}/${name}`)!;
+    const parseOne = (input: string): PlurnkStatement => {
+        const parsed = PlurnkParser.parseStatements(input, { executors: fixtureExecutors(input) });
+        const item = parsed.items.find((x) => x.kind === "statement");
+        if (item?.kind !== "statement") throw new Error(`no statement parsed from ${input}`);
+        return item.statement;
+    };
+    const db = await openMigrated();
+    const daemon = new Daemon({ db, provider: null, nodeModulesPath: resolve("..", "node_modules") });
+    t.after(async () => {
+        await daemon.stop();
+        await db.close();
+    });
+    await daemon.start();
+    const { workspaceId } = await daemon.createWorkspace({ name: `env-monotonic-${crypto.randomUUID()}` });
+    const parent = await insertSession(db, workspaceId, null, "parent", "model");
+    await ownSession(db, workspaceId, parent);
+
+    // 1. Workspace client disables LOCKED_WS -> model cannot edit env:///LOCKED_WS, edit env://parent/LOCKED_WS, or write LOCKED_WS via $PLURNK_ENV.
+    await daemon.invokeModuleAction("workspace.env.add", { alias: "LOCKED_WS", value: "secret" }, { scope: "workspace", workspaceId });
+    await daemon.invokeModuleAction("workspace.env.disable", { alias: "LOCKED_WS" }, { scope: "workspace", workspaceId });
+
+    for (const stmt of [
+        editStmt(wsEnv("LOCKED_WS"), "override"),
+        editStmt(sessionEnv("parent", "LOCKED_WS"), "override"),
+        parseOne('await plurnk.env({"name":"LOCKED_WS","enabled":true,"scope":"workspace"});'),
+    ]) {
+        const res = await modelOperation(daemon, db, { workspaceId, sessionId: parent, statement: stmt }) as {
+            status: number;
+            problem?: { type?: string };
+        };
+        assert.equal(res.status, 403);
+        assert.equal(res.problem?.type, "https://problems.plurnk.xyz/functionality/alias-disabled");
+    }
+
+    const shCall = (command: string): PlurnkStatement => {
+        const lowered = PlurnkParser.lowerToolCall("plurnk", "sh", { command });
+        const item = lowered.items.find((x) => x.kind === "statement");
+        if (item?.kind !== "statement") throw new Error(`no sh statement lowered from ${command}`);
+        return item.statement;
+    };
+    const concluded: Array<{ status: number; env?: readonly string[]; problem?: { type?: string } }> = [];
+    const offConcluded = daemon.subscribeToEvents((eventWs, method, params) => {
+        if (eventWs === workspaceId && method === "stream/concluded") {
+            const payload = params as { target?: string; result?: { status: number; env?: readonly string[]; problem?: { type?: string } } };
+            if (payload.target?.startsWith("exec:///sh/") && payload.result !== undefined) {
+                concluded.push(payload.result);
+            }
+        }
+    });
+    t.after(offConcluded);
+
+    await modelOperation(daemon, db, {
+        workspaceId,
+        sessionId: parent,
+        statement: shCall('printf "LOCKED_WS=bypass\\nOK_VAR=retained\\n" >> "$PLURNK_ENV"'),
+    });
+    await waitFor(() => concluded, (list) => list.length >= 1, { timeoutMs: 10_000 });
+    assert.equal(concluded[0].status, 403, "$PLURNK_ENV sink runs under model operation authority and refuses locked alias");
+    assert.equal(concluded[0].problem?.type, "https://problems.plurnk.xyz/functionality/alias-disabled");
+    assert.equal((await daemon.readSessionEnvironment(workspaceId, parent))({}).LOCKED_WS, undefined);
+
+    // 2. Session client disables SESS_LOCKED -> child session inherits disabledBy="client" (omitted on row) and model in child cannot re-enable or override it.
+    await daemon.invokeModuleAction("session.env.add", { alias: "SESS_LOCKED", value: "v1" }, { scope: "session", workspaceId, sessionId: parent });
+    await daemon.invokeModuleAction("session.env.disable", { alias: "SESS_LOCKED" }, { scope: "session", workspaceId, sessionId: parent });
+    const child = await insertSession(db, workspaceId, parent, "child", "model");
+    await ownSession(db, workspaceId, child);
+    const childAttempt = await modelOperation(daemon, db, {
+        workspaceId,
+        sessionId: child,
+        statement: editStmt(sessionEnv("child", "SESS_LOCKED"), "child-bypass"),
+    }) as { status: number; problem?: { type?: string; disabledBy?: string } };
+    assert.equal(childAttempt.status, 403);
+    assert.equal(childAttempt.problem?.type, "https://problems.plurnk.xyz/functionality/alias-disabled");
+    assert.equal(childAttempt.problem?.disabledBy, "client");
 });
 });

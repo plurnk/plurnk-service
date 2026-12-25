@@ -12,6 +12,7 @@ import { makeMockResponse, fixtureExecutors, userText } from "./_mock.ts";
 import { waitFor } from "./_rpc.ts";
 import { Module as McpModule } from "@plurnk/plurnk-mcp";
 import { awaitExecOutcome, execOutputEntries } from "./_execs.ts";
+import { OperationFailureError } from "../../src/sql/results.ts";
 import { mcpFixture, stdioEntry } from "./_mcp-config.ts";
 
 describe("mcp-configuration", () => {
@@ -73,17 +74,38 @@ test("{§mcp-configuration} workspace and environment overrides restore the curr
     assert.equal((await list())[0].provenance?.source, join(directories[0], "mcp.json"));
     assert.equal((await list(headless.workspaceId))[0].provenance?.source, join(directories[1], "mcp.json"));
     assert.equal((await list())[0].state, "disabled");
+    assert.equal((await list())[0].disabledBy, "host");
     env.PLURNK_MCP_fixture = JSON.stringify(stdioEntry("echo-server.mjs", { SOURCE: "environment" }));
     assert.deepEqual((await list())[0].provenance, { kind: "environment", source: "PLURNK_MCP_fixture" });
     const local = stdioEntry("echo-server.mjs", { SOURCE: "local" });
+    // Host PLURNK_MCP_ENABLED=0 forbids subordinate workspace add/enable until host enables fixture (#1798).
+    for (const [verb, params] of [["add", { alias: "fixture", ...local }], ["enable", { alias: "fixture" }]] as const) {
+        await assert.rejects(
+            () => invoke(verb, params),
+            (err: unknown) =>
+                err instanceof OperationFailureError
+                && err.result.status === 403
+                && err.result.problem.type === "https://problems.plurnk.xyz/functionality/alias-disabled"
+                && err.result.problem.disabledBy === "host",
+        );
+    }
+    env.PLURNK_MCP_fixture_ENABLED = "1";
     await invoke("add", { alias: "fixture", ...local });
     assert.equal((await list())[0].origin, "workspace");
     assert.equal((await list())[0].provenance, undefined);
+    // Flipping host back to disabled retroactively clamps the workspace override (#1798).
+    delete env.PLURNK_MCP_fixture_ENABLED;
+    assert.equal((await list())[0].origin, "host");
+    assert.equal((await list())[0].state, "disabled");
+    assert.equal((await list())[0].disabledBy, "host");
+    env.PLURNK_MCP_fixture_ENABLED = "1";
     delete env.PLURNK_MCP_fixture;
     await rm(join(directories[0], "mcp.json"));
     await invoke("remove", { alias: "fixture" });
+    delete env.PLURNK_MCP_fixture_ENABLED;
     const restored = (await list())[0];
     assert.equal(restored.state, "disabled");
+    assert.equal(restored.disabledBy, "host");
     assert.equal(restored.provenance?.source, join(directories[1], "mcp.json"));
     assert.deepEqual(restored.definition, stdioEntry("echo-server.mjs", { SOURCE: "1" }));
     await daemon.stop();

@@ -2123,4 +2123,225 @@ test("{§module-workspace-residency} {§functionality-adapter} workspaceGate='no
         releaseTurn();
     }
 });
+
+test("{§functionality-coordinator} monotonic disable matrix across all 6 (scope, principal) ranks, all 5 mutation verbs, retroactive #overlay clamping, and fail-closed legacy rows (#1798)", async () => {
+    type RankSpec = {
+        readonly rank: number;
+        readonly label: string;
+        readonly expectedDisabledByFor: (targetScope: "service" | "workspace" | "session") => string;
+    };
+
+    const RANKS: readonly RankSpec[] = [
+        { rank: 1, label: "host", expectedDisabledByFor: () => "host" },
+        { rank: 2, label: "service (client)", expectedDisabledByFor: (s) => (s === "service" ? "client" : "service") },
+        { rank: 3, label: "workspace (client)", expectedDisabledByFor: (s) => (s === "session" ? "workspace" : "client") },
+        { rank: 4, label: "workspace (model)", expectedDisabledByFor: (s) => (s === "session" ? "workspace" : "model") },
+        { rank: 5, label: "session (client)", expectedDisabledByFor: () => "client" },
+        { rank: 6, label: "session (model)", expectedDisabledByFor: () => "model" },
+    ];
+
+    const ATTEMPTERS: ReadonlyArray<{
+        readonly rank: number;
+        readonly scope: "service" | "workspace" | "session";
+        readonly caller: "action" | "operation";
+        readonly writer?: "client" | "model";
+    }> = [
+        { rank: 2, scope: "service", caller: "action" },
+        { rank: 3, scope: "workspace", caller: "action" },
+        { rank: 3, scope: "workspace", caller: "operation", writer: "client" },
+        { rank: 4, scope: "workspace", caller: "operation", writer: "model" },
+        { rank: 5, scope: "session", caller: "action" },
+        { rank: 5, scope: "session", caller: "operation", writer: "client" },
+        { rank: 6, scope: "session", caller: "operation", writer: "model" },
+    ];
+
+    let hostEnabled = true;
+    let serviceState: unknown = null;
+    let workspaceState: unknown = null;
+    let sessionState: unknown = null;
+    let admitCalls = 0;
+    let provider!: WorkspaceCapabilityProvider;
+
+    const coord = new Functionality({
+        signal: new AbortController().signal,
+        registerModuleAction: () => {},
+        registerWorkspaceCapabilityProvider: (_owner, p) => { provider = p; },
+        readServiceModuleState: async () => serviceState,
+        replaceServiceModuleState: async (_owner, next) => { serviceState = structuredClone(next); },
+        activeWorkspaceIds: () => [1],
+        readWorkspaceModuleState: async () => workspaceState,
+        replaceWorkspaceCapabilities: async (rep, opts) => {
+            workspaceState = structuredClone(rep.state);
+            opts?.publish?.();
+        },
+        readSessionModuleState: async () => sessionState,
+        replaceSessionModuleState: async (_sessionId, _owner, next) => { sessionState = structuredClone(next); },
+        withWorkspaceGate: (_ws, _owner, _mode, run) => run(),
+        atWorkspaceBoundary: (_ws, run) => run(),
+        retainWorkspace: () => () => {},
+        preparationChanged: () => {},
+    });
+
+    const handle = coord.register({
+        family: "envx",
+        namespaceOwner: "envx-owner",
+        scopes: ["service", "workspace", "session"],
+        workspaceGate: "none",
+        summary: "4-tier monotonic disable fixture",
+        definitionSchema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["value"],
+            properties: { value: { type: "string" } },
+        },
+        discovery: { inputs: ["query"] },
+        discover: async (q) => [{ alias: "target", definition: { value: q.query ?? "found" }, provenance: { kind: "fixture", source: "probe" } }],
+        available: async () => [{ alias: "target", definition: { value: "from-host" }, enabled: hostEnabled }],
+        admit: async (input) => {
+            admitCalls += 1;
+            const { alias, value } = input as { alias: string; value: string };
+            return { alias, definition: { value } };
+        },
+        prepare: async ({ enabled }) => ({
+            documents: [],
+            outcomes: new Map([...enabled.keys()].map((a) => [a, { state: "active" as const }])),
+            snapshot: null,
+            publish: () => undefined,
+            commit: async () => {},
+            abort: async () => {},
+        }),
+        teardown: async () => {},
+    });
+
+    await provider.activate({ workspaceId: 1, retain: () => () => {} });
+
+    const identityFor = (scope: "service" | "workspace" | "session", writer?: "client" | "model"): FunctionalityIdentity =>
+        scope === "service"
+            ? { scope: "service", ...(writer === undefined ? {} : { writer }) }
+            : scope === "workspace"
+                ? { workspaceId: 1, scope: "workspace", ...(writer === undefined ? {} : { writer }) }
+                : { workspaceId: 1, sessionId: 10, scope: "session", ...(writer === undefined ? {} : { writer }) };
+
+    const reloadWorkspace = async (): Promise<void> => {
+        await provider.deactivate({ workspaceId: 1 });
+        await provider.activate({ workspaceId: 1, retain: () => () => {} });
+    };
+
+    const seedDisabler = async (disablerRank: number, localOwnedAtDisabler: boolean): Promise<void> => {
+        hostEnabled = true;
+        serviceState = null;
+        workspaceState = null;
+        sessionState = null;
+        await reloadWorkspace();
+        if (disablerRank === 1) {
+            hostEnabled = false;
+            await handle.refresh({ workspaceId: 1 });
+            return;
+        }
+        const scope = disablerRank === 2 ? "service" : disablerRank <= 4 ? "workspace" : "session";
+        const isModel = disablerRank === 4 || disablerRank === 6;
+        const id = identityFor(scope, isModel ? "model" : "client");
+        const caller = isModel ? "operation" : "action";
+        if (localOwnedAtDisabler) {
+            await handle.invoke("replace", { alias: "target", value: `owned-${scope}` }, id, caller);
+        }
+        await handle.invoke("disable", { alias: "target" }, id, caller);
+    };
+
+    // 1. Exhaustive 6 disabling ranks x 7 attempters x 5 mutation verbs (+ read verbs list/discover).
+    for (const disabler of RANKS) {
+        for (const attempter of ATTEMPTERS) {
+            if (disabler.rank > 2 && attempter.scope === "service") continue;
+            if (disabler.rank > 4 && attempter.scope === "workspace") continue;
+
+            for (const verb of ["enable", "add", "replace", "disable", "remove"] as const) {
+                const localOwned = disabler.rank >= 2 && verb === "remove";
+                await seedDisabler(disabler.rank, localOwned);
+                const id = identityFor(attempter.scope, attempter.writer);
+                const params = verb === "add" || verb === "replace"
+                    ? { alias: "target", value: "attempt" }
+                    : { alias: "target" };
+
+                // Read verbs (list, discover) always remain 200 and project state: "disabled" with exact disabledBy.
+                const listed = (await handle.invoke("list", {}, id, attempter.caller)).body as {
+                    definitions: Array<{ alias: string; state: string; disabledBy?: string }>;
+                };
+                const entry = listed.definitions.find((d) => d.alias === "target");
+                assert.equal(entry?.state, "disabled");
+                assert.equal(entry?.disabledBy, disabler.expectedDisabledByFor(attempter.scope));
+                const disc = await handle.invoke("discover", { query: "probe" }, id, attempter.caller);
+                assert.equal(disc.status, 200);
+
+                admitCalls = 0;
+                if (disabler.rank < attempter.rank) {
+                    await assert.rejects(
+                        () => handle.invoke(verb, params, id, attempter.caller),
+                        (err: unknown) => {
+                            assert.ok(err instanceof OperationFailureError, `expected 403 for d=${disabler.label} a=${attempter.rank} verb=${verb}`);
+                            assert.equal(err.result.status, 403);
+                            assert.equal(err.result.problem.type, "https://problems.plurnk.xyz/functionality/alias-disabled");
+                            assert.equal(err.result.problem.alias, "target");
+                            assert.equal(err.result.problem.disabledBy, disabler.expectedDisabledByFor(attempter.scope));
+                            return true;
+                        },
+                    );
+                    if (verb === "add" || verb === "replace") {
+                        assert.equal(admitCalls, 0, "pre-admit guard short-circuits locked alias before adapter.admit");
+                    }
+                } else if (verb === "remove" && !localOwned) {
+                    // Equal/higher authority removing a non-local inherited record hits the ownership 409, not 403 alias-disabled.
+                    await assert.rejects(
+                        () => handle.invoke(verb, params, id, attempter.caller),
+                        (err: unknown) => err instanceof OperationFailureError && err.result.status === 409,
+                    );
+                } else {
+                    const res = await handle.invoke(verb, params, id, attempter.caller);
+                    assert.ok(res.status === 200 || res.status === 201);
+                }
+            }
+        }
+    }
+
+    // 2. Retroactive #overlay clamping: inner tiers with persisted { enabled: true } or local overrides clamp immediately when an outer tier disables.
+    hostEnabled = true;
+    serviceState = null;
+    workspaceState = null;
+    sessionState = null;
+    await reloadWorkspace();
+    await handle.invoke("replace", { alias: "target", value: "ws-override" }, identityFor("workspace"), "action");
+    await handle.invoke("replace", { alias: "target", value: "sess-override" }, identityFor("session"), "action");
+
+    await handle.invoke("disable", { alias: "target" }, identityFor("service"), "action");
+    const wsClampedBySvc = ((await handle.invoke("list", {}, identityFor("workspace"), "action")).body as {
+        definitions: Array<{ alias: string; origin: string; state: string; disabledBy?: string; definition: { value: string } }>;
+    }).definitions[0];
+    assert.deepEqual(wsClampedBySvc, {
+        alias: "target",
+        origin: "host",
+        state: "disabled",
+        disabledBy: "service",
+        definition: { value: "from-host" },
+    });
+    const sessClampedBySvc = ((await handle.invoke("list", {}, identityFor("session"), "action")).body as {
+        definitions: Array<{ alias: string; origin: string; state: string; disabledBy?: string; definition: { value: string } }>;
+    }).definitions[0];
+    assert.equal(sessClampedBySvc?.state, "disabled");
+    assert.equal(sessClampedBySvc?.disabledBy, "service");
+
+    // 3. Fail-closed legacy persisted row ({ enabled: false } without disabledBy) defaults to "client", blocking model mutations while admitting client re-enable.
+    hostEnabled = true;
+    serviceState = null;
+    workspaceState = { version: 1, definitions: { target: { origin: "host", enabled: false } } };
+    sessionState = null;
+    await reloadWorkspace();
+    await assert.rejects(
+        () => handle.invoke("enable", { alias: "target" }, identityFor("workspace", "model"), "operation"),
+        (err: unknown) =>
+            err instanceof OperationFailureError
+            && err.result.status === 403
+            && err.result.problem.disabledBy === "client",
+    );
+    const clientReenabled = await handle.invoke("enable", { alias: "target" }, identityFor("workspace", "client"), "operation");
+    assert.equal(clientReenabled.status, 200);
+});
 });

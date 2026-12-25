@@ -256,11 +256,21 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
         return async () => cached ??= await EnvDefaults.collect(projectRoot, installedNodeModules);
     }
 
+    static #disabledNamesOf(state: unknown): Set<string> {
+        const out = new Set<string>();
+        if (!isRecord(state) || state.version !== 1 || !isRecord(state.definitions)) return out;
+        for (const [name, entry] of Object.entries(state.definitions)) {
+            if (isRecord(entry) && entry.enabled === false) out.add(name);
+        }
+        return out;
+    }
+
     // {§execution-output-identity} Apply one persisted layer and record the provenance beside its values.
     static compose(
         ambient: NodeJS.ProcessEnv,
         state: unknown,
         scope: "service" | "session" | "workspace" = "session",
+        lockedMasks?: ReadonlySet<string>,
     ): { env: NodeJS.ProcessEnv; record: Record<string, EnvRecord> } {
         if (!isRecord(state) || state.version !== 1 || !isRecord(state.definitions)) throw new Error("env state is not a version 1 record");
         const env: NodeJS.ProcessEnv = { ...ambient };
@@ -268,6 +278,7 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
         let reserved: ((name: string) => boolean) | undefined;
         for (const [name, entry] of Object.entries(state.definitions)) {
             if (!isRecord(entry) || typeof entry.enabled !== "boolean") throw new Error(`env state for '${name}' is malformed`);
+            if (lockedMasks?.has(name) === true) continue;
             const from = typeof entry.inherited === "string" ? { from: entry.inherited } : {};
             if (!entry.enabled) {
                 delete env[name];
@@ -288,6 +299,12 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
             }
             env[name] = entry.definition.value;
             record[name] = { source: scope, ...from, value: entry.definition.value };
+        }
+        if (lockedMasks !== undefined) {
+            for (const name of lockedMasks) {
+                delete env[name];
+                record[name] = { source: "masked" };
+            }
         }
         for (const [name, value] of Object.entries(env)) {
             if (record[name] === undefined && value !== undefined) record[name] = { source: "host", value };
@@ -319,31 +336,16 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
         ]);
         const serviceState: unknown = serviceRow === undefined ? { version: 1, definitions: {} } : JSON.parse(serviceRow.state);
         const workspaceState: unknown = row === undefined ? { version: 1, definitions: {} } : JSON.parse(row.state);
+        const serviceLocked = this.#disabledNamesOf(serviceState);
         const fileOverlay: NodeJS.ProcessEnv = Object.fromEntries(cascaded.map(({ alias, value }) => [alias, value]));
         return (ambient = ExecEnv.scoped(process.env, hostPaths)) => {
             const hostEnv: NodeJS.ProcessEnv = { ...ambient, ...fileOverlay };
             const serviceLayer = this.compose(hostEnv, serviceState, "service");
-            const workspaceBaseEnv: NodeJS.ProcessEnv = { ...serviceLayer.env };
-            const baseRecord: Record<string, EnvRecord> = { ...serviceLayer.record };
-            if (isRecord(workspaceState) && isRecord(workspaceState.definitions)) {
-                for (const [name, entry] of Object.entries(workspaceState.definitions)) {
-                    if (
-                        isRecord(entry)
-                        && entry.enabled === true
-                        && entry.origin === "host"
-                        && hostEnv[name] !== undefined
-                        && workspaceBaseEnv[name] === undefined
-                    ) {
-                        workspaceBaseEnv[name] = hostEnv[name];
-                        baseRecord[name] = { source: "host", value: hostEnv[name] };
-                    }
-                }
-            }
-            const workspaceLayer = this.compose(workspaceBaseEnv, workspaceState, "workspace");
+            const workspaceLayer = this.compose(serviceLayer.env, workspaceState, "workspace", serviceLocked);
             return {
                 env: workspaceLayer.env,
                 record: {
-                    ...baseRecord,
+                    ...serviceLayer.record,
                     ...Object.fromEntries(Object.entries(workspaceLayer.record).filter(([, item]) => item.source !== "host")),
                 },
             };
@@ -355,14 +357,26 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
         db: Db,
         sessionId: number,
         environment: NodeJS.ProcessEnv = process.env,
+        workspaceId?: number,
     ): Promise<Readonly<Record<string, string>>> {
-        const row = await db.session_module_state_get.get<{ state: string }>({ session_id: sessionId, namespace_owner: ENV_OWNER });
+        const [row, serviceRow, workspaceRow] = await Promise.all([
+            db.session_module_state_get.get<{ state: string }>({ session_id: sessionId, namespace_owner: ENV_OWNER }),
+            db.service_module_state_get.get<{ state: string }>({ namespace_owner: ENV_OWNER }),
+            workspaceId === undefined
+                ? Promise.resolve(undefined)
+                : db.workspace_module_state_get.get<{ state: string }>({ workspace_id: workspaceId, namespace_owner: ENV_OWNER }),
+        ]);
         if (row === undefined) return {};
         const state: unknown = JSON.parse(row.state);
         if (!isRecord(state) || state.version !== 1 || !isRecord(state.definitions)) return {};
+        const locked = new Set<string>([
+            ...(serviceRow === undefined ? [] : this.#disabledNamesOf(JSON.parse(serviceRow.state))),
+            ...(workspaceRow === undefined ? [] : this.#disabledNamesOf(JSON.parse(workspaceRow.state))),
+        ]);
         const reserved = ExecEnv.ownSecretTest(environment);
         const out: Record<string, string> = {};
         for (const [name, entry] of Object.entries(state.definitions)) {
+            if (locked.has(name)) continue;
             if (!isRecord(entry) || entry.enabled !== true || entry.origin !== "session") continue;
             if (!isRecord(entry.definition) || typeof entry.definition.value !== "string") continue;
             if (!NAME.test(name) || reserved(name)) continue;
@@ -405,8 +419,13 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
     ): Promise<{ env: NodeJS.ProcessEnv; record: Record<string, EnvRecord> }> {
         const empty = { version: 1, definitions: {} };
         const shared = (await this.workspace(db, workspaceId, hostPaths))(ambient ?? ExecEnv.scoped(process.env, hostPaths));
+        const locked = new Set(
+            Object.entries(shared.record)
+                .filter(([, item]) => item.source === "masked")
+                .map(([name]) => name),
+        );
         const session = sessionId === undefined ? undefined : await db.session_module_state_get.get<{ state: string }>({ session_id: sessionId, namespace_owner: ENV_OWNER });
-        const result = this.compose(shared.env, session === undefined ? empty : JSON.parse(session.state));
+        const result = this.compose(shared.env, session === undefined ? empty : JSON.parse(session.state), "session", locked);
         return { env: result.env, record: { ...shared.record, ...Object.fromEntries(Object.entries(result.record).filter(([, item]) => item.source !== "host")) } };
     }
 }

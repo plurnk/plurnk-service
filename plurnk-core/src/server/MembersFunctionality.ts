@@ -552,15 +552,35 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                     });
                 }
             }
+            const isClient = caller === "action" || identity.writer === "client" || identity.writer === "_plurnk";
             admitted.set(glob, {
                 alias: glob,
                 definition: {
                     glob,
-                    provenance: { kind: caller === "operation" ? "model-proposal" : "client-action" },
+                    provenance: { kind: isClient ? "client-action" : "model-proposal" },
                 } satisfies MembersDefinition,
             });
         }
         return [...admitted.values()];
+    }
+
+    // {§membership-auto-add} — host- and client-authored `!glob` exclusions cannot be lifted by model mutations.
+    assertOperationAllowed(
+        verb: "add" | "replace" | "enable" | "disable" | "remove",
+        alias: string,
+        current: { readonly origin: FunctionalityOrigin; readonly definition: MembersDefinition; readonly enabled: boolean } | undefined,
+    ): void {
+        if ((verb === "disable" || verb === "remove") && current !== undefined && isExclusion(alias)) {
+            const kind = current.definition.provenance?.kind;
+            if (current.origin === "host" || kind === "host-configuration" || kind === "client-action") {
+                throw refuse(
+                    "exclusion-client-protected",
+                    403,
+                    `Members exclusion '${alias}' is configured by user or host policy; model '${verb}' was refused.`,
+                    { alias },
+                );
+            }
+        }
     }
 
     async coalescedOnAdd(

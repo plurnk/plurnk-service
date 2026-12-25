@@ -59,7 +59,7 @@ export const createDaemonEnvFunctionality = (args: {
                 }
                 return null;
             },
-            sessionOverrides: (_workspaceId, sessionId) => EnvFunctionality.sessionOverrides(db, sessionId),
+            sessionOverrides: (workspaceId, sessionId) => EnvFunctionality.sessionOverrides(db, sessionId, process.env, workspaceId),
             listSessionScopes: async (workspaceId) => {
                 const sessions = await listSessions(workspaceId);
                 const out: Array<{ name: string; overrides: Readonly<Record<string, string>> }> = [];
@@ -67,7 +67,7 @@ export const createDaemonEnvFunctionality = (args: {
                     if (session.origin === "_plurnk") continue;
                     out.push({
                         name: session.name,
-                        overrides: await EnvFunctionality.sessionOverrides(db, session.id),
+                        overrides: await EnvFunctionality.sessionOverrides(db, session.id, process.env, workspaceId),
                     });
                 }
                 return out;
@@ -83,7 +83,7 @@ export const createDaemonEnvFunctionality = (args: {
             deleteProjection: async (workspaceId, authority, pathname) => {
                 await EntryCrud.deleteEntry({ authority, pathname }, envEntryCtx(db, mimetypes, workspaceId), "env");
             },
-            invoke: (verb, params, identity) => functionality.invoke("env", verb, params, identity, "operation"),
+            invoke: (verb, params, identity, caller = "operation") => functionality.invoke("env", verb, params, identity, caller),
         }),
         hostPaths,
         db,
@@ -120,7 +120,7 @@ export const bindDaemonExecScheme = (args: {
         const seen = new Set<string>();
         for (const { alias, value } of parsed.entries) {
             try {
-                await functionality.invoke("env", "replace", { alias, value }, identity, "action");
+                await functionality.invoke("env", "replace", { alias, value }, identity, "operation");
                 await EntryCrud.deleteEntry(
                     { authority, pathname: `/${alias}` },
                     envEntryCtx(db, mimetypes, workspaceId, sessionId),

@@ -19,10 +19,14 @@ import type { FunctionalityVerb } from "../teaching/FunctionalityManager.ts";
 import type { FunctionalityInvocation } from "./Functionality.ts";
 import Results, { OperationFailureError } from "../sql/results.ts";
 
+type FunctionalityDisabledBy = NonNullable<FunctionalityDefinitionState["disabledBy"]>;
+type PersistedDisabledBy = "client" | "model";
+
 interface DefinitionRecord {
     readonly origin: FunctionalityOrigin;
     readonly definition?: object;
     readonly enabled: boolean;
+    readonly disabledBy?: PersistedDisabledBy;
     // {§functionality-coordinator} — the Session a copied entry came from at this Session's creation. Written
     // by the copy, never by a verb: a mutation makes the entry the Session's own and drops it.
     readonly inherited?: string;
@@ -43,6 +47,7 @@ export interface EffectiveDefinition {
     readonly origin: FunctionalityOrigin;
     readonly definition: object;
     readonly enabled: boolean;
+    readonly disabledBy?: FunctionalityDisabledBy;
     readonly inherited?: string;
     readonly provenance?: FunctionalityProvenance;
     readonly context?: object;
@@ -99,6 +104,66 @@ const isAllowedOrigin = (adapter: HostFunctionalityAdapter, origin: Functionalit
     return false;
 };
 
+const promoteOuterDisabledBy = (
+    disabledBy: FunctionalityDisabledBy | undefined,
+    lowerScope: "host" | "service" | "workspace",
+): "host" | "service" | "workspace" => {
+    if (disabledBy === "host" || disabledBy === "service" || disabledBy === "workspace") {
+        return disabledBy;
+    }
+    return lowerScope;
+};
+
+const toHostDefinitions = (
+    entries: ReadonlyArray<{
+        readonly alias: string;
+        readonly definition: object;
+        readonly enabled: boolean;
+        readonly origin?: FunctionalityOrigin;
+        readonly provenance?: FunctionalityProvenance;
+        readonly context?: object;
+    }>,
+): EffectiveDefinition[] =>
+    entries.map((entry) => ({
+        ...entry,
+        origin: entry.origin ?? ("host" as const),
+        ...(entry.enabled ? {} : { disabledBy: "host" as const }),
+    }));
+
+const isDisabledLock = (
+    disabledBy: FunctionalityDisabledBy | undefined,
+    caller: FunctionalityCaller,
+): disabledBy is Exclude<FunctionalityDisabledBy, "model"> => {
+    if (disabledBy === undefined || disabledBy === "model") return false;
+    if (disabledBy === "client") return caller === "operation";
+    return true;
+};
+
+const assertNotDisabledAbove = (
+    family: string,
+    alias: string,
+    current: EffectiveDefinition | undefined,
+    here: string,
+    caller: FunctionalityCaller,
+): void => {
+    if (current === undefined || current.enabled) return;
+    const disabledBy = current.disabledBy ?? "client";
+    if (!isDisabledLock(disabledBy, caller)) return;
+    const detail =
+        disabledBy === "host"
+            ? `'${alias}' is disabled by host configuration and cannot be modified in ${here}.`
+            : disabledBy === "service"
+              ? `'${alias}' is disabled at service scope and cannot be modified in ${here}.`
+              : disabledBy === "workspace"
+                ? `'${alias}' is disabled at workspace scope and cannot be modified in ${here}.`
+                : `'${alias}' is disabled by client policy in ${here}.`;
+    throw failure(family, "alias-disabled", 403, detail, {
+        alias,
+        disabledBy,
+        retryable: false,
+    });
+};
+
 export default class FunctionalityState {
     // The origin a definition carries when this family owns it locally. Host definitions
     // always come from the adapter's own `available()`; everything else belongs to service,
@@ -115,9 +180,12 @@ export default class FunctionalityState {
         const definitions: Record<string, DefinitionRecord> = {};
         for (const [alias, value] of Object.entries(raw.definitions)) {
             if (!aliasPattern(adapter).test(alias) || !isRecord(value)) throw new Error(`Functionality state for ${adapter.family} has an invalid alias '${alias}'.`);
-            const { origin, enabled, definition, inherited } = value;
+            const { origin, enabled, definition, inherited, disabledBy } = value;
             if (!isOrigin(origin) || typeof enabled !== "boolean") {
                 throw new Error(`Functionality state for ${adapter.family} alias '${alias}' is malformed.`);
+            }
+            if (disabledBy !== undefined && (enabled || (disabledBy !== "client" && disabledBy !== "model"))) {
+                throw new Error(`Functionality state for ${adapter.family} alias '${alias}' carries an invalid disabledBy.`);
             }
             if (!isAllowedOrigin(adapter, origin, scope)) {
                 throw new Error(`Functionality state for ${adapter.family} alias '${alias}' has an invalid origin for ${scope} scope.`);
@@ -126,13 +194,14 @@ export default class FunctionalityState {
                 throw new Error(`Functionality state for ${adapter.family} alias '${alias}' carries an invalid inheritance.`);
             }
             const provenance = inherited === undefined ? {} : { inherited };
+            const persistedDisabledBy = !enabled && disabledBy === "model" ? { disabledBy: "model" as const } : {};
             if (origin === scope) {
                 const result = Validator.validateJsonSchemaInstance(adapter.definitionSchema, definition);
                 if (!result.valid || !isRecord(definition)) throw new Error(`Functionality state for ${adapter.family} alias '${alias}' holds an invalid definition.`);
-                definitions[alias] = { origin, enabled, definition, ...provenance };
+                definitions[alias] = { origin, enabled, ...persistedDisabledBy, definition, ...provenance };
             } else {
                 if (definition !== undefined) throw new Error(`Functionality state for ${adapter.family} alias '${alias}' persists a lower-layer definition.`);
-                definitions[alias] = { origin, enabled, ...provenance };
+                definitions[alias] = { origin, enabled, ...persistedDisabledBy, ...provenance };
             }
         }
         return { version: STATE_VERSION, definitions };
@@ -147,20 +216,34 @@ export default class FunctionalityState {
         lower: readonly EffectiveDefinition[],
         state: FamilyState,
         local: FunctionalityScope,
-        clampDisabledLower: boolean,
+        lowerScope: "host" | "service" | "workspace",
     ): Map<string, EffectiveDefinition> {
         const effective = new Map<string, EffectiveDefinition>();
         for (const base of lower) {
             if (!aliasPattern(adapter).test(base.alias)) throw new Error(`${adapter.family} ${base.origin} alias '${base.alias}' must match ${aliasPattern(adapter)}.`);
+            if (!base.enabled) {
+                effective.set(base.alias, {
+                    alias: base.alias,
+                    origin: base.origin,
+                    definition: base.definition,
+                    enabled: false,
+                    disabledBy: promoteOuterDisabledBy(base.disabledBy, lowerScope),
+                    ...(base.provenance === undefined ? {} : { provenance: base.provenance }),
+                    ...(base.context === undefined ? {} : { context: base.context }),
+                });
+                continue;
+            }
             const record = state.definitions[base.alias];
             const overlay = record !== undefined && record.origin !== local ? record : undefined;
-            const enabled = overlay === undefined ? base.enabled : overlay.enabled && (!clampDisabledLower || base.enabled);
+            const enabled = overlay === undefined ? true : overlay.enabled;
+            const disabledBy: FunctionalityDisabledBy | undefined = enabled ? undefined : (overlay?.disabledBy ?? "client");
             const inherited = overlay?.inherited === undefined ? {} : { inherited: overlay.inherited };
             effective.set(base.alias, {
                 alias: base.alias,
                 origin: base.origin,
                 definition: base.definition,
                 enabled,
+                ...(disabledBy === undefined ? {} : { disabledBy }),
                 ...inherited,
                 ...(base.provenance === undefined ? {} : { provenance: base.provenance }),
                 ...(base.context === undefined ? {} : { context: base.context }),
@@ -168,8 +251,18 @@ export default class FunctionalityState {
         }
         for (const [alias, record] of Object.entries(state.definitions)) {
             if (record.origin !== local) continue;
+            const lowerEntry = effective.get(alias);
+            if (lowerEntry !== undefined && !lowerEntry.enabled) continue;
             const inherited = record.inherited === undefined ? {} : { inherited: record.inherited };
-            effective.set(alias, { alias, origin: local, definition: record.definition!, enabled: record.enabled, ...inherited });
+            const disabledBy: FunctionalityDisabledBy | undefined = record.enabled ? undefined : (record.disabledBy ?? "client");
+            effective.set(alias, {
+                alias,
+                origin: local,
+                definition: record.definition!,
+                enabled: record.enabled,
+                ...(disabledBy === undefined ? {} : { disabledBy }),
+                ...inherited,
+            });
         }
         return new Map([...effective].toSorted(([left], [right]) => left.localeCompare(right)));
     }
@@ -181,40 +274,47 @@ export default class FunctionalityState {
         loaders: FamilyStateLoaders,
     ): Promise<Map<string, EffectiveDefinition>> {
         if (identity.scope === "service") {
-            const host: EffectiveDefinition[] = (await adapter.available({ scope: "service" }))
-                .map((entry) => ({ ...entry, origin: entry.origin ?? ("host" as const) }));
-            return FunctionalityState.#overlay(adapter, host, state, "service", false);
+            const host = toHostDefinitions(await adapter.available({ scope: "service" }));
+            return FunctionalityState.#overlay(adapter, host, state, "service", "host");
         }
         const workspaceId = identity.workspaceId;
         const local = FunctionalityState.localOrigin(identity);
         if (local === "workspace") {
-            const host: EffectiveDefinition[] = (await adapter.available({ workspaceId, scope: "workspace" }))
-                .map((entry) => ({ ...entry, origin: entry.origin ?? ("host" as const) }));
+            const host = toHostDefinitions(await adapter.available({ workspaceId, scope: "workspace" }));
             if (!supportsServiceScope(adapter)) {
-                return FunctionalityState.#overlay(adapter, host, state, "workspace", false);
+                return FunctionalityState.#overlay(adapter, host, state, "workspace", "host");
             }
             const serviceState = await loaders.loadServiceState();
-            const serviceEffective = FunctionalityState.#overlay(adapter, host, serviceState, "service", false);
-            return FunctionalityState.#overlay(adapter, [...serviceEffective.values()], state, "workspace", false);
+            const serviceEffective = FunctionalityState.#overlay(adapter, host, serviceState, "service", "host");
+            return FunctionalityState.#overlay(adapter, [...serviceEffective.values()], state, "workspace", "service");
         }
         const inheritsWorkspace = scopesOf(adapter).includes("workspace");
-        const lower = inheritsWorkspace
-            ? [...(await FunctionalityState.effective(
+        if (inheritsWorkspace) {
+            const lower = [...(await FunctionalityState.effective(
                 adapter,
                 { workspaceId, scope: "workspace" },
                 await loaders.loadWorkspaceState(workspaceId),
                 loaders,
-            )).values()]
-            : supportsServiceScope(adapter)
-                ? [...FunctionalityState.#overlay(
-                    adapter,
-                    (await adapter.available(identity)).map((entry) => ({ ...entry, origin: entry.origin ?? ("host" as const) })),
-                    await loaders.loadServiceState(),
-                    "service",
-                    false,
-                ).values()]
-                : (await adapter.available(identity)).map((entry) => ({ ...entry, origin: entry.origin ?? ("host" as const) }));
-        return FunctionalityState.#overlay(adapter, lower, state, "session", inheritsWorkspace);
+            )).values()];
+            return FunctionalityState.#overlay(adapter, lower, state, "session", "workspace");
+        }
+        if (supportsServiceScope(adapter)) {
+            const lower = [...FunctionalityState.#overlay(
+                adapter,
+                toHostDefinitions(await adapter.available(identity)),
+                await loaders.loadServiceState(),
+                "service",
+                "host",
+            ).values()];
+            return FunctionalityState.#overlay(adapter, lower, state, "session", "service");
+        }
+        return FunctionalityState.#overlay(
+            adapter,
+            toHostDefinitions(await adapter.available(identity)),
+            state,
+            "session",
+            "host",
+        );
     }
 
     static projection(
@@ -226,7 +326,9 @@ export default class FunctionalityState {
             ...(definition.inherited === undefined ? {} : { inherited: definition.inherited }),
             ...(definition.provenance === undefined ? {} : { provenance: definition.provenance }),
         };
-        if (!definition.enabled) return { ...base, state: "disabled" };
+        if (!definition.enabled) {
+            return { ...base, state: "disabled", disabledBy: definition.disabledBy ?? "client" };
+        }
         if (outcome === undefined) throw new Error(`enabled ${definition.alias} has no preparation outcome`);
         switch (outcome.state) {
             case "dormant": return { ...base, state: "dormant", ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) };
@@ -257,6 +359,10 @@ export default class FunctionalityState {
     ): Promise<Transition> {
         const local = FunctionalityState.localOrigin(identity);
         const here = local === "service" ? "this service" : local === "session" ? "this session" : "this workspace";
+        const effectiveCaller: FunctionalityCaller =
+            caller === "action" || identity.writer === "client" || identity.writer === "_plurnk"
+                ? "action"
+                : "operation";
         const definitions: Record<string, DefinitionRecord> = { ...state.definitions };
         const aliases: string[] = [];
         let status: 200 | 201 = 200;
@@ -265,7 +371,10 @@ export default class FunctionalityState {
         switch (verb) {
             case "add":
             case "replace": {
-                const admitted = await adapter.admit(input, identity, caller);
+                if (adapter.addressing === undefined && typeof input.alias === "string") {
+                    assertNotDisabledAbove(adapter.family, input.alias, effective.get(input.alias), here, effectiveCaller);
+                }
+                const admitted = await adapter.admit(input, identity, effectiveCaller);
                 const listed: FunctionalityAdmission[] = [];
                 admissions = listed.concat(admitted);
                 // {§functionality-replacement} — an alias family admits exactly one definition; an addressing
@@ -278,10 +387,11 @@ export default class FunctionalityState {
                     if (!aliasPattern(adapter).test(alias)) throw failure(adapter.family, "alias-invalid", 400, `Alias '${alias}' must match ${aliasPattern(adapter)}.`, { alias, retryable: false });
                     if (aliases.includes(alias)) throw new Error(`${adapter.family} admitted '${alias}' twice in one ${verb}.`);
                     const current = effective.get(alias);
-                    if (caller === "operation" && adapter.assertOperationAllowed !== undefined) {
+                    assertNotDisabledAbove(adapter.family, alias, current, here, effectiveCaller);
+                    if (effectiveCaller === "operation" && adapter.assertOperationAllowed !== undefined) {
                         await adapter.assertOperationAllowed(verb, alias, current, identity);
                     }
-                    if ((caller === "action" || identity.isAdmin === false) && adapter.assertActionAllowed !== undefined) {
+                    if ((effectiveCaller === "action" || identity.isAdmin === false) && adapter.assertActionAllowed !== undefined) {
                         await adapter.assertActionAllowed(verb, alias, current, identity, admission.definition);
                     }
                     const persistedAtLocal = state.definitions[alias]?.origin === local;
@@ -293,7 +403,9 @@ export default class FunctionalityState {
                             retryable: false,
                         });
                     }
-                    definitions[alias] = { origin: local, definition: admission.definition, enabled: verb === "replace" || caller === "operation" ? current?.enabled ?? true : true };
+                    const nextEnabled = verb === "replace" || caller === "operation" ? current?.enabled ?? true : true;
+                    const nextDisabledBy = !nextEnabled && effectiveCaller === "operation" ? { disabledBy: "model" as const } : {};
+                    definitions[alias] = { origin: local, definition: admission.definition, enabled: nextEnabled, ...nextDisabledBy };
                     if (!persistedAtLocal) status = 201;
                     aliases.push(alias);
                 }
@@ -315,15 +427,18 @@ export default class FunctionalityState {
                 const alias = resolved[0] ?? rawAlias;
                 const current = effective.get(alias);
                 if (current === undefined) throw failure(adapter.family, "alias-unknown", 404, `'${alias}' is not available to ${here}.`, { alias, retryable: false });
-                if (caller === "operation" && adapter.assertOperationAllowed !== undefined) {
+                assertNotDisabledAbove(adapter.family, alias, current, here, effectiveCaller);
+                if (effectiveCaller === "operation" && adapter.assertOperationAllowed !== undefined) {
                     await adapter.assertOperationAllowed(verb, alias, current, identity);
                 }
-                if ((caller === "action" || identity.isAdmin === false) && adapter.assertActionAllowed !== undefined) {
+                if ((effectiveCaller === "action" || identity.isAdmin === false) && adapter.assertActionAllowed !== undefined) {
                     await adapter.assertActionAllowed(verb, alias, current, identity);
                 }
+                const nextEnabled = verb === "enable";
+                const nextDisabledBy = !nextEnabled && effectiveCaller === "operation" ? { disabledBy: "model" as const } : {};
                 definitions[alias] = current.origin === local
-                    ? { origin: local, definition: current.definition, enabled: verb === "enable" }
-                    : { origin: current.origin, enabled: verb === "enable" };
+                    ? { origin: local, definition: current.definition, enabled: nextEnabled, ...nextDisabledBy }
+                    : { origin: current.origin, enabled: nextEnabled, ...nextDisabledBy };
                 aliases.push(alias);
                 break;
             }
@@ -344,10 +459,11 @@ export default class FunctionalityState {
                         aliases.push(alias);
                         continue;
                     }
-                    if (caller === "operation" && adapter.assertOperationAllowed !== undefined) {
+                    assertNotDisabledAbove(adapter.family, alias, current, here, effectiveCaller);
+                    if (effectiveCaller === "operation" && adapter.assertOperationAllowed !== undefined) {
                         await adapter.assertOperationAllowed(verb, alias, current, identity);
                     }
-                    if ((caller === "action" || identity.isAdmin === false) && adapter.assertActionAllowed !== undefined) {
+                    if ((effectiveCaller === "action" || identity.isAdmin === false) && adapter.assertActionAllowed !== undefined) {
                         await adapter.assertActionAllowed(verb, alias, current, identity);
                     }
                     if (current.origin === "host") throw failure(adapter.family, "alias-host-owned", 409, `'${alias}' is host-configured and cannot be removed in ${here}.`, { alias, retryable: false });

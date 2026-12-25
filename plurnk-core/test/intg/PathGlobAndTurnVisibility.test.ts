@@ -35,6 +35,7 @@ import { type Db } from "../../src/sql/Db.ts";
 import { resourcePaths } from "./_find.ts";
 import { type FindResult } from "../../src/schemes/_entry-find.ts";
 import { logEntries } from "./_packet.ts";
+import { modelOperation } from "./_sessions.ts";
 import { statement as parseSingleStatement } from "./reasoning-fixture.ts";
 import { clientRead } from "./_client-read.ts";
 import { McpServer, createMcpHandler, fromJsonSchema } from "@modelcontextprotocol/server";
@@ -423,7 +424,7 @@ test("{§op-shapes} {§emission-admission}: a rejected emission cannot commit it
 });
 
 describe("mcp-ordered-admission", () => {
-for (const scenario of ["add", "inline", "accept", "reject", "cancel", "invalid", "enable", "disable", "remove", "quoted"] as const) {
+for (const scenario of ["add", "inline", "accept", "reject", "cancel", "invalid", "enable", "host-disabled", "disable", "remove", "quoted"] as const) {
     test(`{§expression-boundaries} {§op-methods-op-dispatch}: ${scenario} resolves a new MCP invocation at its execution point`, { timeout: 30_000 }, async (t) => {
         const manual = scenario === "accept" || scenario === "reject" || scenario === "cancel";
         serverProposals(t, manual ? "review" : "accept");
@@ -440,9 +441,10 @@ for (const scenario of ["add", "inline", "accept", "reject", "cancel", "invalid"
             return server;
         }, { legacy: "reject", responseMode: "auto", keepAliveMs: 0 }));
         const definition = httpEntry(served.url);
-        const { hostPaths, env } = await mcpFixture(t, scenario === "enable" ? { fresh: definition } : {});
-        if (scenario === "enable") env.PLURNK_MCP_fresh_ENABLED = "0";
-        const command = scenario === "enable" ? "enable" : "add";
+        const preseeded = scenario === "enable" || scenario === "host-disabled";
+        const { hostPaths, env } = await mcpFixture(t, preseeded ? { fresh: definition } : {});
+        if (scenario === "host-disabled") env.PLURNK_MCP_fresh_ENABLED = "0";
+        const command = preseeded ? "enable" : "add";
         const params = command === "enable" ? { alias: "fresh", enabled: true }
             : { alias: "fresh", ...(scenario === "invalid" ? { type: "not-a-transport" } : definition) };
         const args = '{"query":"unchanged"}';
@@ -474,6 +476,16 @@ for (const scenario of ["add", "inline", "accept", "reject", "cancel", "invalid"
         await daemon.start();
         const { workspaceId } = await daemon.createWorkspace({ name: `ordered-${scenario}` });
         const sessionId = await insertSession(db, workspaceId, null, "reader", "model");
+        if (scenario === "enable") {
+            const seeder = await insertSession(db, workspaceId, null, "seeder", "model");
+            const disabled = await modelOperation(daemon, db, {
+                workspaceId,
+                sessionId: seeder,
+                statement: parseSingleStatement('await plurnk.mcp({"alias":"fresh","enabled":false});'),
+            });
+            assert.equal(disabled.status, 200);
+            await daemon.settleFunctionality(workspaceId);
+        }
         if (manual) await ownSession(db, workspaceId, sessionId);
         assert.ok(!daemon.executorTags(workspaceId).includes("fresh"), "the parser is not preloaded with the new runtime");
         const loop = await daemon.runLoop({ workspaceId, sessionId, prompt: "Configure the server and inspect it.", maxTurns: 2 });
@@ -490,7 +502,7 @@ for (const scenario of ["add", "inline", "accept", "reject", "cancel", "invalid"
             await waitForDb(() => daemon.readLog({ workspaceId, sessionId }), (rows) =>
                 rows.some((row) => row.origin === "model" && row.op === "plurnk" && row.statusRx === 499));
         }
-        const succeeds = !["reject", "cancel", "invalid", "disable", "remove", "quoted"].includes(scenario);
+        const succeeds = !["reject", "cancel", "invalid", "host-disabled", "disable", "remove", "quoted"].includes(scenario);
         assert.deepEqual(received, succeeds ? [{ query: "unchanged" }] : [], "only the actually published capability can be invoked");
         const rows = await daemon.readLog({ workspaceId, sessionId, limit: Number.MAX_SAFE_INTEGER });
         const invoked = rows.filter((row) => row.origin === "model" && row.op === "fresh");
@@ -515,6 +527,9 @@ for (const scenario of ["add", "inline", "accept", "reject", "cancel", "invalid"
         } else if (scenario === "reject") {
             assert.equal(configured[0].statusRx, 400);
             assert.equal((configured[0].rx as OperationResult).problem?.type, "https://problems.plurnk.xyz/proposal/rejected");
+        } else if (scenario === "host-disabled") {
+            assert.equal(configured[0].statusRx, 403);
+            assert.equal((configured[0].rx as OperationResult).problem?.type, "https://problems.plurnk.xyz/functionality/alias-disabled");
         } else if (scenario === "invalid") assert.equal(configured[0].statusRx, 400);
         else assert.ok(configured.every((row) => row.statusRx !== null && row.statusRx >= 200 && row.statusRx < 300));
         assert.equal(await lifecycle.status(loop.loopId), scenario === "cancel" ? 499 : 200);

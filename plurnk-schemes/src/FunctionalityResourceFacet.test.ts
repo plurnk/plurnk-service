@@ -163,15 +163,15 @@ describe("FunctionalityResourceFacet", () => {
     });
 
     test("{§resource-tree-scheme} validates whole-definition editBatch and origin-aware kill (remove vs disable)", async () => {
-        const invocations: Array<{ verb: string; params: unknown }> = [];
+        const invocations: Array<{ verb: string; params: unknown; identity: unknown; caller: unknown }> = [];
         const definitions = [
             { alias: "local", origin: "workspace" as const, state: "active" as const, definition: { v: 1 } },
             { alias: "inherited", origin: "service" as const, state: "active" as const, definition: { v: 2 } },
             { alias: "off-svc", origin: "service" as const, state: "disabled" as const, definition: { v: 3 } },
         ];
         const handle: FunctionalityFamilyHandle = {
-            invoke: async (verb, params) => {
-                invocations.push({ verb, params });
+            invoke: async (verb, params, identity, caller) => {
+                invocations.push({ verb, params, identity, caller });
                 if (verb === "list") return { status: 200, body: { family: "demo", definitions, offset: 0, total: definitions.length } };
                 if (verb === "remove" && (params as { key?: string }).key === "missing") {
                     const problem = Problems.create("functionality", "alias-unknown", 404, "Unknown alias.", {
@@ -228,8 +228,23 @@ describe("FunctionalityResourceFacet", () => {
 
         const okEdit = await facet.editBatch([edit(urlTarget("demo", "/local"), '{"v":9}')], ctx);
         assert.deepEqual(okEdit, { status: 200 });
-        assert.deepEqual(invocations.at(-1), { verb: "replace", params: { v: 9, alias: "local" } });
+        assert.deepEqual(invocations.at(-1), {
+            verb: "replace",
+            params: { v: 9, alias: "local" },
+            identity: { workspaceId: 7, sessionId: 11, writer: "model" },
+            caller: "operation",
+        });
         assert.deepEqual(deletes, ["/local"]);
+
+        const clientCtx = { ...ctx, writer: "client" } as unknown as SchemeCtx;
+        const clientEdit = await facet.editBatch([edit(urlTarget("demo", "/local"), '{"v":10}')], clientCtx);
+        assert.deepEqual(clientEdit, { status: 200 });
+        assert.deepEqual(invocations.at(-1), {
+            verb: "replace",
+            params: { v: 10, alias: "local" },
+            identity: { workspaceId: 7, sessionId: 11, writer: "client" },
+            caller: "operation",
+        });
 
         const kill = (target: ParsedPath | null, scoped = false): KillStatement => ({
             op: "kill",
@@ -249,12 +264,22 @@ describe("FunctionalityResourceFacet", () => {
         // Workspace-owned -> remove
         const killLocal = await facet.kill(kill(urlTarget("demo", "/local")), ctx);
         assert.deepEqual(killLocal, { status: 200 });
-        assert.deepEqual(invocations.at(-1), { verb: "remove", params: { key: "local" } });
+        assert.deepEqual(invocations.at(-1), {
+            verb: "remove",
+            params: { key: "local" },
+            identity: { workspaceId: 7, sessionId: 11, writer: "model" },
+            caller: "operation",
+        });
 
         // Service-owned active -> disable
-        const killSvc = await facet.kill(kill(urlTarget("demo", "/inherited")), ctx);
+        const killSvc = await facet.kill(kill(urlTarget("demo", "/inherited")), clientCtx);
         assert.deepEqual(killSvc, { status: 200 });
-        assert.deepEqual(invocations.at(-1), { verb: "disable", params: { key: "inherited" } });
+        assert.deepEqual(invocations.at(-1), {
+            verb: "disable",
+            params: { key: "inherited" },
+            identity: { workspaceId: 7, sessionId: 11, writer: "client" },
+            caller: "operation",
+        });
 
         // Service-owned already disabled -> 404
         const killOffSvc = await facet.kill(kill(urlTarget("demo", "/off-svc")), ctx);

@@ -285,7 +285,15 @@ export const readSessionEnvironmentSnapshot = async (
         namespace_owner: ENV_OWNER,
     });
     const state: unknown = row === undefined ? { version: 1, definitions: {} } : JSON.parse(row.state);
-    return (ambient) => EnvFunctionality.compose(shared(ambient).env, state).env;
+    return (ambient) => {
+        const sharedResult = shared(ambient);
+        const locked = new Set(
+            Object.entries(sharedResult.record)
+                .filter(([, item]) => item.source === "masked")
+                .map(([name]) => name),
+        );
+        return EnvFunctionality.compose(sharedResult.env, state, "session", locked).env;
+    };
 };
 
 const sanitizeFilenameSlug = (raw: string): string => {

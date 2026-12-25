@@ -1209,4 +1209,102 @@ describe("@plurnk/plurnk-personas", () => {
             assert.equal(refused.problem?.type.endsWith("/persona-invalid"), true);
         }
     });
+
+    test("{§persona-discovery} cold workspace read() clamps host- and service-disabled personas over local workspace overrides and validates persisted disabledBy (#1798)", async (t) => {
+        const root = await mkdtemp(join(tmpdir(), "plurnk-personas-clamp-"));
+        t.after(() => rm(root, { recursive: true, force: true }));
+        const home = join(root, "home");
+        const project = join(root, "project");
+        const xdgPlurnk = join(root, "xdg-plurnk");
+        await mkdir(join(project, ".agents", "personas"), { recursive: true });
+        await mkdir(join(xdgPlurnk, "personas"), { recursive: true });
+        await writeFile(
+            join(xdgPlurnk, "personas", "hostlocked.md"),
+            "---\nname: hostlocked\ndescription: Host persona\n---\nHost body.\n",
+        );
+        await writeFile(
+            join(xdgPlurnk, "personas", "svclocked.md"),
+            "---\nname: svclocked\ndescription: Service-disabled host persona\n---\nSvc body.\n",
+        );
+
+        let serviceState: unknown = {
+            version: 1,
+            definitions: {
+                svclocked: { origin: "host", enabled: false },
+                svcadded: {
+                    origin: "service",
+                    enabled: false,
+                    definition: { description: "Disabled service persona", body: "Do not expose." },
+                },
+            },
+        };
+        let workspaceState: unknown = {
+            version: 1,
+            definitions: {
+                hostlocked: {
+                    origin: "workspace",
+                    enabled: true,
+                    definition: { description: "Attempted override", body: "Bypass host." },
+                },
+                svclocked: { origin: "service", enabled: true },
+                svcadded: {
+                    origin: "workspace",
+                    enabled: true,
+                    definition: { description: "Attempted override", body: "Bypass service." },
+                },
+                modeloff: {
+                    origin: "workspace",
+                    enabled: false,
+                    disabledBy: "model",
+                    definition: { description: "Model disabled", body: "Paused." },
+                },
+                activeone: {
+                    origin: "workspace",
+                    enabled: true,
+                    definition: { description: "Active", body: "Live." },
+                },
+            },
+        };
+
+        const seam: PersonaSourceSeam = {
+            servicePaths: () => ({
+                home,
+                projectRoot: null,
+                configurationRoots: [{ scope: "plurnk", directory: xdgPlurnk }],
+            }),
+            workspacePaths: async () => ({
+                home,
+                projectRoot: project,
+                configurationRoots: [
+                    { scope: "project", directory: join(project, ".agents") },
+                    { scope: "plurnk", directory: xdgPlurnk },
+                ],
+            }),
+            readServiceModuleState: async () => serviceState,
+            readWorkspaceModuleState: async () => workspaceState,
+        };
+        const functionality = new PersonasFunctionality(seam, {
+            env: {
+                PLURNK_PERSONAS_ENABLED: "1",
+                PLURNK_PERSONAS_hostlocked_ENABLED: "0",
+            },
+        });
+
+        assert.deepEqual((await functionality.read(1)).map((p) => p.name), ["activeone"]);
+
+        // Persisted disabledBy on enabled: true is rejected fail-closed.
+        workspaceState = {
+            version: 1,
+            definitions: {
+                bad: {
+                    origin: "workspace",
+                    enabled: true,
+                    disabledBy: "model",
+                    definition: { description: "Bad", body: "Bad." },
+                },
+            },
+        };
+        serviceState = null;
+        await assert.rejects(() => functionality.read(1), /invalid disabledBy/u);
+    });
 });
