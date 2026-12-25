@@ -1,5 +1,30 @@
 # @plurnk/plurnk-acp
 
+## 14.3.0
+
+### Minor Changes
+
+- c6f79ac: Project full multi-role principal capabilities (`acp`, `session`, `actor`,
+  `files:*`, `schedule:*`) onto `_meta.plurnk.policy` and `workspace.list`, and
+  add monotonic `Plurnk-Assume-Scope` / `assume_scope` request capability
+  attenuation across HTTP, SSE, and WebSocket admissions (#1795).
+- - **Multi-Role Principal Attenuation, Monotonic Disable & Scoped Session Overview:** Project multi-role principal capabilities and per-request scope attenuation (#1795), filter `session/list` and `workspace.sessions` by session capability ceiling (#1795), and enforce monotonic Functionality `disable` ceilings across `service`, `workspace`, and `session` scopes for both client actions and model tools (#1798).
+  - **Settled `op.exec` Streams, `!` vs `!!` Composer Sigils & Client-Kit Parity:** Settle non-detached `op.exec` runtime execution streams in `@plurnk/plurnk-acp` via shared `@plurnk/plurnk-contracts` `resolveExecutionStreamTarget` and `summarizeExecutionChannels` helpers (fixing `/sh/sh/` prefix doubling on scheduled `plurnk.sh` steps, #1800), split passive `! <command>` vs turn-submitting `!! <command>` (`formatShellTurnPrompt`) in `@plurnk/plurnk-client-kit` (#1800), and add MCP fence/server expression parity, HTTP/persona flags, `/actors`, and `/read` & `/find` URI helpers (#1796).
+  - **Non-Exclusive Schedule Gate, `/share` Streaming, PCRE Flag RENO & Standards/HTML Fixes:** Serialize snapshot-free `schedule` mutations without `#workspaceGate` turn exclusivity (#1797), release `/share` generation leases before streaming (#1794), RENO-lower leading PCRE inline flags in unslashed `find`/`read` matchers (#1784), honor HTTP `Content-Type` charsets via WHATWG `TextDecoder` (#1789), complete `jsdom` HTML-to-Markdown word-boundary handling (#1787, #1788), and update `@agentclientprotocol/sdk` (`^2.16.1`), `diff` (`^10.0.1`), `exifreader` (`^4.59.0`), `glob` (`^15.0.12`), `minimatch` (`^11.0.23`), `music-metadata` (`^13.6.5`), and `@opencode-ai/models` (`^0.0.176`) (#1790, #1793, #1795, #1800).
+
+### Patch Changes
+
+- 0bb5853: Adopt `@agentclientprotocol/sdk` 2.16.1 and `diff` 10 (patch-format
+  correctness: quoted special-character filenames, no trailing header tabs,
+  stricter `parsePatch` header pairing) along with `@cfworker/json-schema`
+  4.2.0, `@opencode-ai/models` 0.0.175, and `music-metadata` 13.7.0 (#1793).
+- Updated dependencies [c6f79ac]
+- Updated dependencies
+- Updated dependencies [e7a84d0]
+  - @plurnk/plurnk-contracts@14.3.0
+  - @plurnk/plurnk-client-kit@14.3.0
+  - @plurnk/plurnk-parser@14.3.0
+
 ## 14.2.0
 
 ### Minor Changes

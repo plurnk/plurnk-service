@@ -1,5 +1,21 @@
 # @plurnk/plurnk-mcp
 
+## 14.3.0
+
+### Minor Changes
+
+- c6f79ac: Project full multi-role principal capabilities (`acp`, `session`, `actor`,
+  `files:*`, `schedule:*`) onto `_meta.plurnk.policy` and `workspace.list`, and
+  add monotonic `Plurnk-Assume-Scope` / `assume_scope` request capability
+  attenuation across HTTP, SSE, and WebSocket admissions (#1795).
+
+### Patch Changes
+
+- Updated dependencies [c6f79ac]
+- Updated dependencies
+  - @plurnk/plurnk-contracts@14.3.0
+  - @plurnk/plurnk-meta@14.3.0
+
 ## 14.2.0
 
 ### Patch Changes
