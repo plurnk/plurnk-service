@@ -2,13 +2,22 @@
 
 import { RequestError } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
+    ACTORS_USAGE,
     SCHEDULE_USAGE,
+    formatActorsResult,
+    formatEntryFindResult,
+    formatEntryReadResult,
     formatFamilyResult,
     formatScheduleInspect,
     formatServiceUpdateReport,
+    formatStage2ConfigResult,
     formatStorageReclaimReport,
     formatStorageStatusReport,
+    parseActorsCommand,
     parseFamilyCommand,
+    parseFindCommand,
+    parseReadCommand,
+    parseStage2ConfigCommand,
     tokenizeSlashArgs,
     type ParsedFamilyCommand,
 } from "@plurnk/plurnk-client-kit";
@@ -114,6 +123,58 @@ export const runSlashCommand = async (
             });
         throw new RequestError(-32602, problem.detail, { ...problem, problem });
     }
+    const rethrowSlashUsage = (err: unknown): never => {
+        const problem = Problems.fromError(err)
+            ?? Problems.create("client", "usage", 400, err instanceof Error ? err.message : String(err), {
+                retryable: false,
+            });
+        throw new RequestError(-32602, problem.detail, { ...problem, problem });
+    };
+    if (cmd === "actors") {
+        const firstTok = tokens[0]?.toLowerCase();
+        if (firstTok === "help" || firstTok === "--help" || firstTok === "-h") {
+            return ACTORS_USAGE.trimEnd();
+        }
+        let parsedActors: ReturnType<typeof parseActorsCommand>;
+        try {
+            parsedActors = parseActorsCommand(tokens);
+        } catch (err) {
+            return rethrowSlashUsage(err);
+        }
+        const res = await invoke({ ...envelope, kind: parsedActors.actionName, params: parsedActors.params });
+        return formatActorsResult(parsedActors.sub, parsedActors.params, res);
+    }
+    if (cmd === "config") {
+        let parsedCfg: ReturnType<typeof parseStage2ConfigCommand>;
+        try {
+            parsedCfg = parseStage2ConfigCommand(tokens, { defaultScope: "workspace" });
+        } catch (err) {
+            return rethrowSlashUsage(err);
+        }
+        const targetEnvelope = parsedCfg.scope === "service" ? {} : envelope;
+        const res = await invoke({ ...targetEnvelope, kind: parsedCfg.actionName, params: parsedCfg.params });
+        return formatStage2ConfigResult(parsedCfg, res);
+    }
+    if (cmd === "read") {
+        let parsedRead: ReturnType<typeof parseReadCommand>;
+        try {
+            parsedRead = parseReadCommand(tokens);
+        } catch (err) {
+            return rethrowSlashUsage(err);
+        }
+        const res = await invoke({ ...envelope, kind: parsedRead.actionName, params: parsedRead.params });
+        return formatEntryReadResult(res, parsedRead.channel);
+    }
+    if (cmd === "find") {
+        let parsedFind: ReturnType<typeof parseFindCommand>;
+        try {
+            parsedFind = parseFindCommand(tokens);
+        } catch (err) {
+            return rethrowSlashUsage(err);
+        }
+        const res = await invoke({ ...envelope, kind: parsedFind.actionName, params: parsedFind.params });
+        return formatEntryFindResult(res);
+    }
     if (cmd === "schedule") {
         const firstTok = tokens[0]?.toLowerCase();
         if (firstTok === "help" || firstTok === "--help" || firstTok === "-h") {
@@ -124,11 +185,7 @@ export const runSlashCommand = async (
     try {
         parsed = parseFamilyCommand(cmd, tokens);
     } catch (err) {
-        const problem = Problems.fromError(err)
-            ?? Problems.create("client", "usage", 400, err instanceof Error ? err.message : String(err), {
-                retryable: false,
-            });
-        throw new RequestError(-32602, problem.detail, { ...problem, problem });
+        return rethrowSlashUsage(err);
     }
     if (cmd === "schedule" && parsed.sub === "inspect") {
         const alias = parsed.rest[0] ?? "";

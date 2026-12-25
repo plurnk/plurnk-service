@@ -45,6 +45,30 @@ const AVAILABLE_COMMANDS: readonly AvailableCommand[] = Object.freeze([
     },
     {
         type: "command",
+        name: "actors",
+        description: "Manage workspace actors and admission policy",
+        input: { type: "text", hint: "[list|set|remove|policy] ..." },
+    },
+    {
+        type: "command",
+        name: "config",
+        description: "Inspect or update session, workspace, or service configuration",
+        input: { type: "text", hint: "[--scope session|workspace|service] [list|get|set|unset] ..." },
+    },
+    {
+        type: "command",
+        name: "read",
+        description: "Read a workspace URI, project file, or log coordinate at zero tokens",
+        input: { type: "text", hint: "<uri|path|L/T/S> [--channel <name>] [--offset <n>]" },
+    },
+    {
+        type: "command",
+        name: "find",
+        description: "Search workspace URIs or project files at zero tokens",
+        input: { type: "text", hint: "<uri-glob|path> [pattern] [--pattern <pat>] [--limit <n>]" },
+    },
+    {
+        type: "command",
         name: "learn",
         description: "Distill a reusable Agent Skill into project or Plurnk scope",
         input: { type: "text", hint: "[--scope project|plurnk] [instructions]" },

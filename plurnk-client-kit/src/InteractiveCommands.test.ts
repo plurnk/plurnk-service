@@ -23,6 +23,8 @@ test("{§contract-representations} {§client-interactive-commands} completeInter
         pendingGateIds: ["a1b2c3d4"],
         loopSequences: ["1", "2"],
         skills: [{ name: "triage", description: "Triage bug reports" }],
+        mcpTools: { gitea: ["list_issues", "issue_write"], github: ["search_repos"] },
+        actorIds: ["alice", "bob"],
         advertisedCommands: [{ name: "github:triage", description: "MCP prompt" }],
         promptSuggestions: ["Run the test suite"],
     };
@@ -210,10 +212,84 @@ test("{§contract-representations} {§client-interactive-commands} completeInter
     assert.ok(
         completeInteractiveCommand("plurnk.re", snapshot).suggestions.some((s) => s.value === "plurnk.read"),
     );
-    assert.ok(INTERACTIVE_COMMANDS.length >= 40);
+    assert.ok(
+        completeInteractiveCommand("plurnk.sc", snapshot).suggestions.some((s) => s.value === "plurnk.schedule"),
+    );
+    assert.ok(
+        completeInteractiveCommand("plurnk.py", snapshot).suggestions.some((s) => s.value === "plurnk.python3"),
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("gitea.li", snapshot).suggestions.map((s) => s.value),
+        ["gitea.list_issues"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("await gitea.is", snapshot).suggestions.map((s) => s.value),
+        ["await gitea.issue_write"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("await gi", snapshot).suggestions.map((s) => s.value),
+        ["await gitea.", "await github."],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand(": plurnk.re", snapshot).suggestions,
+        [],
+    );
+    // /actors, /config, /read, /find, /mcp HTTP, and /personas flag completions
+    assert.deepEqual(
+        completeInteractiveCommand("/actors ", snapshot).suggestions.map((s) => s.value),
+        ["list", "set", "remove", "policy"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/actors policy ", snapshot).suggestions.map((s) => s.value),
+        ["open", "closed", "default"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/actors set a", snapshot).suggestions.map((s) => s.value),
+        ["alice"],
+    );
+    assert.ok(
+        completeInteractiveCommand("/actors set alice --h", snapshot).suggestions.some((s) => s.value === "--handle"),
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/config --scope ", snapshot).suggestions.map((s) => s.value),
+        ["session", "workspace", "service"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/config set --s", snapshot).suggestions.map((s) => s.value),
+        ["--secret"],
+    );
+    assert.ok(
+        completeInteractiveCommand("/read op", snapshot).suggestions.some((s) => s.value === "ops://"),
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/read ops://1 --c", snapshot).suggestions.map((s) => s.value),
+        ["--channel"],
+    );
+    assert.ok(
+        completeInteractiveCommand("/find sc", snapshot).suggestions.some((s) => s.value === "schedule:///"),
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/find ops://* --p", snapshot).suggestions.map((s) => s.value),
+        ["--pattern"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/mcp add srv --url https://mcp.example.com --auth ", snapshot).suggestions.map((s) => s.value),
+        ["none", "bearer", "api-key", "oauth", "wag", "client-credentials"],
+    );
+    assert.ok(
+        completeInteractiveCommand("/mcp add srv --b", snapshot).suggestions.some((s) => s.value === "--bearer"),
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/personas add kid --visibility ", snapshot).suggestions.map((s) => s.value),
+        ["workspace", "actor"],
+    );
+    assert.ok(
+        completeInteractiveCommand("/personas add kid --sc", snapshot).suggestions.some((s) => s.value === "--scopes"),
+    );
+    assert.ok(INTERACTIVE_COMMANDS.length >= 44);
 });
 
-test("{§client-interactive-commands} {§client-composer-sigils} longestCommonPrefix, classifyComposerInput, and buildPromptBlocks handle code-point prefixes, sigils, and inline skills", () => {
+test("{§client-interactive-commands} {§client-composer-sigils} longestCommonPrefix, classifyComposerInput, and buildPromptBlocks handle code-point prefixes, sigils, direct MCP calls/fences, and inline skills", () => {
     assert.equal(longestCommonPrefix([]), "");
     assert.equal(longestCommonPrefix(["/schedule", "/s", "/session"]), "/s");
     assert.equal(longestCommonPrefix(["🚀alpha", "🚀beta"]), "🚀");
@@ -223,8 +299,21 @@ test("{§client-interactive-commands} {§client-composer-sigils} longestCommonPr
     assert.deepEqual(classifyComposerInput("? check invariants"), { kind: "review", text: "check invariants" });
     assert.deepEqual(classifyComposerInput("..."), { kind: "continue", text: "" });
     assert.deepEqual(classifyComposerInput("... keep going"), { kind: "continue", text: "keep going" });
-    assert.deepEqual(classifyComposerInput(":"), { kind: "statement-empty" });
+    assert.deepEqual(classifyComposerInput(":"), { kind: "literal-empty" });
+    assert.deepEqual(classifyComposerInput(":   "), { kind: "literal-empty" });
     assert.deepEqual(classifyComposerInput(": plurnk.find({ path: 'src/**' })"), {
+        kind: "literal",
+        text: "plurnk.find({ path: 'src/**' })",
+    });
+    assert.deepEqual(classifyComposerInput(": /schedule run nightly"), {
+        kind: "literal",
+        text: "/schedule run nightly",
+    });
+    assert.deepEqual(classifyComposerInput(":)"), {
+        kind: "prompt",
+        text: ":)",
+    });
+    assert.deepEqual(classifyComposerInput("plurnk.find({ path: 'src/**' })"), {
         kind: "statement",
         text: "plurnk.find({ path: 'src/**' })",
     });
@@ -232,6 +321,55 @@ test("{§client-interactive-commands} {§client-composer-sigils} longestCommonPr
         kind: "statement",
         text: "await plurnk.read({ path: 'README.md' })",
     });
+    assert.deepEqual(
+        classifyComposerInput("gitea.list_issues({ owner: 'plurnk' })", { mcpServers: ["gitea"] }),
+        {
+            kind: "statement",
+            text: "gitea.list_issues({ owner: 'plurnk' })",
+        },
+    );
+    assert.deepEqual(
+        classifyComposerInput('await gitea["issue-read"]({ id: 1 })', { mcpServers: new Set(["gitea"]) }),
+        {
+            kind: "statement",
+            text: 'await gitea["issue-read"]({ id: 1 })',
+        },
+    );
+    // Unknown server alias stays an ordinary prompt so English prose like `app.listen(3000)` never misfires
+    assert.deepEqual(
+        classifyComposerInput("gitea.list_issues({ owner: 'plurnk' })", { mcpServers: [] }),
+        {
+            kind: "prompt",
+            text: "gitea.list_issues({ owner: 'plurnk' })",
+        },
+    );
+    // Standalone ```mcp and ~~~mcp fences unwrap to statement / statement-empty
+    assert.deepEqual(
+        classifyComposerInput("```mcp\nplurnk.find({ path: 'src/**' })\n```"),
+        {
+            kind: "statement",
+            text: "plurnk.find({ path: 'src/**' })",
+        },
+    );
+    assert.deepEqual(
+        classifyComposerInput("~~~mcp\n   \n~~~"),
+        { kind: "statement-empty" },
+    );
+    // Non-mcp Markdown code fences and multi-paragraph prose containing fences remain prompts
+    assert.deepEqual(
+        classifyComposerInput("```ts\nplurnk.find({ path: 'src/**' })\n```"),
+        {
+            kind: "prompt",
+            text: "```ts\nplurnk.find({ path: 'src/**' })\n```",
+        },
+    );
+    assert.deepEqual(
+        classifyComposerInput("```mcp\na()\n```\nand prose\n```mcp\nb()\n```"),
+        {
+            kind: "prompt",
+            text: "```mcp\na()\n```\nand prose\n```mcp\nb()\n```",
+        },
+    );
     assert.deepEqual(classifyComposerInput("!"), { kind: "shell-empty" });
     assert.deepEqual(classifyComposerInput("! git status"), { kind: "shell", command: "git status" });
     assert.deepEqual(classifyComposerInput("/schedule run nightly"), {

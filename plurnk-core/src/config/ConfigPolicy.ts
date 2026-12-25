@@ -119,6 +119,7 @@ const WORKSPACE_KEYS = new Set<string>([
     "PLURNK_PERSONA",
     "PLURNK_PROVIDERS_EFFORT",
     "PLURNK_SESSION_VISIBILITY",
+    "PLURNK_ACTORS_POLICY",
 ]);
 
 // Knobs persisted on the session ring (`sessions` cascade columns).
@@ -574,6 +575,17 @@ export default class ConfigPolicy {
         }
         if (key === "PLURNK_SESSION_VISIBILITY") {
             return ConfigPolicy.validateSessionVisibility(value);
+        }
+        if (key === "PLURNK_ACTORS_POLICY") {
+            if (value !== "" && value !== "open" && value !== "closed") {
+                throw failConfig(
+                    400,
+                    "config-value-invalid",
+                    `PLURNK_ACTORS_POLICY must be empty, 'open', or 'closed'; got ${JSON.stringify(value)}.`,
+                    { key: "PLURNK_ACTORS_POLICY", allowedValues: ["", "open", "closed"] },
+                );
+            }
+            return value;
         }
         if (key === "PLURNK_PERSONA") {
             if (value.length === 0) return value;

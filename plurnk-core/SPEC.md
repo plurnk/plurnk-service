@@ -1009,6 +1009,7 @@ Each service knob in `plurnk-core/.env.defaults` is enforced at its owning read 
 | `PLURNK_MODEL`, `PLURNK_MODEL_CHILD`, `PLURNK_PROVIDERS_EFFORT` | Non-empty string / `EFFORTS` | Optional per-workspace default model, child model, and effort |
 | `PLURNK_PERSONA` | Empty string or `SKILL_NAME` | Optional per-workspace default persona seeded onto new root sessions ({§persona-discovery}) |
 | `PLURNK_SESSION_VISIBILITY` | `workspace \| actor` | Optional per-workspace default session visibility (`workspace` default; {§application-session-observation}, {§notifications}) |
+| `PLURNK_ACTORS_POLICY` | Empty string, `open`, or `closed` | Optional per-workspace actor roster admission policy (`closed` when empty and `PLURNK_ACTORS` is non-empty, else `open`; {§acp-actor-directory}) |
 | `client` (`workspaces.settings.client`) | Nonempty string | Stable client self-identification ({§emission-admission}) |
 | `workspaces.settings.permissions` | Standing rule map | Standing `allow_always` / `reject_always` proposal decisions recorded on `scope: "always"` resolutions ({§proposal-disposition}, {§acp-proposal-resolve}) |
 | `workspaces.settings.hostBurstTrippedUntil` | ISO-8601 timestamp | Temporary host-effect burst lockout expiry cleared on human proposal resolution or expiry ({§proposal-disposition}) |

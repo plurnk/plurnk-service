@@ -96,6 +96,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                                     alias: "git-srv",
                                     state: mcpEnabled ? "active" : "disabled",
                                     detail: {
+                                        tools: ["diff_head", "commit_log"],
                                         promptDefinitions: [
                                             {
                                                 name: "review",
@@ -165,6 +166,10 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                     const mcpOpt = toggledMcp.configOptions.find((c) => c.configId === "mcp:git-srv");
                     assert.equal(mcpOpt?.type, "boolean");
                     assert.equal(mcpOpt?.currentValue, false);
+                    assert.deepEqual((mcpOpt?._meta as { plurnk?: unknown } | undefined)?.plurnk, {
+                        state: "disabled",
+                        tools: ["diff_head", "commit_log"],
+                    });
 
                     await ctx.request(methods.agent.session.setConfigOption, {
                         sessionId: session.sessionId,
@@ -1636,6 +1641,10 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
 
                 const session = await ctx.request(methods.agent.session.new, { cwd: "/workspace/alpha" });
                 assert.ok(session.availableCommands?.some((c) => c.name === "storage"));
+                assert.ok(session.availableCommands?.some((c) => c.name === "actors"));
+                assert.ok(session.availableCommands?.some((c) => c.name === "config"));
+                assert.ok(session.availableCommands?.some((c) => c.name === "read"));
+                assert.ok(session.availableCommands?.some((c) => c.name === "find"));
 
                 const usageRes = await ctx.request("_plurnk/action", {
                     kind: "service.usage.status",
@@ -1660,6 +1669,42 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                     prompt: [{ type: "text", text: "/storage reclaim" }],
                 });
                 await waitFor(() => chunks.some((t) => t.includes("Reclaimed") && t.includes("normal")));
+
+                chunks.length = 0;
+                await ctx.request(methods.agent.session.prompt, {
+                    sessionId: session.sessionId,
+                    prompt: [{ type: "text", text: "/actors set kid-1 --handle maya --name Maya" }],
+                });
+                await waitFor(() => chunks.some((t) => t.includes("kid-1") && t.includes("@maya")));
+
+                chunks.length = 0;
+                await ctx.request(methods.agent.session.prompt, {
+                    sessionId: session.sessionId,
+                    prompt: [{ type: "text", text: "/actors" }],
+                });
+                await waitFor(() => chunks.some((t) => t.includes("policy:") && t.includes("@maya")));
+
+                chunks.length = 0;
+                await ctx.request(methods.agent.session.prompt, {
+                    sessionId: session.sessionId,
+                    prompt: [{ type: "text", text: "/config set PLURNK_ACTORS_POLICY=closed" }],
+                });
+                await waitFor(() => chunks.some((t) => t.includes("PLURNK_ACTORS_POLICY = closed")));
+
+                chunks.length = 0;
+                await ctx.request(methods.agent.session.prompt, {
+                    sessionId: session.sessionId,
+                    prompt: [{ type: "text", text: "/read acp://kid-1" }],
+                });
+                await waitFor(() => chunks.some((t) => t.includes("Body for acp://kid-1")));
+
+                h.port.entryContents.set("acp://kid-1#body", '{"id":"kid-1"}');
+                chunks.length = 0;
+                await ctx.request(methods.agent.session.prompt, {
+                    sessionId: session.sessionId,
+                    prompt: [{ type: "text", text: "/find acp://*" }],
+                });
+                await waitFor(() => chunks.some((t) => t.includes("acp://kid-1")));
 
                 const delRes = await ctx.request<{ id: number; name: string; deletedFiles: boolean; reclaimedBytes: number }>(
                     "_plurnk/action",

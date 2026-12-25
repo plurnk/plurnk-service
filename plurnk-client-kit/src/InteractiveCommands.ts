@@ -2,7 +2,8 @@
 // Browser/Node-neutral interactive client command inventory, composer sigil classifier,
 // inline skill prompt-block builder, and multi-token completion state machine.
 
-import { PLURNK_OPS, PROPOSAL_POLICIES } from "@plurnk/plurnk-contracts";
+import { PLURNK_OPS, PROPOSAL_POLICIES, SESSION_VISIBILITIES } from "@plurnk/plurnk-contracts";
+import { ACTORS_POLICY_VALUES, ACTORS_SET_FLAGS, ACTORS_SUBCOMMANDS } from "./ActorsCommand.ts";
 import {
     FAMILY_DISCOVER_FLAGS_BY_FAMILY,
     FAMILY_LIST_FLAGS,
@@ -10,6 +11,7 @@ import {
     LIST_STATES,
     MODELS_LIST_FLAGS,
 } from "./CollectionCommand.ts";
+import { CONFIG_SCOPES, CONFIG_SUBCOMMANDS } from "./ConfigAndEntryCommands.ts";
 import { SCHEDULE_ADD_FLAGS } from "./ScheduleCommand.ts";
 
 export interface InteractiveCommandSpec {
@@ -25,6 +27,82 @@ export interface FamilySubcommandSpec {
     readonly description: string;
 }
 
+export const PLURNK_BUILTIN_TOOLS: readonly string[] = Object.freeze([
+    ...PLURNK_OPS.map((op) => op.toLowerCase()),
+    "mcp",
+    "skills",
+    "personas",
+    "members",
+    "env",
+    "schedule",
+    "storage",
+    "sh",
+    "js",
+    "python3",
+]);
+
+export const WORKSPACE_URI_SCHEME_PREFIXES: readonly string[] = Object.freeze([
+    "ops://",
+    "mcp:///",
+    "skill://",
+    "persona://",
+    "note://",
+    "reasoning://",
+    "exec:///",
+    "session://",
+    "workspace:///",
+    "acp://",
+    "log:///",
+    "schedule:///",
+    "file:///",
+]);
+
+export const MCP_AUTH_MODES: readonly string[] = Object.freeze([
+    "none",
+    "bearer",
+    "api-key",
+    "oauth",
+    "wag",
+    "client-credentials",
+]);
+
+export const MCP_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze([
+    { value: "--url", description: "Streamable HTTP MCP endpoint URL" },
+    { value: "--command", description: "Stdio server executable" },
+    { value: "--arg", description: "Stdio server argument (repeatable)" },
+    { value: "--env", description: "Stdio environment variable KEY=VALUE (repeatable)" },
+    { value: "--cwd", description: "Stdio working directory" },
+    { value: "--header", description: "HTTP header 'Name: Value' or Name=Value (repeatable)" },
+    { value: "--auth", description: "HTTP auth mode (none|bearer|api-key|oauth|wag|client-credentials)" },
+    { value: "--bearer", description: "Bearer token or ${ENV_VAR} reference" },
+    { value: "--api-key", description: "API key or ${ENV_VAR} reference" },
+    { value: "--api-key-header", description: "API key header name (default X-API-Key)" },
+    { value: "--oauth", description: "Enable interactive OAuth 2.1 PKCE" },
+    { value: "--wag", description: "Enable Workload Authorization Grant (WAG)" },
+    { value: "--issuer", description: "Authorization server issuer URL" },
+    { value: "--oauth-scope", description: "OAuth / WAG scope string" },
+    { value: "--client-id", description: "Pre-registered OAuth client ID" },
+    { value: "--client-secret", description: "OAuth client secret or ${ENV_VAR} reference" },
+    { value: "--client-metadata-url", description: "HTTPS Client ID Metadata Document URL" },
+    { value: "--redirect-url", description: "Pre-configured OAuth callback URL" },
+    { value: "--audience", description: "WAG audience URI" },
+    { value: "--secret", description: "Encrypted per-server secret KEY=VALUE (repeatable)" },
+    { value: "--skill", description: "Admitted SEP-2640 MCP skill name[@sha256] (repeatable)" },
+    { value: "--skills", description: "Comma-separated or JSON MCP skill selection" },
+    { value: "--no-skills", description: "Admit no remote MCP skills (plurnkSkills: [])" },
+]);
+
+export const PERSONAS_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze([
+    { value: "--source", description: "Path to PERSONA.md file or directory" },
+    { value: "--description", description: "Short persona summary" },
+    { value: "--body", description: "Inline Markdown persona instructions" },
+    { value: "--model", description: "Default model alias or provider/model" },
+    { value: "--effort", description: "Default reasoning effort" },
+    { value: "--scopes", description: "Capability ceiling CSV/JSON (\"\" for zero-I/O)" },
+    { value: "--visibility", description: "Session isolation visibility (workspace|actor)" },
+    { value: "--output-schema", description: "JSON Schema 2020-12 deliverable contract" },
+]);
+
 export const INTERACTIVE_COMMANDS: readonly InteractiveCommandSpec[] = Object.freeze([
     { name: "help", usage: "/help [verb]", summary: "Show the command index or one command's usage.", settingsSection: "help" },
     { name: "update", usage: "/update", summary: "Update the model catalog and show how to update Plurnk packages." },
@@ -32,6 +110,10 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommandSpec[] = Object.fr
     { name: "models", usage: "/models [search] [--provider <id>] [--all] [--offset <n>] [--limit <n>]", summary: "Search the bounded model catalog.", settingsSection: "models" },
     { name: "workspaces", usage: "/workspaces", summary: "List daemon workspaces." },
     { name: "sessions", usage: "/sessions", summary: "List this workspace's sessions as a tree, each with its state." },
+    { name: "actors", usage: "/actors [list|set|remove|policy] [options]", summary: "List or manage the workspace actor roster and admission policy.", settingsSection: "actors" },
+    { name: "config", usage: "/config [--scope session|workspace|service] [list|get|set|unset] [KEY] [VALUE]", summary: "Inspect or update session, workspace, or service configuration.", settingsSection: "env" },
+    { name: "read", usage: "/read <uri|path|L/T/S> [--channel <name>] [--offset <n>]", summary: "Read a workspace URI, project file, or log row at zero tokens." },
+    { name: "find", usage: "/find <uri-glob|path> [pattern] [--pattern <pat>] [--limit <n>]", summary: "Search workspace URIs or project files at zero tokens." },
     { name: "loops", usage: "/loops", summary: "List this session's loops: each one's number and opening line." },
     { name: "loop", usage: "/loop [n]", summary: "Print loop n whole, or the current loop." },
     { name: "model", usage: "/model [selector] [effort]", summary: "Inspect or select this session's durable model, and its effort with it.", settingsSection: "session" },
@@ -167,6 +249,8 @@ export interface InteractiveCompletionSnapshot {
     readonly effortsForModel?: (selector: string) => readonly string[] | null | undefined;
     readonly personas?: readonly string[];
     readonly familyAliases?: Readonly<Record<string, readonly string[]>>;
+    readonly mcpTools?: Readonly<Record<string, readonly string[]>>;
+    readonly actorIds?: readonly string[];
     readonly sessionNames?: readonly string[];
     readonly workspaceNames?: readonly string[];
     readonly pendingGateIds?: readonly string[];
@@ -209,6 +293,10 @@ export const completeInteractiveCommand = (
             })),
             prefix: "",
         };
+    }
+
+    if (line.trimStart().startsWith(": ")) {
+        return { suggestions: [], prefix: line };
     }
 
     const surface = snapshot.surface ?? "term";
@@ -269,6 +357,91 @@ export const completeInteractiveCommand = (
         return filterPrefix(["--scope"], learnFlagMatch[1], () => "skill target scope", () => true);
     }
 
+    // /actors completions
+    const actorsPolicyMatch = /^\/actors\s+policy\s+([-\w]*)$/u.exec(line);
+    if (actorsPolicyMatch !== null) {
+        return filterPrefix(ACTORS_POLICY_VALUES, actorsPolicyMatch[1], () => "actor admission policy");
+    }
+    const actorsListFlagMatch = /^\/actors\s+list\s+(--[-\w]*)$/u.exec(line);
+    if (actorsListFlagMatch !== null) {
+        return filterPrefix(["--all"], actorsListFlagMatch[1], () => "include inactive actors");
+    }
+    const actorsSetFlagMatch = /^\/actors\s+set\s+\S+(?:\s+.*)?\s+(--[-\w]*)$/u.exec(line);
+    if (actorsSetFlagMatch !== null) {
+        const descByFlag = new Map(ACTORS_SET_FLAGS.map((f) => [f.value, f.description]));
+        return filterPrefix(
+            ACTORS_SET_FLAGS.map((f) => f.value),
+            actorsSetFlagMatch[1],
+            (v) => descByFlag.get(v) ?? "actors set option",
+            (v) => v !== "--active" && v !== "--inactive" && v !== "--replace",
+        );
+    }
+    const actorsIdMatch = /^\/actors\s+(set|remove)\s+(\S*)$/u.exec(line);
+    if (actorsIdMatch !== null && !actorsIdMatch[2].startsWith("--")) {
+        const actorIds = snapshot.actorIds ?? [];
+        if (actorIds.length > 0) {
+            return filterPrefix(
+                actorIds,
+                actorsIdMatch[2],
+                () => "workspace actor",
+                () => actorsIdMatch[1] === "set",
+            );
+        }
+    }
+    const actorsSubMatch = /^\/actors\s+([-\w]*)$/u.exec(line);
+    if (actorsSubMatch !== null) {
+        const descBySub = new Map(ACTORS_SUBCOMMANDS.map((s) => [s.value, s.description]));
+        return filterPrefix(
+            ACTORS_SUBCOMMANDS.map((s) => s.value),
+            actorsSubMatch[1],
+            (v) => descBySub.get(v) ?? "actors subcommand",
+            (v) => v !== "list",
+        );
+    }
+
+    // /config completions
+    const configScopeMatch = /^\/config\s+(?:.*\s+)?--scope(?:\s+|=)(\w*)$/u.exec(line);
+    if (configScopeMatch !== null) {
+        return filterPrefix(
+            CONFIG_SCOPES,
+            configScopeMatch[1],
+            (v) => `${v}-tier configuration`,
+            () => true,
+        );
+    }
+    const configSubMatch = /^\/config\s+(?:--scope(?:=|\s+)(?:session|workspace|service)\s+)?([-\w]*)$/u.exec(line);
+    if (configSubMatch !== null) {
+        const descBySub = new Map(CONFIG_SUBCOMMANDS.map((s) => [s.value, s.description]));
+        return filterPrefix(
+            CONFIG_SUBCOMMANDS.map((s) => s.value),
+            configSubMatch[1],
+            (v) => descBySub.get(v) ?? "config command",
+            (v) => v !== "list" && v !== "--all",
+        );
+    }
+    const configSetFlagMatch = /^\/config\s+(?:--scope(?:=|\s+)(?:session|workspace|service)\s+)?set\s+(--[-\w]*)$/u.exec(line);
+    if (configSetFlagMatch !== null) {
+        return filterPrefix(["--secret"], configSetFlagMatch[1], () => "encrypt value in secret store", () => true);
+    }
+
+    // /read and /find completions
+    const readFlagMatch = /^\/read\s+\S+(?:\s+.*)?\s+(--[-\w]*)$/u.exec(line);
+    if (readFlagMatch !== null) {
+        return filterPrefix(["--channel", "--offset"], readFlagMatch[1], () => "read option", () => true);
+    }
+    const readTargetMatch = /^\/read\s+([a-zA-Z0-9+.:/-]*)$/u.exec(line);
+    if (readTargetMatch !== null && !readTargetMatch[1].includes("://")) {
+        return filterPrefix(WORKSPACE_URI_SCHEME_PREFIXES, readTargetMatch[1], () => "workspace URI scheme");
+    }
+    const findFlagMatch = /^\/find\s+\S+(?:\s+.*)?\s+(--[-\w]*)$/u.exec(line);
+    if (findFlagMatch !== null) {
+        return filterPrefix(["--pattern", "--limit"], findFlagMatch[1], () => "find option", () => true);
+    }
+    const findTargetMatch = /^\/find\s+([a-zA-Z0-9+.:/-]*)$/u.exec(line);
+    if (findTargetMatch !== null && !findTargetMatch[1].includes("://")) {
+        return filterPrefix(WORKSPACE_URI_SCHEME_PREFIXES, findTargetMatch[1], () => "workspace URI scheme");
+    }
+
     const familyScopeMatch = /^\/(mcp|skills|personas|env)\s+--scope(?:\s+|=)(\w*)$/u.exec(line);
     if (familyScopeMatch !== null) {
         const family = familyScopeMatch[1];
@@ -312,6 +485,48 @@ export const completeInteractiveCommand = (
             mcpSecretsAliasMatch[2],
             () => "mcp definition",
             () => secVerb !== "list",
+        );
+    }
+
+    const mcpAuthModeMatch = /^\/mcp\s+(?:--scope(?:=|\s+)(?:workspace|service)\s+)?(?:add|replace)\s+\S+(?:\s+.*)?\s+--auth(?:\s+|=)([-\w]*)$/u.exec(line);
+    if (mcpAuthModeMatch !== null) {
+        return filterPrefix(MCP_AUTH_MODES, mcpAuthModeMatch[1], () => "MCP HTTP auth mode", () => true);
+    }
+
+    const mcpAddFlagMatch = /^\/mcp\s+(?:--scope(?:=|\s+)(?:workspace|service)\s+)?(?:add|replace)\s+\S+(?:\s+.*)?\s+(--[-\w]*)$/u.exec(line);
+    if (mcpAddFlagMatch !== null) {
+        const descByFlag = new Map(MCP_ADD_FLAGS.map((f) => [f.value, f.description]));
+        return filterPrefix(
+            MCP_ADD_FLAGS.map((f) => f.value),
+            mcpAddFlagMatch[1],
+            (v) => descByFlag.get(v) ?? "mcp option",
+            (v) => v !== "--oauth" && v !== "--wag" && v !== "--no-skills",
+        );
+    }
+
+    const personaVisMatch = /^\/personas\s+(?:--scope(?:=|\s+)(?:workspace|service)\s+)?(?:add|replace)\s+\S+(?:\s+.*)?\s+--visibility(?:\s+|=)([-\w]*)$/u.exec(line);
+    if (personaVisMatch !== null) {
+        return filterPrefix(SESSION_VISIBILITIES, personaVisMatch[1], () => "persona session visibility", () => true);
+    }
+
+    const personaEffortFlagMatch = /^\/personas\s+(?:--scope(?:=|\s+)(?:workspace|service)\s+)?(?:add|replace)\s+\S+(?:\s+.*)?\s+--effort(?:\s+|=)([-\w]*)$/u.exec(line);
+    if (personaEffortFlagMatch !== null) {
+        return filterPrefix(snapshot.efforts ?? [], personaEffortFlagMatch[1], () => "reasoning effort", () => true);
+    }
+
+    const personaModelFlagMatch = /^\/personas\s+(?:--scope(?:=|\s+)(?:workspace|service)\s+)?(?:add|replace)\s+\S+(?:\s+.*)?\s+--model(?:\s+|=)(\S*)$/u.exec(line);
+    if (personaModelFlagMatch !== null) {
+        return filterPrefix(snapshot.models ?? [], personaModelFlagMatch[1], () => "model", () => true);
+    }
+
+    const personaAddFlagMatch = /^\/personas\s+(?:--scope(?:=|\s+)(?:workspace|service)\s+)?(?:add|replace)\s+\S+(?:\s+.*)?\s+(--[-\w]*)$/u.exec(line);
+    if (personaAddFlagMatch !== null) {
+        const descByFlag = new Map(PERSONAS_ADD_FLAGS.map((f) => [f.value, f.description]));
+        return filterPrefix(
+            PERSONAS_ADD_FLAGS.map((f) => f.value),
+            personaAddFlagMatch[1],
+            (v) => descByFlag.get(v) ?? "personas option",
+            () => true,
         );
     }
 
@@ -506,15 +721,44 @@ export const completeInteractiveCommand = (
         );
     }
 
-    const dslMatch = /^((?:await\s+)?plurnk\.)([A-Za-z]*)$/u.exec(line);
+    const awaitServerMatch = /^(await\s+)([a-z0-9_-]*)$/u.exec(line);
+    if (awaitServerMatch !== null) {
+        const lead = awaitServerMatch[1];
+        const typed = awaitServerMatch[2];
+        const activeServers = [
+            "plurnk",
+            ...new Set([
+                ...Object.keys(snapshot.mcpTools ?? {}),
+                ...(snapshot.familyAliases?.mcp ?? []),
+            ].filter((s) => s !== "plurnk")),
+        ];
+        return filterPrefix(
+            activeServers.map((srv) => `${lead}${srv}.`),
+            `${lead}${typed}`,
+            () => "MCP server expression",
+        );
+    }
+
+    const dslMatch = /^((?:await\s+)?([a-z][a-z0-9_-]*)\.)([A-Za-z0-9_$-]*)$/u.exec(line);
     if (dslMatch !== null) {
         const opPrefix = dslMatch[1];
-        const typed = dslMatch[2];
-        return filterPrefix(
-            PLURNK_OPS.map((op) => `${opPrefix}${op.toLowerCase()}`),
-            `${opPrefix}${typed}`,
-            () => "MCP expression",
-        );
+        const serverAlias = dslMatch[2];
+        const typed = dslMatch[3];
+        if (serverAlias === "plurnk") {
+            return filterPrefix(
+                PLURNK_BUILTIN_TOOLS.map((tool) => `${opPrefix}${tool}`),
+                `${opPrefix}${typed}`,
+                () => "Plurnk VM expression",
+            );
+        }
+        const serverTools = snapshot.mcpTools?.[serverAlias];
+        if (serverTools !== undefined && serverTools.length > 0) {
+            return filterPrefix(
+                serverTools.map((tool) => `${opPrefix}${tool}`),
+                `${opPrefix}${typed}`,
+                () => `${serverAlias} MCP tool`,
+            );
+        }
     }
 
     const skillMatch = /(?:^|[\s([{,])\$(\S*)$/u.exec(line);
@@ -554,11 +798,17 @@ export const longestCommonPrefix = (values: readonly string[]): string => {
     return shared.join("");
 };
 
+export interface ClassifyComposerOptions {
+    readonly mcpServers?: ReadonlySet<string> | readonly string[];
+}
+
 export type ComposerInputClassification =
     | { readonly kind: "empty" }
     | { readonly kind: "help" }
     | { readonly kind: "review"; readonly text: string }
     | { readonly kind: "continue"; readonly text: string }
+    | { readonly kind: "literal"; readonly text: string }
+    | { readonly kind: "literal-empty" }
     | { readonly kind: "statement"; readonly text: string }
     | { readonly kind: "statement-empty" }
     | { readonly kind: "shell"; readonly command: string }
@@ -566,13 +816,68 @@ export type ComposerInputClassification =
     | { readonly kind: "slash"; readonly name: string; readonly argsText: string }
     | { readonly kind: "prompt"; readonly text: string };
 
+const FENCED_MCP_BLOCK_RE = /^(`{3,}|~{3,})mcp[ \t]*\r?\n([\s\S]*?)(?:\r?\n)?[ \t]*\1[ \t]*$/iu;
+const DIRECT_MCP_CALL_RE = /^(?:await\s+)?([a-z][a-z0-9_-]*)\s*(?:\.\s*[A-Za-z_$][A-Za-z0-9_$-]*|\[\s*["'`][^"'`\r\n]+["'`]\s*\])\s*\(/u;
+
+const toMcpServerSet = (
+    mcpServers: ReadonlySet<string> | readonly string[] | undefined,
+): ReadonlySet<string> => {
+    if (mcpServers === undefined) return new Set();
+    if ("has" in mcpServers) return mcpServers;
+    return new Set(mcpServers);
+};
+
+/**
+ * {§client-composer-sigils} Recognizes a standalone ```` ```mcp ```` / `~~~mcp` fenced statement block or a
+ * direct `[await ]<server>.<tool>(...)` call targeting `plurnk` or an enabled workspace MCP server alias.
+ */
+export const extractDirectMcpExpression = (
+    raw: string,
+    options?: ClassifyComposerOptions,
+): { readonly kind: "statement"; readonly text: string } | { readonly kind: "statement-empty" } | null => {
+    const trimmedStart = raw.trimStart();
+    if (trimmedStart === ":" || /^:[ \t\r\n]/u.test(trimmedStart)) {
+        return null;
+    }
+    const trimmed = trimmedStart.trimEnd();
+    const fenceMatch = FENCED_MCP_BLOCK_RE.exec(trimmed);
+    if (fenceMatch !== null) {
+        const fenceChar = fenceMatch[1]?.[0] ?? "`";
+        const fenceLen = fenceMatch[1]?.length ?? 3;
+        const inner = fenceMatch[2] ?? "";
+        const prematureClose = new RegExp(`^[ \\t]*${fenceChar}{${String(fenceLen)},}[ \\t]*$`, "mu");
+        if (!prematureClose.test(inner)) {
+            const body = inner.trim();
+            return body.length === 0 ? { kind: "statement-empty" } : { kind: "statement", text: body };
+        }
+    }
+    const callMatch = DIRECT_MCP_CALL_RE.exec(trimmed);
+    if (callMatch !== null) {
+        const server = callMatch[1] ?? "";
+        const allowed = server === "plurnk" || toMcpServerSet(options?.mcpServers).has(server);
+        if (allowed) {
+            return { kind: "statement", text: trimmed };
+        }
+    }
+    return null;
+};
+
 /**
  * {§client-composer-sigils} Classifies raw interactive composer input into canonical sigil and command forms
- * (`?`, `? <text>`, `... [text]`, `: <stmt>`, `! <cmd>`, `[await ]plurnk.<op>(`, `/<cmd>`, or `prompt`).
+ * (`?`, `? <text>`, `... [text]`, `: <literal>`, `! <cmd>`, ```` ```mcp ```` / `[await ]<server>.<tool>(`, `/<cmd>`, or `prompt`).
  */
-export const classifyComposerInput = (raw: string): ComposerInputClassification => {
-    const trimmed = raw.trim();
+export const classifyComposerInput = (
+    raw: string,
+    options?: ClassifyComposerOptions,
+): ComposerInputClassification => {
+    const trimmedStart = raw.trimStart();
+    const trimmed = trimmedStart.trimEnd();
     if (trimmed.length === 0) return { kind: "empty" };
+    if (trimmed === ":") return { kind: "literal-empty" };
+    if (/^:[ \t\r\n]/u.test(trimmedStart)) {
+        const body = trimmedStart.replace(/^:[ \t\r\n]/u, "");
+        return body.trim().length === 0 ? { kind: "literal-empty" } : { kind: "literal", text: body };
+    }
     if (trimmed === "?") return { kind: "help" };
     if (/^\?\s+/u.test(trimmed)) {
         return { kind: "review", text: trimmed.slice(1).trim() };
@@ -580,16 +885,13 @@ export const classifyComposerInput = (raw: string): ComposerInputClassification 
     if (trimmed === "..." || /^\.\.\.\s+/u.test(trimmed)) {
         return { kind: "continue", text: trimmed.slice(3).trim() };
     }
-    if (trimmed.startsWith(":")) {
-        const body = trimmed.slice(1).trim();
-        return body.length === 0 ? { kind: "statement-empty" } : { kind: "statement", text: body };
-    }
     if (trimmed.startsWith("!")) {
-        const command = trimmed.slice(1).trim();
+        const command = trimmed.replace(/^!+\s*/u, "").trim();
         return command.length === 0 ? { kind: "shell-empty" } : { kind: "shell", command };
     }
-    if (/^(?:await\s+)?plurnk\.[a-z][a-z0-9_]*\s*\(/iu.test(trimmed)) {
-        return { kind: "statement", text: trimmed };
+    const expr = extractDirectMcpExpression(raw, options);
+    if (expr !== null) {
+        return expr;
     }
     const slashMatch = /^\/([a-zA-Z0-9_:-]+)(?:\s+([\s\S]*))?$/u.exec(trimmed);
     if (slashMatch !== null) {

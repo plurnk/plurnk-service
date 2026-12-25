@@ -225,12 +225,36 @@ export const buildConfigOptions = async (
             for (const item of listed.definitions) {
                 if (!isRecord(item) || typeof item.alias !== "string" || item.alias.length === 0) continue;
                 const enabled = item.state !== "disabled";
+                const toolNames =
+                    family === "mcp" && isRecord(item.detail) && Array.isArray(item.detail.tools)
+                        ? item.detail.tools
+                              .map((t) =>
+                                  typeof t === "string"
+                                      ? t
+                                      : isRecord(t) && typeof t.name === "string"
+                                        ? t.name
+                                        : "",
+                              )
+                              .filter((name) => name.length > 0)
+                        : [];
+                const mcpMeta =
+                    family === "mcp"
+                        ? {
+                              _meta: {
+                                  plurnk: {
+                                      state: typeof item.state === "string" ? item.state : "active",
+                                      ...(toolNames.length > 0 ? { tools: toolNames } : {}),
+                                  },
+                              },
+                          }
+                        : {};
                 options.push({
                     configId: `${family}:${item.alias}`,
                     name: `${family}:${item.alias}`,
                     category: "other",
                     type: "boolean",
                     currentValue: enabled,
+                    ...mcpMeta,
                 });
             }
         }

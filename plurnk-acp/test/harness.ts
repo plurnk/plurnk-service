@@ -665,6 +665,38 @@ export const createHarness = async (options?: {
                 },
                 outputSchema: { type: "object" },
             },
+            {
+                name: "workspace.config.list",
+                scope: "workspace",
+                inputSchema: { type: "object", additionalProperties: false, properties: {} },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.config.set",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["key", "value"],
+                    properties: {
+                        key: { type: "string" },
+                        value: { type: "string" },
+                        secret: { type: "boolean" },
+                    },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.config.unset",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["key"],
+                    properties: { key: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
         ],
         invokeModuleAction: async (name, input, context) => {
             invokeModuleActionCalls.push({ name, input, context });
@@ -710,6 +742,41 @@ export const createHarness = async (options?: {
             }
             if (name === "workspace.schedule.list" || name === "workspace.schedule.discover") {
                 return { family: "schedule", definitions: [] };
+            }
+            if (name === "workspace.config.list") {
+                const overrides = workspaceEnvOverrides.get(wsId) ?? {};
+                return {
+                    entries: Object.entries(overrides).map(([key, value]) => ({
+                        key,
+                        value,
+                        origin: "workspace",
+                        secret: false,
+                        configured: true,
+                        editable: true,
+                    })),
+                };
+            }
+            if (name === "workspace.config.set") {
+                const { key, value, secret } = input as { key: string; value: string; secret?: boolean };
+                const overrides = { ...workspaceEnvOverrides.get(wsId), [key]: value };
+                workspaceEnvOverrides.set(wsId, overrides);
+                return {
+                    entry: {
+                        key,
+                        value: secret === true ? "" : value,
+                        origin: "workspace",
+                        secret: secret === true,
+                        configured: true,
+                        editable: true,
+                    },
+                };
+            }
+            if (name === "workspace.config.unset") {
+                const { key } = input as { key: string };
+                const overrides = { ...workspaceEnvOverrides.get(wsId) };
+                delete overrides[key];
+                workspaceEnvOverrides.set(wsId, overrides);
+                return { key, removed: true };
             }
             if (name === "workspace.schedule.add" || name === "workspace.schedule.replace") {
                 const { alias } = input as { alias: string };
@@ -1453,6 +1520,28 @@ export const createHarness = async (options?: {
                         },
                     },
                 },
+            };
+        },
+        findEntries: async ({ path, limit = 100 }) => {
+            const prefix = path.replace(/\*.*$/u, "");
+            const uris = new Set<string>();
+            for (const key of entryContents.keys()) {
+                const uri = key.split("#")[0] ?? "";
+                if (uri.startsWith(prefix)) uris.add(uri);
+            }
+            const items = [...uris].slice(0, limit).map((uri) => ({
+                uri,
+                mimetype: entryMimetypes.get(`${uri}#body`) ?? "text/plain",
+                weight: 1,
+                channels: ["body"],
+                lines: 1,
+                matchCount: 1,
+            }));
+            return {
+                status: 200,
+                items,
+                total: uris.size,
+                truncated: uris.size > items.length,
             };
         },
         forkSession: async ({ workspaceId, sessionId, fromSessionId, cursorId, name, capabilityScope }) => {

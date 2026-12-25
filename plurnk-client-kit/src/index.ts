@@ -14,11 +14,40 @@ export {
     type WatchWorkspace,
 } from "./WatchStore.ts";
 export {
+    ACTORS_POLICY_VALUES,
+    ACTORS_SET_FLAGS,
+    ACTORS_SUBCOMMANDS,
+    ACTORS_USAGE,
+    formatActorRow,
+    formatActorsResult,
+    parseActorsCommand,
+    type ParsedActorsCommand,
+} from "./ActorsCommand.ts";
+export {
+    ACP_SESSION_CONFIG_OPTION_IDS,
+    CONFIG_SCOPES,
+    CONFIG_SUBCOMMANDS,
+    formatEntryFindResult,
+    formatEntryReadResult,
+    formatStage2ConfigResult,
+    isStage2ConfigInvocation,
+    normalizeReadTarget,
+    parseFindCommand,
+    parseReadCommand,
+    parseStage2ConfigCommand,
+    type ParsedEntryFindCommand,
+    type ParsedEntryReadCommand,
+    type ParsedStage2ConfigCommand,
+    type Stage2ConfigScope,
+} from "./ConfigAndEntryCommands.ts";
+export {
     expandLearnCommand,
     formatFamilyResult,
     formatFamilyRows,
     formatServiceUpdateReport,
     parseFamilyCommand,
+    parsePersonaOutputSchemaFlag,
+    parsePersonaScopesInput,
     type LearnCommandExpansion,
     type LearnCommandScope,
     type ParsedFamilyCommand,
@@ -38,9 +67,15 @@ export {
 export {
     FAMILY_SUBCOMMANDS_BY_FAMILY,
     INTERACTIVE_COMMANDS,
+    MCP_ADD_FLAGS,
+    MCP_AUTH_MODES,
+    PERSONAS_ADD_FLAGS,
+    PLURNK_BUILTIN_TOOLS,
+    WORKSPACE_URI_SCHEME_PREFIXES,
     buildPromptBlocks,
     classifyComposerInput,
     completeInteractiveCommand,
+    extractDirectMcpExpression,
     longestCommonPrefix,
 } from "./InteractiveCommands.ts";
 export type * from "./InteractiveCommands.ts";
