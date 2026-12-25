@@ -4,6 +4,7 @@
 
 ### Patch Changes
 
+- Adopt `@earendil-works/pi-ai` `1.12.0` (#1800).
 - Updated dependencies [c6f79ac]
 - Updated dependencies
   - @plurnk/plurnk-contracts@14.3.0
