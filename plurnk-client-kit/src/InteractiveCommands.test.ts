@@ -6,6 +6,7 @@ import {
     buildPromptBlocks,
     classifyComposerInput,
     completeInteractiveCommand,
+    formatShellTurnPrompt,
     longestCommonPrefix,
 } from "./InteractiveCommands.ts";
 
@@ -371,7 +372,30 @@ test("{§client-interactive-commands} {§client-composer-sigils} longestCommonPr
         },
     );
     assert.deepEqual(classifyComposerInput("!"), { kind: "shell-empty" });
+    assert.deepEqual(classifyComposerInput("!   "), { kind: "shell-empty" });
     assert.deepEqual(classifyComposerInput("! git status"), { kind: "shell", command: "git status" });
+    assert.deepEqual(classifyComposerInput("! ! test -f a"), { kind: "shell", command: "! test -f a" });
+    assert.deepEqual(classifyComposerInput("!!"), { kind: "shell-turn-empty" });
+    assert.deepEqual(classifyComposerInput("!!   "), { kind: "shell-turn-empty" });
+    assert.deepEqual(classifyComposerInput("!! npm test"), { kind: "shell-turn", command: "npm test" });
+    assert.deepEqual(classifyComposerInput("!! ! test -f a"), { kind: "shell-turn", command: "! test -f a" });
+
+    assert.equal(
+        formatShellTurnPrompt("tsc --noEmit", { exitCode: 0, content: "" }),
+        "$ tsc --noEmit (exit 0)\n(no output)",
+    );
+    assert.equal(
+        formatShellTurnPrompt("echo cobalt", { exitCode: 0, content: "cobalt\n" }),
+        "$ echo cobalt (exit 0)\n```\ncobalt\n```",
+    );
+    assert.equal(
+        formatShellTurnPrompt("npm test", { exitCode: 1, stdout: "1 failing\n", stderr: "ERR!\n" }),
+        "$ npm test (exit 1)\n```\n1 failing\n\nERR!\n```",
+    );
+    assert.equal(
+        formatShellTurnPrompt("cat doc.md", { exitCode: 0, content: "```js\nconsole.log(1);\n```\n" }),
+        "$ cat doc.md (exit 0)\n````\n```js\nconsole.log(1);\n```\n````",
+    );
     assert.deepEqual(classifyComposerInput("/schedule run nightly"), {
         kind: "slash",
         name: "schedule",

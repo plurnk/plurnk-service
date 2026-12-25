@@ -17,7 +17,8 @@ All first-party interactive surfaces (CLI, Term, and Web) share one DOM-safe, ru
 | `:` / `: <text>` | `{ kind: "literal-empty" }` on bare `:` or whitespace-only `:`-prefixed input; `{ kind: "literal", text }` literal-prompt escape when followed by text (preventing `/`, `!`, `?`, `...`, ```` ```mcp ````, or `<server>.<tool>(` client dispatch) |
 | `?` / `? <text>` | `{ kind: "help" }` on bare `?`; `{ kind: "review", text }` when followed by text |
 | `...` / `... <text>` | `{ kind: "continue", text }` |
-| `!` / `! <cmd>` | `{ kind: "shell-empty" }` on bare `!`; `{ kind: "shell", command }` |
+| `!` / `! <cmd>` | `{ kind: "shell-empty" }` on bare `!`; `{ kind: "shell", command }` (passive out-of-band `_plurnk` shell escape at zero model turns) |
+| `!!` / `!! <cmd>` | `{ kind: "shell-turn-empty" }` on bare `!!`; `{ kind: "shell-turn", command }` (execute shell command via `op.exec` and format the command, exit code, and output via `formatShellTurnPrompt` for `session/prompt` turn submission) |
 | ```` ```mcp … ``` ```` / `~~~mcp … ~~~` / `[await ]<server>.<tool>(` | `{ kind: "statement-empty" }` on an empty `mcp` fence; `{ kind: "statement", text }` (`extractDirectMcpExpression`) for `_plurnk/action` `op.exec` across standalone `mcp` fences and direct calls targeting `plurnk` or any enabled workspace MCP alias in `options?.mcpServers` (leaving non-`mcp` Markdown code fences and ordinary prose as `{ kind: "prompt", text }`) |
 | `/<name>[ <args>]` | `{ kind: "slash", name, argsText }` |
 | Ordinary text | `{ kind: "prompt", text }`; `buildPromptBlocks(text, availableSkills)` splits enabled `$<skill>` references into interleaved `{ type: "text", text }` and `{ type: "skill", name }` ACP v2 blocks while keeping unknown `$tokens` as text; `expandLearnCommand` resolves `/learn [--scope project\|plurnk] [instructions]` (`plurnk` default when `projectRoot === null`, refusing `--scope project` without a folder). |

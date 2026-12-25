@@ -76,6 +76,7 @@ export {
     classifyComposerInput,
     completeInteractiveCommand,
     extractDirectMcpExpression,
+    formatShellTurnPrompt,
     longestCommonPrefix,
 } from "./InteractiveCommands.ts";
 export type * from "./InteractiveCommands.ts";

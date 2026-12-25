@@ -14,6 +14,7 @@ import {
     hasWorkspaceParticipantAccess,
     hasWorkspaceSessionAccess,
     isDefaultExteriorActor,
+    isExecution,
     isRecord,
     isSafeInteger,
     isSessionCapabilitySubset,
@@ -21,9 +22,12 @@ import {
     lifecycleOfLoopStatus,
     parseExteriorActor,
     requiredWorkspaceCapabilityForFileAction,
+    resolveExecutionStreamTarget,
     satisfiesCapabilityScope,
     sessionAllowsFiles,
+    summarizeExecutionChannels,
     type ExteriorActorInput,
+    type LogEntryWire,
     type ModelCatalogQuery,
     type PlurnkStatement,
     type SessionCapabilityScope,
@@ -1687,25 +1691,190 @@ export const dispatchBuiltinAction = async (args: {
             enrichedStatements.push(stmt);
         }
         await seam.ensureRuntimeSession(target.workspaceId);
-        const runDispatch = () =>
-            seam.dispatchClientAction({
-                workspaceId: target.workspaceId,
-                actor: callerActor,
-                ...(target.hasSession ? { contextSessionId: target.sessionId } : {}),
-                ...(ceiling !== null ? { capabilityScope: ceiling } : {}),
-                statements: enrichedStatements,
-            });
-        const results =
-            actorDirectory !== undefined
-                ? await actorDirectory.withViewer(
-                      {
-                          isSteward: isWorkspaceFullAuthority(peerCaps, wsTarget),
-                          callerActorId: callerIdentity.principalId,
+        const hasExecStatements = enrichedStatements.some((stmt) => isExecution(stmt));
+        const concludedByTarget = new Map<string, Record<string, unknown>>();
+        const waitersByTarget = new Map<string, Set<(res: Record<string, unknown> | null) => void>>();
+        const unsubscribeConcluded =
+            hasExecStatements && typeof seam.subscribeToEvents === "function"
+                ? seam.subscribeToEvents(
+                      (wsId, method, eventParams) => {
+                          if (wsId !== target.workspaceId || method !== "stream/concluded" || !isRecord(eventParams)) {
+                              return;
+                          }
+                          const streamTarget = typeof eventParams.target === "string" ? eventParams.target : "";
+                          if (!streamTarget) return;
+                          const concludedResult = isRecord(eventParams.result) ? eventParams.result : {};
+                          concludedByTarget.set(streamTarget, concludedResult);
+                          const waiters = waitersByTarget.get(streamTarget);
+                          if (waiters !== undefined) {
+                              waitersByTarget.delete(streamTarget);
+                              for (const resolveWaiter of waiters) resolveWaiter(concludedResult);
+                          }
                       },
-                      runDispatch,
+                      { events: ["stream/concluded"] },
                   )
-                : await runDispatch();
-        return { handled: true, result: { results } };
+                : null;
+
+        let capturedLoop: { readonly sessionId: number; readonly loopId: number } | null = null;
+        try {
+            const runDispatch = () =>
+                seam.dispatchClientAction({
+                    workspaceId: target.workspaceId,
+                    actor: callerActor,
+                    ...(target.hasSession ? { contextSessionId: target.sessionId } : {}),
+                    ...(ceiling !== null ? { capabilityScope: ceiling } : {}),
+                    statements: enrichedStatements,
+                    onLoop: (loop) => {
+                        capturedLoop = loop;
+                    },
+                });
+            const rawResults =
+                actorDirectory !== undefined
+                    ? await actorDirectory.withViewer(
+                          {
+                              isSteward: isWorkspaceFullAuthority(peerCaps, wsTarget),
+                              callerActorId: callerIdentity.principalId,
+                          },
+                          runDispatch,
+                      )
+                    : await runDispatch();
+
+            const activeLoop = capturedLoop as { readonly sessionId: number; readonly loopId: number } | null;
+            if (!hasExecStatements || activeLoop === null || typeof seam.readLog !== "function") {
+                return { handled: true, result: { results: rawResults } };
+            }
+
+            const loopLogs = (
+                await readAllLogEntries(seam, {
+                    workspaceId: target.workspaceId,
+                    sessionId: activeLoop.sessionId,
+                    loopId: activeLoop.loopId,
+                })
+            ).toSorted((a, b) => a.id - b.id);
+
+            const waitStreamConcluded = async (streamTarget: string): Promise<Record<string, unknown> | null> => {
+                const already = concludedByTarget.get(streamTarget);
+                if (already !== undefined) return already;
+                if (typeof seam.readStreams !== "function") return null;
+                const pending = Promise.withResolvers<Record<string, unknown> | null>();
+                let settled = false;
+                const finish = (outcome: Record<string, unknown> | null): void => {
+                    if (settled) return;
+                    settled = true;
+                    const set = waitersByTarget.get(streamTarget);
+                    set?.delete(finish);
+                    if (set?.size === 0) waitersByTarget.delete(streamTarget);
+                    pending.resolve(outcome);
+                };
+                let set = waitersByTarget.get(streamTarget);
+                if (set === undefined) {
+                    set = new Set();
+                    waitersByTarget.set(streamTarget, set);
+                }
+                set.add(finish);
+                try {
+                    const openStreams = await seam.readStreams({
+                        workspaceId: target.workspaceId,
+                        sessionId: activeLoop.sessionId,
+                    });
+                    if (!settled && !openStreams.some((st) => st.target === streamTarget)) {
+                        finish(concludedByTarget.get(streamTarget) ?? null);
+                    }
+                } catch (err) {
+                    const cur = waitersByTarget.get(streamTarget);
+                    cur?.delete(finish);
+                    if (cur?.size === 0) waitersByTarget.delete(streamTarget);
+                    throw err;
+                }
+                return await pending.promise;
+            };
+
+            const settledResults: Array<{ status: number; [key: string]: unknown }> = [];
+            for (const [index, opResult] of rawResults.entries()) {
+                const stmt = enrichedStatements[index];
+                if (stmt === undefined || !isExecution(stmt) || opResult.status >= 400) {
+                    settledResults.push(opResult);
+                    continue;
+                }
+                const logRow: LogEntryWire | undefined =
+                    loopLogs.find((r) => r.turnSeq === index + 1) ?? loopLogs[index];
+                const streamTarget = resolveExecutionStreamTarget(stmt, opResult, logRow);
+                if (streamTarget === null) {
+                    settledResults.push(opResult);
+                    continue;
+                }
+
+                const concluded = await waitStreamConcluded(streamTarget);
+                const summary =
+                    typeof seam.readEntry === "function"
+                        ? summarizeExecutionChannels(
+                              (
+                                  await seam.readEntry({
+                                      workspaceId: target.workspaceId,
+                                      sessionId: activeLoop.sessionId,
+                                      target: streamTarget,
+                                  })
+                              ).entry?.channels,
+                          )
+                        : { errored: false };
+                const stdoutText = summary.stdout;
+                const stderrText = summary.stderr;
+                const combinedContent =
+                    summary.content ?? (typeof opResult.content === "string" ? opResult.content : undefined);
+                const channelErrored = summary.errored;
+
+                let finalStatus =
+                    typeof concluded?.status === "number" ? concluded.status : opResult.status;
+                if (channelErrored && finalStatus < 400) {
+                    finalStatus = 500;
+                }
+                const exitCode =
+                    typeof concluded?.exitCode === "number"
+                        ? concluded.exitCode
+                        : typeof opResult.exitCode === "number"
+                          ? opResult.exitCode
+                          : undefined;
+                const { problem: existingProblem, ...restOp } = opResult;
+                if (finalStatus >= 400) {
+                    const resolvedProblem =
+                        Problems.fromError({ problem: concluded?.problem }) ??
+                        Problems.fromError({ problem: existingProblem }) ??
+                        Problems.create(
+                            "acp",
+                            "action-failed",
+                            finalStatus,
+                            `Execution '${stmt.runtime}' failed with status ${String(finalStatus)}.`,
+                        );
+                    settledResults.push(
+                        Validator.assertOperationResult({
+                            ...restOp,
+                            status: finalStatus,
+                            problem: resolvedProblem,
+                            resource: streamTarget,
+                            ...(exitCode !== undefined ? { exitCode } : {}),
+                            ...(stdoutText !== undefined ? { stdout: stdoutText } : {}),
+                            ...(stderrText !== undefined ? { stderr: stderrText } : {}),
+                            ...(combinedContent !== undefined ? { content: combinedContent } : {}),
+                        }),
+                    );
+                } else {
+                    settledResults.push(
+                        Validator.assertOperationResult({
+                            ...restOp,
+                            status: finalStatus,
+                            resource: streamTarget,
+                            ...(exitCode !== undefined ? { exitCode } : {}),
+                            ...(stdoutText !== undefined ? { stdout: stdoutText } : {}),
+                            ...(stderrText !== undefined ? { stderr: stderrText } : {}),
+                            ...(combinedContent !== undefined ? { content: combinedContent } : {}),
+                        }),
+                    );
+                }
+            }
+            return { handled: true, result: { results: settledResults } };
+        } finally {
+            unsubscribeConcluded?.();
+        }
     }
 
     return { handled: false };

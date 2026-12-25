@@ -29,7 +29,13 @@ export {
     type ParsedTraceparent,
     type TraceContextCarrier,
 } from "./TraceContext.ts";
-export type { ApplicationStream, ApplicationStreamChannel } from "./ApplicationStream.ts";
+export {
+    resolveExecutionStreamTarget,
+    summarizeExecutionChannels,
+    type ApplicationStream,
+    type ApplicationStreamChannel,
+    type ExecutionChannelSummary,
+} from "./ApplicationStream.ts";
 export {
     isActiveLoopLifecycle,
     lifecycleOfLoopStatus,
