@@ -829,3 +829,187 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
         await rm(root, { recursive: true, force: true });
     }
 });
+
+test("{§schedule-residency} {§module-workspace-residency} re-entrant turn calls, concurrent UI actions, and sibling model sessions mutate workspace.schedule while #workspaceGate is actively held", async () => {
+    await import(join(SERVICE, "test/setup.ts"));
+    const [{ default: Daemon }, { makeMockResponse }, { openMigrated, insertWorkspace, insertSession, rootWorkspace }] = await Promise.all([
+        import(join(SERVICE, "src/server/Daemon.ts")),
+        import(join(SERVICE, "test/intg/_mock.ts")),
+        import(join(SERVICE, "test/intg/_db.ts")),
+    ]);
+
+    const turnHeld = Promise.withResolvers<void>();
+    const releaseHeldTurn = Promise.withResolvers<void>();
+    let port: ApplicationPort | null = null;
+    let targetWorkspaceId = 0;
+    let providerCallCount = 0;
+
+    const provider = new Mock({
+        contextWindow: 32768,
+        onBeforeResponse: async () => {
+            providerCallCount += 1;
+            if (providerCallCount !== 1) return;
+            const app = port as unknown as ApplicationPort;
+            // Re-entrant `workspace.schedule.add` from inside Session A's held `#workspaceGate` turn lease
+            // (reproducing `POST /mcp` calling `_plurnk/action` `"workspace.schedule.add"` on its own workspace).
+            const reentrantAdd = (await app.invokeModuleAction(
+                "workspace.schedule.add",
+                {
+                    alias: "reentrant-deck",
+                    rule: "FREQ=DAILY;COUNT=2",
+                    title: "Minted from in-flight turn",
+                },
+                { scope: "workspace", workspaceId: targetWorkspaceId },
+            )) as { status: number; alias: string };
+            assert.equal(reentrantAdd.status, 201);
+            assert.equal(reentrantAdd.alias, "reentrant-deck");
+            turnHeld.resolve();
+            await releaseHeldTurn.promise;
+        },
+        responses: [
+            makeMockResponse('plurnk.done({"text":"Session A finished."});', 10),
+            makeMockResponse(
+                'await plurnk.schedule({"alias":"sibling-quest","title":"Created by Session B while Session A holds turn"});\nplurnk.done({"text":"Session B finished."});',
+                10,
+            ),
+        ],
+    });
+
+    const db = await openMigrated(join(await testArtifactDirectory("schedule"), `db-${crypto.randomUUID()}.db`));
+    const root = await mkdtemp(join(tmpdir(), "plurnk-schedule-gate-"));
+    const workspaceId = await insertWorkspace(db, "gate-concurrent");
+    targetWorkspaceId = workspaceId;
+    await rootWorkspace(db, workspaceId, root);
+    const sessionA = await insertSession(db, workspaceId, null, "sessionA", "model");
+    const sessionB = await insertSession(db, workspaceId, null, "sessionB", "model");
+
+    const now = Date.UTC(2026, 11, 25, 10, 0, 0);
+    const armed = new Map<number, () => void>();
+    let nextTimer = 1;
+    const timers: SchedulerTimers = {
+        set: (callback) => {
+            const id = nextTimer++;
+            armed.set(id, callback);
+            return id;
+        },
+        clear: (id) => {
+            armed.delete(id as number);
+        },
+    };
+
+    const module = Module.init({ env: { ...process.env, TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1" }, clock: () => now, timers });
+    const daemon = new Daemon({ db, provider, nodeModulesPath: join(SERVICE, "node_modules") });
+    daemon.registerModule({
+        setup: (seam: Parameters<Module["setup"]>[0]) => {
+            module.setup(seam);
+        },
+        start: async (seam: ApplicationPort) => {
+            port = seam;
+            await module.start(seam);
+        },
+        stop: () => module.stop(),
+    }, "@plurnk/plurnk-schedule");
+
+    await daemon.start();
+    try {
+        const application = port as unknown as ApplicationPort;
+        await application.setWorkspaceProposalPolicy({ workspaceId, policy: "accept" });
+
+        const terminatedSessions: number[] = [];
+        const sessionBTerminated = Promise.withResolvers<void>();
+        const sessionATerminated = Promise.withResolvers<void>();
+        application.subscribeToEvents((_ws, method, params) => {
+            if (method === "loop/terminated") {
+                const sid = (params as { sessionId?: number }).sessionId;
+                if (typeof sid === "number") terminatedSessions.push(sid);
+                if (sid === sessionB) sessionBTerminated.resolve();
+                if (sid === sessionA) sessionATerminated.resolve();
+            }
+        }, { workspaceId });
+
+        // Start Session A, which acquires WorkspaceGate's shared turn lease and pauses after its re-entrant schedule add.
+        await application.runLoop({ workspaceId, sessionId: sessionA, prompt: "Mint deck." });
+        await turnHeld.promise;
+
+        // Witness that `#workspaceGate` IS actively held: a snapshot-bearing family (`members`) rejects with 409 workspace-busy.
+        await assert.rejects(
+            () => application.invokeModuleAction("workspace.members.add", { files: ["*.md"] }, { scope: "workspace", workspaceId }),
+            (err: unknown) => {
+                const status = (err as { result?: { status?: number }; problem?: { status?: number } });
+                return (status.result?.status ?? status.problem?.status) === 409;
+            },
+        );
+
+        // Concurrent human UI actions (`add`, `replace`, `disable`, `enable`, `remove`) succeed while Session A holds the turn!
+        const [uiOne, uiTwo] = (await Promise.all([
+            application.invokeModuleAction(
+                "workspace.schedule.add",
+                { alias: "ui-temp", title: "Temp Task" },
+                { scope: "workspace", workspaceId },
+            ),
+            application.invokeModuleAction(
+                "workspace.schedule.add",
+                { alias: "ui-keep", rule: "FREQ=HOURLY;COUNT=3", title: "Kept UI Timer" },
+                { scope: "workspace", workspaceId },
+            ),
+        ])) as Array<{ status: number }>;
+        assert.equal(uiOne.status, 201);
+        assert.equal(uiTwo.status, 201);
+
+        const uiReplaced = (await application.invokeModuleAction(
+            "workspace.schedule.replace",
+            { alias: "ui-temp", title: "Updated Temp Task" },
+            { scope: "workspace", workspaceId },
+        )) as { status: number };
+        assert.equal(uiReplaced.status, 200);
+
+        const uiDisabled = (await application.invokeModuleAction(
+            "workspace.schedule.disable",
+            { alias: "ui-temp" },
+            { scope: "workspace", workspaceId },
+        )) as { status: number };
+        assert.equal(uiDisabled.status, 200);
+
+        const uiEnabled = (await application.invokeModuleAction(
+            "workspace.schedule.enable",
+            { alias: "ui-temp" },
+            { scope: "workspace", workspaceId },
+        )) as { status: number };
+        assert.equal(uiEnabled.status, 200);
+
+        const uiRemoved = (await application.invokeModuleAction(
+            "workspace.schedule.remove",
+            { alias: "ui-temp" },
+            { scope: "workspace", workspaceId },
+        )) as { status: number };
+        assert.equal(uiRemoved.status, 200);
+
+        // Sibling Session B executes `plurnk.schedule` (`caller === "operation"`) and finishes BEFORE Session A releases its turn!
+        await application.runLoop({ workspaceId, sessionId: sessionB, prompt: "Add sibling obligation." });
+        await sessionBTerminated.promise;
+        assert.deepEqual(terminatedSessions, [sessionB], "Session B settled without waiting on Session A's held turn");
+
+        releaseHeldTurn.resolve();
+        await sessionATerminated.promise;
+
+        const finalListing = (await application.invokeModuleAction(
+            "workspace.schedule.list",
+            {},
+            { scope: "workspace", workspaceId },
+        )) as { definitions: Array<{ alias: string; state: string }> };
+        assert.deepEqual(
+            finalListing.definitions.map((d) => ({ alias: d.alias, state: d.state })),
+            [
+                { alias: "reentrant-deck", state: "active" },
+                { alias: "sibling-quest", state: "active" },
+                { alias: "ui-keep", state: "active" },
+            ],
+        );
+        assert.equal(armed.size, 2, "both timed schedules armed while turn was held");
+    } finally {
+        releaseHeldTurn.resolve();
+        await daemon.stop();
+        await db.close().catch(() => undefined);
+        await rm(root, { recursive: true, force: true });
+    }
+});

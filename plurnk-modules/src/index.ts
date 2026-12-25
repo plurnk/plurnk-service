@@ -78,6 +78,11 @@ export interface FunctionalityAddressing {
     alias(input: object): string;
 }
 
+// {§functionality-adapter} {§module-workspace-residency} — whether workspace mutations and refreshes
+// contend for `#workspaceGate` turn exclusivity (`"exclusive"`, default) or serialize on the family's
+// per-workspace lane without resident runtimes or documents (`"none"`).
+export type FunctionalityWorkspaceGate = "exclusive" | "none";
+
 // {§functionality-adapter} — one family of managed Functionality beneath the host's coordinator.
 // `Runtime` is what a resident family prepares and `SchemeFacet` the face its manager may expose;
 // both default to none, and the frameworks that own those types name them ({§module-seam-slices}).
@@ -94,6 +99,10 @@ export interface FunctionalityAdapter<Runtime = never, SchemeFacet = never, Defi
     // Absent means `["workspace"]`. The first non-`service` scope is the model default;
     // `service` registers strictly client-only `service.<family>.*` actions.
     readonly scopes?: readonly FunctionalityScope[];
+    // {§module-workspace-residency} Absent or `"exclusive"`: workspace mutations and refreshes contend
+    // for `#workspaceGate` exclusivity. `"none"`: snapshot-independent family publishing zero `runtimes`
+    // and zero `documents`, serialized on `(workspaceId, family)` without `#workspaceGate` contention.
+    readonly workspaceGate?: FunctionalityWorkspaceGate;
     // The alias grammar the coordinator enforces for this family. Absent means the shared default
     // (`[a-z][a-z0-9-]*`); a family whose alias is case-sensitive, or whose alias is the definition's
     // own content ({§functionality-replacement}), declares its own.

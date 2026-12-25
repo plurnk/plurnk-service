@@ -222,6 +222,9 @@ const isDiscoverPage = (
     raw: readonly FunctionalityCandidate[] | FunctionalityDiscoverPage,
 ): raw is FunctionalityDiscoverPage => !Array.isArray(raw);
 
+const usesExclusiveWorkspaceGate = (adapter: HostFunctionalityAdapter): boolean =>
+    adapter.workspaceGate !== "none";
+
 const filterAndPageList = (
     family: string,
     projections: readonly FunctionalityDefinitionState[],
@@ -354,6 +357,13 @@ export default class Functionality {
         const scopes = scopesOf(adapter);
         if (scopes.length === 0) {
             throw new Error(`Functionality family '${family}' declares invalid scopes.`);
+        }
+        if (
+            adapter.workspaceGate !== undefined
+            && adapter.workspaceGate !== "exclusive"
+            && adapter.workspaceGate !== "none"
+        ) {
+            throw new Error(`Functionality family '${family}' declares invalid workspaceGate.`);
         }
         const hasServiceScope = supportsServiceScope(adapter);
         // {§functionality-adapter}
@@ -532,8 +542,9 @@ export default class Functionality {
     ): Promise<void> {
         this.#host.signal.throwIfAborted();
         const adapter = this.#adapter(family);
+        const gate: WorkspaceCapabilityGate = usesExclusiveWorkspaceGate(adapter) ? (options.gate ?? "wait") : "none";
         await this.#withWorkspaceGate(
-            identity.workspaceId, adapter.namespaceOwner, options.gate ?? "wait",
+            identity.workspaceId, adapter.namespaceOwner, gate,
             () => this.#serialize(this.#key(identity.workspaceId, family), async () => {
                 this.#host.signal.throwIfAborted();
                 const current = this.#families.get(this.#key(identity.workspaceId, family));
@@ -911,10 +922,11 @@ export default class Functionality {
             return { status: 200, body: await this.#trackAdmission(boundIdentity.workspaceId, this.#list(adapter, boundIdentity, listQuery)) };
         }
         const mutate = () => this.#serialize(this.#key(boundIdentity.workspaceId, family), () => this.#mutate(adapter, verb, input, boundIdentity, caller, signal));
-        // A context family (one that declares the session scope) is read where it is used, so its workspace
-        // defaults change nothing resident either: they serialize on the family's lane, as a Session's own do,
-        // and an operation inside its own held turn never waits on itself.
-        if (scopesOf(adapter).includes("session")) {
+        // {§module-workspace-residency} — a snapshot-independent family (`workspaceGate: "none"`, such as `env`
+        // or `schedule`) publishes no resident runtimes or documents, so its workspace mutations serialize on
+        // the family's `(workspaceId, family)` lane without contending for `#workspaceGate` exclusivity or
+        // yielding an in-flight turn's shared lease.
+        if (!usesExclusiveWorkspaceGate(adapter)) {
             const outcome = await this.#trackAdmission(boundIdentity.workspaceId, mutate());
             if (outcome.aliases.length > 0) options?.onAuthorizationRequired?.(outcome.aliases);
             return outcome.invocation;
@@ -1125,7 +1137,10 @@ export default class Functionality {
         const effectiveAfter = await this.#effective(adapter, identity, nextState);
         const outcomes = new Map([...effectiveAfter.keys()].map((alias) => [alias, { state: "dormant" as const }]));
         this.#host.functionalityChanged?.(null, null, adapter.family);
-        await this.refreshAllWorkspaces(adapter.family, { gate: "try", ifChanged: !hasSidecarPreparation });
+        await this.refreshAllWorkspaces(adapter.family, {
+            gate: usesExclusiveWorkspaceGate(adapter) ? "try" : "none",
+            ifChanged: !hasSidecarPreparation,
+        });
         return FunctionalityState.mutationResult(adapter, verb, transition, effectiveAfter, outcomes);
     }
 
@@ -1353,6 +1368,9 @@ export default class Functionality {
             }
             documentBody = await this.#documentBody(adapter);
             runtimes = [...(prepared?.runtimes ?? [])];
+            if (!usesExclusiveWorkspaceGate(adapter) && (runtimes.length > 0 || (prepared?.documents.length ?? 0) > 0)) {
+                throw new Error(`${adapter.family} declares workspaceGate: "none", yet its preparation published runtimes or documents.`);
+            }
             schemes = adapter.scheme === undefined || configurationFailure !== null
                 ? []
                 : [{ name: adapter.family, facet: adapter.scheme, ...(adapter.traits === undefined ? {} : { traits: adapter.traits }) }];

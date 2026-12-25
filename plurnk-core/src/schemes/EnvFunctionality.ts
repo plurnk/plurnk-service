@@ -71,6 +71,7 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
     readonly summary = "List or manage command environment variables (`env:///NAME`, `env://<session>/NAME`; appending `KEY=VALUE` to `$PLURNK_ENV` in a command persists for that scope).";
     readonly definitionSchema = DEFINITION;
     readonly scopes = ["session", "workspace", "service"] as const;
+    readonly workspaceGate = "none" as const;
     readonly aliasPattern = NAME;
     readonly docsDir = Paths.packageRoot;
     readonly example = { alias: "CARGO_TARGET_DIR", value: "/tmp/shared" };
