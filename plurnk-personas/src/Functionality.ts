@@ -146,6 +146,12 @@ const parsePersistedPersonaState = (
         if (!SKILL_NAME.test(alias) || !isRecord(value) || typeof value.enabled !== "boolean") {
             throw new Error(`Persisted persona state has invalid alias '${alias}'.`);
         }
+        if (
+            value.disabledBy !== undefined
+            && (value.enabled || (value.disabledBy !== "client" && value.disabledBy !== "model"))
+        ) {
+            throw new Error(`Persisted persona state for '${alias}' has invalid disabledBy.`);
+        }
         if (value.origin === scope) {
             out[alias] = {
                 origin: scope,
@@ -1204,24 +1210,34 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
 
         const serviceEffective = new Map<string, { readonly origin: FunctionalityOrigin; readonly enabled: boolean; readonly definition: PersonaDefinition }>();
         for (const item of hostList) {
+            if (!item.enabled) {
+                serviceEffective.set(item.alias, { origin: "host", enabled: false, definition: item.definition });
+                continue;
+            }
             const override = servicePersisted[item.alias];
-            const enabled = override?.origin === "host" ? override.enabled : item.enabled;
+            const enabled = override?.origin === "host" ? override.enabled : true;
             serviceEffective.set(item.alias, { origin: "host", enabled, definition: item.definition });
         }
         for (const [alias, record] of Object.entries(servicePersisted)) {
             if (record.origin === "service" && record.definition !== undefined) {
+                if (serviceEffective.get(alias)?.enabled === false) continue;
                 serviceEffective.set(alias, { origin: "service", enabled: record.enabled, definition: record.definition });
             }
         }
 
         const effective = new Map<string, { readonly origin: FunctionalityOrigin; readonly enabled: boolean; readonly definition: PersonaDefinition }>();
         for (const [alias, item] of serviceEffective) {
+            if (!item.enabled) {
+                effective.set(alias, { origin: item.origin, enabled: false, definition: item.definition });
+                continue;
+            }
             const override = persisted[alias];
-            const enabled = override !== undefined && override.origin !== "workspace" ? override.enabled : item.enabled;
+            const enabled = override !== undefined && override.origin !== "workspace" ? override.enabled : true;
             effective.set(alias, { origin: item.origin, enabled, definition: item.definition });
         }
         for (const [alias, record] of Object.entries(persisted)) {
             if (record.origin === "workspace" && record.definition !== undefined) {
+                if (effective.get(alias)?.enabled === false) continue;
                 effective.set(alias, { origin: "workspace", enabled: record.enabled, definition: record.definition });
             }
         }

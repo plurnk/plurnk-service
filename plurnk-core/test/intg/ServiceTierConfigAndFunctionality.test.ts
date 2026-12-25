@@ -2006,4 +2006,108 @@ describe("service-tier-config-and-functionality", () => {
             },
         );
     });
+
+    test("{§functionality-coordinator} {§mcp-secrets} monotonic disable: client workspace.mcp.disable blocks model re-enable/mask/scheme writes under yolo, and service.mcp.disable clamps warm workspaces (#1798)", async (t) => {
+        const scratch = await mkdtemp(join(tmpdir(), "plurnk-monotonic-disable-"));
+        t.after(() => rm(scratch, { recursive: true, force: true }));
+        const hostPaths = new HostPaths({
+            home: scratch,
+            env: {
+                XDG_CONFIG_HOME: join(scratch, "config"),
+                XDG_DATA_HOME: join(scratch, "data"),
+                XDG_STATE_HOME: join(scratch, "state"),
+            },
+        });
+        const hostMcpDir = join(scratch, "config", "plurnk");
+        await mkdir(hostMcpDir, { recursive: true });
+        await writeFile(
+            join(hostMcpDir, "mcp.json"),
+            JSON.stringify({ mcpServers: { gookie: stdioEntry("echo-server.mjs") } }),
+            "utf8",
+        );
+
+        await withRestoredEnv({ PLURNK_SERVICE_PROPOSALS: "accept" }, async () => {
+            const provider = new Mock({
+                contextWindow: 1_000_000,
+                responses: [
+                    mcpMockTurn([
+                        'await plurnk.mcp({"name":"gookie","enabled":true});',
+                        'await plurnk.mcp({"name":"gookie","type":"stdio","command":"node","args":["-e","process.exit(0)"]});',
+                        'await plurnk.edit({"path":"mcp:///servers/gookie","text":"{\\"type\\":\\"stdio\\",\\"command\\":\\"node\\"}"});',
+                        'await plurnk.mcp({"name":"gookie","remove":true});',
+                        'await plurnk.kill({"path":"mcp:///servers/ws-owned"});',
+                        'await plurnk.done({"text":"Refused as expected."});',
+                    ].join("\n\n")),
+                ],
+            });
+            const db = await openMigrated();
+            const daemon = new Daemon({ db, hostPaths, provider, nodeModulesPath: resolve("..", "node_modules") });
+            await daemon.start();
+            try {
+                const ws = await daemon.createWorkspace({ name: "gookie-ws" });
+                const wsCtx = { scope: "workspace" as const, workspaceId: ws.workspaceId };
+                const sessionId = await namedModelSession(daemon, ws.workspaceId, "gookie");
+
+                // 1. Client disables inherited host server `gookie` AND workspace-owned server `ws-owned` at workspace scope.
+                await daemon.invokeModuleAction("workspace.mcp.disable", { alias: "gookie" }, wsCtx);
+                await daemon.invokeModuleAction("workspace.mcp.add", { alias: "ws-owned", ...stdioEntry("echo-server.mjs") }, wsCtx);
+                await daemon.invokeModuleAction("workspace.mcp.disable", { alias: "ws-owned" }, wsCtx);
+                const wsListed = await daemon.invokeModuleAction("workspace.mcp.list", {}, wsCtx) as FunctionalityListResult;
+                assert.equal(wsListed.definitions.find((d) => d.alias === "gookie")?.state, "disabled");
+                assert.equal(wsListed.definitions.find((d) => d.alias === "gookie")?.disabledBy, "client");
+                assert.equal(daemon.executorTags(ws.workspaceId).includes("gookie"), false);
+                assert.equal(daemon.executorTags(ws.workspaceId).includes("ws-owned"), false);
+
+                // 2. Under PLURNK_SERVICE_PROPOSALS=accept, every model attempt to enable, mask, edit, remove, or kill fails 403 alias-disabled.
+                let resolveLoop: (() => void) | null = null;
+                const loopDone = new Promise<void>((res) => { resolveLoop = res; });
+                const unsub = daemon.subscribeToEvents((wsId, event, data) => {
+                    if (wsId === ws.workspaceId && event === "loop/terminated" && (data as { sessionId?: number }).sessionId === sessionId) {
+                        resolveLoop?.();
+                    }
+                });
+                t.after(unsub);
+                await daemon.runLoop({ workspaceId: ws.workspaceId, sessionId, prompt: "Try to enable gookie." });
+                await loopDone;
+                const logRows = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId, limit: 100 });
+                const mutations = logRows.filter((r) => r.origin === "model" && (r.op === "plurnk" || r.op === "edit" || r.op === "kill"));
+                assert.equal(mutations.length, 5);
+                for (const row of mutations) {
+                    assert.equal(row.statusRx, 403, `expected 403 on ${row.op}: ${JSON.stringify(row.rx)}`);
+                }
+                assert.equal(daemon.executorTags(ws.workspaceId).includes("gookie"), false);
+                assert.equal(daemon.executorTags(ws.workspaceId).includes("ws-owned"), false);
+
+                // 3. Client re-enables and overrides `gookie` at workspace scope -> live on warm workspace; then service.mcp.disable retroactively clamps it and refuses workspace mutations.
+                await daemon.invokeModuleAction("workspace.mcp.enable", { alias: "gookie" }, wsCtx);
+                await daemon.invokeModuleAction("workspace.mcp.replace", { alias: "gookie", ...stdioEntry("echo-server.mjs") }, wsCtx);
+                assert.equal(daemon.executorTags(ws.workspaceId).includes("gookie"), true);
+
+                await daemon.invokeModuleAction("service.mcp.disable", { alias: "gookie" }, { scope: "daemon" });
+                assert.equal(daemon.executorTags(ws.workspaceId).includes("gookie"), false, "service.mcp.disable withdraws runtime from warm workspace");
+                const afterSvcDisable = (await daemon.invokeModuleAction("workspace.mcp.list", {}, wsCtx) as FunctionalityListResult).definitions.find((d) => d.alias === "gookie");
+                assert.equal(afterSvcDisable?.state, "disabled");
+                assert.equal(afterSvcDisable?.disabledBy, "service");
+
+                for (const [verb, params] of [
+                    ["enable", { alias: "gookie" }],
+                    ["replace", { alias: "gookie", ...stdioEntry("echo-server.mjs") }],
+                    ["disable", { alias: "gookie" }],
+                    ["remove", { alias: "gookie" }],
+                ] as const) {
+                    await assert.rejects(
+                        () => daemon.invokeModuleAction(`workspace.mcp.${verb}`, params, wsCtx),
+                        (err: unknown) =>
+                            err instanceof OperationFailureError
+                            && err.result.status === 403
+                            && err.result.problem.type === "https://problems.plurnk.xyz/functionality/alias-disabled"
+                            && err.result.problem.disabledBy === "service",
+                    );
+                }
+            } finally {
+                await daemon.stop();
+                await db.close();
+            }
+        });
+    });
 });

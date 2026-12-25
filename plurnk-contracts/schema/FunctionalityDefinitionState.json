@@ -16,6 +16,10 @@
             "description": "disabled: available, model-invisible. dormant: enabled without a resident publication. active: enabled and prepared. unavailable: enabled but preparation has an exact Problem. authorization-required: enabled and awaiting a protocol continuation.",
             "enum": ["disabled", "dormant", "active", "unavailable", "authorization-required"]
         },
+        "disabledBy": {
+            "description": "The authority holding this definition disabled when state is 'disabled': 'host', 'service', or 'workspace' when locked by an outer tier, or 'client' / 'model' at the current scope.",
+            "enum": ["host", "service", "workspace", "client", "model"]
+        },
         "definition": { "type": "object" },
         "provenance": {
             "description": "The winning configuration input, when supplied by a source reader. Independent of origin and readiness; absent for locally owned definitions or host-provided resources without a configuration input.",

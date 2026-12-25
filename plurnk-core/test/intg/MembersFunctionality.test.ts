@@ -902,6 +902,43 @@ test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: 
             const wildcardRead = await operate('await plurnk.read({"path":"members:///**"});') as { status: number; content?: string | null };
             assert.equal(wildcardRead.status, 200);
             assert.match(String(wildcardRead.content), /"origin": "host"/u);
+
+            // 8. Client-authored `!glob` exclusions and client-disabled member rules cannot be lifted by model mutations even under PLURNK_SERVICE_PROPOSALS=accept (#1798, {§membership-auto-add}).
+            await daemon.invokeModuleAction("workspace.members.add", { files: ["!ptl/repo/secret.md"] }, workspaceContext(homeWs));
+            await daemon.invokeModuleAction("workspace.members.disable", { file: "**/AGENTS.md" }, workspaceContext(homeWs));
+            await daemon.settleFunctionality(homeWs);
+
+            for (const attempt of [
+                'await plurnk.members({"path":"!ptl/repo/secret.md","enabled":false});',
+                'await plurnk.members({"path":"!ptl/repo/secret.md","remove":true});',
+                'await plurnk.kill({"path":"members:///%21ptl%2Frepo%2Fsecret.md"});',
+            ]) {
+                const beforeOut = (await execOutputEntries(db, homeWs, "plurnk")).length;
+                const dispatched = await operate(attempt) as { status: number; problem?: { type?: string } };
+                const settled = attempt.includes("plurnk.members")
+                    ? (await awaitExecOutcome(db, { workspaceId: homeWs, scheme: "plurnk", after: beforeOut }) as { status: number; problem?: { type?: string } })
+                    : dispatched;
+                assert.equal(settled.status, 403, attempt);
+                assert.equal(settled.problem?.type, "https://problems.plurnk.xyz/members/functionality/exclusion-client-protected", attempt);
+            }
+
+            const beforeDisabledEnable = (await execOutputEntries(db, homeWs, "plurnk")).length;
+            await operate('await plurnk.members({"path":"**/AGENTS.md","enabled":true});');
+            const disabledEnable = await awaitExecOutcome(db, { workspaceId: homeWs, scheme: "plurnk", after: beforeDisabledEnable }) as {
+                status: number;
+                problem?: { type?: string; disabledBy?: string };
+            };
+            assert.equal(disabledEnable.status, 403);
+            assert.equal(disabledEnable.problem?.type, "https://problems.plurnk.xyz/functionality/alias-disabled");
+            assert.equal(disabledEnable.problem?.disabledBy, "client");
+
+            // Model-authored exclusion (`model-proposal`) remains removable by the model.
+            const beforeModelExcl = (await execOutputEntries(db, homeWs, "plurnk")).length;
+            await operate('await plurnk.members({"path":"!ptl/repo/b.md"});');
+            assert.equal((await awaitExecOutcome(db, { workspaceId: homeWs, scheme: "plurnk", after: beforeModelExcl }) as { status: number }).status, 201);
+            const beforeModelRemove = (await execOutputEntries(db, homeWs, "plurnk")).length;
+            await operate('await plurnk.members({"path":"!ptl/repo/b.md","remove":true});');
+            assert.equal((await awaitExecOutcome(db, { workspaceId: homeWs, scheme: "plurnk", after: beforeModelRemove }) as { status: number }).status, 200);
         } finally {
             await daemon.stop();
             await db.close();

@@ -1009,7 +1009,11 @@ export default class FunctionalityManager extends BaseExecutor {
             const inspectParams: Record<string, unknown> = FunctionalityManager.#hasScope(entry) && normalizedInspect.scope !== undefined
                 ? { scope: normalizedInspect.scope }
                 : {};
-            const identity = { workspaceId: this.#workspaceId, ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }) };
+            const identity = {
+                workspaceId: this.#workspaceId,
+                ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }),
+                ...(this.#writer === undefined ? {} : { writer: this.#writer }),
+            };
             let inspectBody: unknown;
             let inspectStatus = 200;
             let inspectRefusal: ExecResult | null = null;
@@ -1075,7 +1079,11 @@ export default class FunctionalityManager extends BaseExecutor {
                 retryable: false,
             });
         }
-        const identity = { workspaceId: this.#workspaceId, ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }) };
+        const identity = {
+            workspaceId: this.#workspaceId,
+            ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }),
+            ...(this.#writer === undefined ? {} : { writer: this.#writer }),
+        };
         const invokeVerb = async (candidateVerb: FunctionalityVerb, candidateParams: Record<string, unknown> = params) =>
             this.#coordinator.invoke(
                 entry.family,

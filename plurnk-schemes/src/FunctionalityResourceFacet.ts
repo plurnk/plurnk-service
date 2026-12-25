@@ -5,6 +5,7 @@ import {
     Validator,
     isRecord,
     type FindStatement,
+    type FunctionalityCaller,
     type FunctionalityFamilyHandle,
     type KillStatement,
     type ParsedPath,
@@ -43,8 +44,8 @@ export const invokeFunctionalityEdit = async (
     invoke: (
         verb: "add" | "replace" | "remove" | "disable",
         params: Readonly<Record<string, unknown>>,
-        identity: { readonly workspaceId: number; readonly sessionId: number },
-        caller: "operation",
+        identity: { readonly workspaceId: number; readonly sessionId: number; readonly writer?: "model" | "client" | "_plurnk" },
+        caller: FunctionalityCaller,
     ) => Promise<unknown>,
     verb: "add" | "replace" | "remove" | "disable",
     params: Readonly<Record<string, unknown>>,
@@ -55,7 +56,7 @@ export const invokeFunctionalityEdit = async (
         await invoke(
             verb,
             params,
-            { workspaceId: ctx.workspaceId, sessionId: ctx.sessionId },
+            { workspaceId: ctx.workspaceId, sessionId: ctx.sessionId, writer: ctx.writer },
             "operation",
         );
     } catch (cause) {

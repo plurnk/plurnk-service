@@ -179,6 +179,7 @@ const OFFSET_CURSOR = /^offset:(\d+)$/u;
 
 const definitionHaystack = (item: FunctionalityDefinitionState): string => {
     const parts: string[] = [item.alias, item.origin, item.state];
+    if (item.disabledBy !== undefined) parts.push(item.disabledBy);
     if (item.inherited !== undefined) parts.push(item.inherited);
     if (item.provenance !== undefined) {
         parts.push(item.provenance.kind, item.provenance.source);

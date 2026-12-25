@@ -23,7 +23,7 @@ import { parsePath } from "@plurnk/plurnk-parser";
 import { z } from "zod/v4";
 import { type PlurnkStatement, type ProblemDetails, type FunctionalityListResult, type FunctionalityMutationResult } from "@plurnk/plurnk-contracts";
 import { findStmt, readStmt } from "./_dsl.ts";
-import { type OperationFailureError } from "../../src/sql/results.ts";
+import { OperationFailureError } from "../../src/sql/results.ts";
 import { insertWorkspace, openMigrated } from "./_db.ts";
 import { Mock } from "@plurnk/plurnk-providers";
 import { makeMockResponse } from "./_mock.ts";
@@ -821,14 +821,37 @@ test("{§skills-module} environment definitions replace standard roots; independ
     await action("remove", { alias: "review" });
     assert.match(String((await read("review")).content), /Layer 2/u);
     assert.equal((await list()).find(({ alias }) => alias === "review")?.origin, "host");
-    process.env.PLURNK_SKILLS_review_ENABLED = "0";
     await action("add", { alias: "review", source: join(sources[3], "review") });
     assert.match(String((await read("review")).content), /Layer 3/u);
-    await action("remove", { alias: "review" });
-    assert.equal((await list()).find(({ alias }) => alias === "review")?.state, "disabled", "remove restores inherited disabledness too");
-    assert.deepEqual((await list()).find(({ alias }) => alias === "review")?.provenance,
+    process.env.PLURNK_SKILLS_review_ENABLED = "0";
+    // Host _ENABLED=0 retroactively clamps the workspace override and withdraws its tree on next publication (#1798).
+    await action("disable", { alias: "3d-tools" });
+    await action("enable", { alias: "3d-tools" });
+    const clampedReview = (await list()).find(({ alias }) => alias === "review");
+    assert.equal(clampedReview?.origin, "host");
+    assert.equal(clampedReview?.state, "disabled", "host disable clamps workspace override");
+    assert.equal(clampedReview?.disabledBy, "host");
+    assert.deepEqual(clampedReview?.provenance,
         { kind: "environment", source: "PLURNK_SKILLS_review" }, "disabled entries remain traceable");
     assert.equal((await read("review")).status, 404);
+    for (const [verb, params] of [
+        ["enable", { alias: "review" }],
+        ["replace", { alias: "review", source: join(sources[3], "review") }],
+        ["remove", { alias: "review" }],
+    ] as const) {
+        await assert.rejects(
+            () => action(verb, params),
+            (err: unknown) =>
+                err instanceof OperationFailureError
+                && err.result.status === 403
+                && err.result.problem.type === "https://problems.plurnk.xyz/functionality/alias-disabled"
+                && err.result.problem.disabledBy === "host",
+        );
+    }
+    process.env.PLURNK_SKILLS_review_ENABLED = "1";
+    await action("remove", { alias: "review" });
+    process.env.PLURNK_SKILLS_review_ENABLED = "0";
+    assert.equal((await list()).find(({ alias }) => alias === "review")?.state, "disabled", "remove restores inherited disabledness too");
     delete process.env.PLURNK_SKILLS_review;
     assert.deepEqual((await list()).find(({ alias }) => alias === "review")?.provenance,
         { kind: "file", source: join(sources[1], "review", "SKILL.md") }, "the next winning source replaces environment provenance");

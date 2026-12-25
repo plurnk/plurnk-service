@@ -27,7 +27,7 @@ import { parsePersonaEditBody, type PersonaDefinition } from "./PersonaDefinitio
 export type PersonaSchemeInvoke = (
     verb: "list" | "replace" | "remove" | "disable",
     params: unknown,
-    identity: { readonly workspaceId: number; readonly sessionId: number },
+    identity: { readonly workspaceId: number; readonly sessionId: number; readonly writer?: "model" | "client" | "_plurnk" },
     caller?: "operation" | "action",
 ) => Promise<{ readonly status: number; readonly body?: unknown }>;
 
