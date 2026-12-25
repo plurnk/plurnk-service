@@ -464,7 +464,7 @@ export const dispatchBuiltinAction = async (args: {
 
     if (kind === "workspace.sessions") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
-        assertPeerWorkspaceCeiling(
+        const { ceiling } = assertPeerWorkspaceCeiling(
             seam,
             verifiedScopes,
             workspaceScopeTarget(target.workspaceId, target.workspaceName),
@@ -475,9 +475,13 @@ export const dispatchBuiltinAction = async (args: {
                 : params.includeArchived === true
                   ? undefined
                   : false;
-        const sessions = await seam.listSessions(target.workspaceId, {
+        const rawSessions = await seam.listSessions(target.workspaceId, {
             ...(archived !== undefined ? { archived } : {}),
         });
+        const sessions =
+            ceiling === null
+                ? rawSessions
+                : rawSessions.filter((s) => isSessionCapabilitySubset(s.capabilityScope ?? null, ceiling));
         return { handled: true, result: { sessions } };
     }
 

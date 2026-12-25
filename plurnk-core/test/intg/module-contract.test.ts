@@ -1579,7 +1579,10 @@ test("{§http-host} {§application-session-observation} GET /notifications[/<wor
     assert.equal(badParam.status, 400);
     const badParamProblem = await badParam.json() as { code?: string; recovery?: string };
     assert.equal(badParamProblem.code, "daemon/notifications/invalid-filter");
-    assert.equal(badParamProblem.recovery, "Supported query parameters: event, since, passive, access_token.");
+    assert.equal(
+        badParamProblem.recovery,
+        "Supported query parameters: event, since, passive, access_token, assume_scope.",
+    );
 
     const missingWs = await fetch(`${baseUrl}/999999`, { headers: authHeaders });
     assert.equal(missingWs.status, 404);
