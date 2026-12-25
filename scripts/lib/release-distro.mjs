@@ -145,6 +145,7 @@ const syncOneDistroRepo = async ({
     verifyCmd,
     ownedFiles,
     commitSubject,
+    issueNumber,
     run,
 }) => {
     if (!isPresent()) return null;
@@ -181,9 +182,9 @@ const syncOneDistroRepo = async ({
             throw new Error(`${repo}: updater left recipe drift: ${after.violations.join("; ")}`);
         }
         await run("git", ["add", "--", ...ownedFiles], targetRoot);
-        await run("git", ["commit", "-S", "-m", commitSubject], targetRoot);
+        await run("git", ["commit", "-S", "-m", `${commitSubject} (#${issueNumber})`], targetRoot);
         await run("git", ["checkout", "main"], targetRoot);
-        await run("git", ["merge", "--no-ff", "-S", "-m", `Merge branch '${branch}'`], targetRoot);
+        await run("git", ["merge", "--no-ff", "-S", "-m", `Merge branch '${branch}' (#${issueNumber})`], targetRoot);
         await run("git", ["branch", "-d", branch], targetRoot);
     } catch (error) {
         await run("git", ["checkout", "main"], targetRoot).catch(() => {});
@@ -229,6 +230,7 @@ export const publishCandidateDistro = async (
         verifyCmd: ["npm", ["test"]],
         ownedFiles: ["Formula/plurnk.rb"],
         commitSubject: `chore(formula): bump plurnk to ${version}`,
+        issueNumber: 1,
         run,
     });
     if (tapResult !== null) results.push(tapResult);
@@ -253,6 +255,7 @@ export const publishCandidateDistro = async (
             "packaging/omarchy-pkgs/pkgbuilds/plurnk/PKGBUILD",
         ],
         commitSubject: `chore(packaging): bump plurnk recipes to ${version}`,
+        issueNumber: 10,
         run,
     });
     if (omarchyResult !== null) results.push(omarchyResult);

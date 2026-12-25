@@ -1534,7 +1534,10 @@ test("{§release-candidate-graph} {§release-finalization} publishCandidateDistr
         assert.equal(published.length, 2);
         assert.equal(published[0].updated, true);
         assert.equal(published[1].updated, true);
-        assert.ok(calls.some((c) => c.repo === "homebrew-tap" && c.cmd === "git" && c.args[0] === "commit" && c.args.includes("-S")));
+        assert.ok(calls.some((c) => c.repo === "homebrew-tap" && c.cmd === "git" && c.args[0] === "commit" && c.args.includes("-S") && c.args.includes("chore(formula): bump plurnk to 14.1.0 (#1)")));
+        assert.ok(calls.some((c) => c.repo === "homebrew-tap" && c.cmd === "git" && c.args[0] === "merge" && c.args.includes("Merge branch 'chore/release-14-1-0' (#1)")));
+        assert.ok(calls.some((c) => c.repo === "plurnk-omarchy" && c.cmd === "git" && c.args[0] === "commit" && c.args.includes("-S") && c.args.includes("chore(packaging): bump plurnk recipes to 14.1.0 (#10)")));
+        assert.ok(calls.some((c) => c.repo === "plurnk-omarchy" && c.cmd === "git" && c.args[0] === "merge" && c.args.includes("Merge branch 'chore/release-14-1-0' (#10)")));
         assert.ok(calls.some((c) => c.repo === "plurnk-omarchy" && c.cmd === "./scripts/check.sh"));
         for (const repo of ["homebrew-tap", "plurnk-omarchy"]) {
             const pushes = calls.filter((c) => c.repo === repo && c.args[0] === "push").map((c) => c.args);

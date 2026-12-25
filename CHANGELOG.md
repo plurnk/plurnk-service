@@ -8,6 +8,32 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.3.0 — 2026-12-25
+
+Features:
+
+- acp: split ! vs !! shell sigils and settle op.exec streams (#1800)
+- client-kit: add MCP fence/server parity, HTTP/persona flags, actors, and URI ops (#1796)
+- project multi-role principal capabilities and request attenuation (#1795)
+- parser: RENO-lower leading PCRE inline flags in unslashed find/read matchers (#1784)
+
+Fixes:
+
+- core: enforce monotonic disable ceiling across scopes and principals (#1798)
+- schedule: serialize snapshot-free families without workspaceGate exclusivity (#1797)
+- acp: filter session/list and workspace.sessions by session capability ceiling (#1795)
+- core: release /share generation lease before streaming (#1794)
+- http: honor Content-Type charset via WHATWG TextDecoder (#1789)
+- mimetypes: target the consolidated plurnk-mimetypes-extra checkout in grammars:update (#1791)
+
+Refactors:
+
+- html: finish jsdom migration and stop marks fusing words (#1787 #1788)
+
+Documentation:
+
+- release: regenerate root CHANGELOG.md for v14.2.0 (#719)
+
 ## 14.2.0 — 2026-12-23
 
 Features:
