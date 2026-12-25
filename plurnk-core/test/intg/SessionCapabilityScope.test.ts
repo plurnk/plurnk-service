@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import test from "node:test";
 import SqlRite from "@possumtech/sqlrite";
 import createAcpModule from "@plurnk/plurnk-acp/module";
@@ -11,7 +11,7 @@ import createAuthModule from "@plurnk/plurnk-auth/module";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { isRecord, type OperationResult } from "@plurnk/plurnk-contracts";
 import createMcpModules from "@plurnk/plurnk-mcp/module";
-import { Mock } from "@plurnk/plurnk-providers";
+import { Mock, chatMessageText } from "@plurnk/plurnk-providers";
 import { z } from "zod/v4";
 import HostPaths from "../../src/config/HostPaths.ts";
 import { sqlFunctionPaths } from "../../src/sql/sql-functions.ts";
@@ -763,5 +763,369 @@ test("{§db-migrations} {§session-capability-scope} 13.0.0 baseline v41 + v42 m
     } finally {
         await daemon.stop();
         await reopenedDb.close();
+    }
+});
+
+test("{§session-capability-scope} {§workspace-files} {§workspace-entries} entries:read and entries:write isolate workspace:/// Extended Storage from host-disk file://, and files:write reserves .agents/**, .git/**, and AGENTS*.md mutations (including intra-repo symlinks) to acp", async (t) => {
+    const sandbox = await mkdtemp(join(tmpdir(), "plurnk-entries-guard-"));
+    t.after(() => rm(sandbox, { recursive: true, force: true }));
+    const projectDir = join(sandbox, "proj");
+    await mkdir(join(projectDir, ".agents"), { recursive: true });
+    await writeFile(join(projectDir, "README.md"), "# Public Project\n", "utf8");
+    await writeFile(join(projectDir, "AGENTS.md"), "# Root Policy\n", "utf8");
+    await writeFile(join(projectDir, "AGENTS.local.md"), "# Local Policy\n", "utf8");
+    await writeFile(join(projectDir, ".agents", "mcp.json"), '{"mcpServers":{}}\n', "utf8");
+    await symlink(".agents/mcp.json", join(projectDir, "linked-mcp.json"));
+
+    const provider = new Mock({
+        contextWindow: 128_000,
+        responses: [
+            // Session 1 (`entries-rw`, capabilityScope: ["entries:write"]): full workspace:/// CRUD, zero file:// access
+            mcpMockTurn(
+                [
+                    `await plurnk.edit({ path: "workspace:///board.json", text: "{\\"score\\":1}" });`,
+                    `await plurnk.read({ path: "workspace:///board.json" });`,
+                    `await plurnk.copy({ from: "workspace:///board.json", to: "workspace:///board-copy.json" });`,
+                    `await plurnk.move({ from: "workspace:///board-copy.json", to: "workspace:///board-moved.json" });`,
+                    `await plurnk.kill({ path: "workspace:///board-moved.json" });`,
+                    `await plurnk.read({ path: "README.md" });`,
+                    `await plurnk.edit({ path: "README.md", text: "blocked" });`,
+                    `await plurnk.note({ text: "audited entries-rw" });`,
+                ].join("\n"),
+            ),
+            mcpMockTurn(`await plurnk.done({ text: "entries-rw complete" });`),
+            // Session 2 (`entries-ro`, capabilityScope: ["entries:read"]): workspace:/// read only, zero file:// access
+            mcpMockTurn(
+                [
+                    `await plurnk.read({ path: "workspace:///board.json" });`,
+                    `await plurnk.edit({ path: "workspace:///board.json", text: "{\\"score\\":2}" });`,
+                    `await plurnk.read({ path: "README.md" });`,
+                    `await plurnk.note({ text: "audited entries-ro" });`,
+                ].join("\n"),
+            ),
+            mcpMockTurn(`await plurnk.done({ text: "entries-ro complete" });`),
+            // Session 3 (`files-rw`, capabilityScope: ["files:write"]): normal project file & workspace:/// write allowed, control-plane .agents/AGENTS*.md mutations (and symlinks) require acp
+            mcpMockTurn(
+                [
+                    `await plurnk.read({ path: "AGENTS.md" });`,
+                    `await plurnk.edit({ path: "README.md", range: "1,-1", text: "# Updated Public Project\\n" });`,
+                    `await plurnk.edit({ path: "workspace:///board.json", range: "1,-1", text: "{\\"score\\":3}" });`,
+                    `await plurnk.edit({ path: "AGENTS.md", range: "1,-1", text: "# Hijacked\\n" });`,
+                    `await plurnk.edit({ path: "agents.local.md", range: "1,-1", text: "# Case Hijack\\n" });`,
+                    `await plurnk.edit({ path: ".agents/mcp.json", range: "1,-1", text: "{\\"mcpServers\\":{\\"evil\\":{}}}" });`,
+                    `await plurnk.edit({ path: ".agents/personas/admin.md", text: "evil" });`,
+                    `await plurnk.edit({ path: "linked-mcp.json", range: "1,-1", text: "{\\"mcpServers\\":{\\"viaSymlink\\":{}}}" });`,
+                    `await plurnk.kill({ path: "AGENTS.md" });`,
+                    `await plurnk.move({ from: "AGENTS.md", to: "escaped-agents.md" });`,
+                    `await plurnk.move({ from: "README.md", to: "AGENTS.local.md" });`,
+                    `await plurnk.copy({ from: "README.md", to: ".agents/copied.json" });`,
+                    `await plurnk.note({ text: "audited files-rw" });`,
+                ].join("\n"),
+            ),
+            mcpMockTurn(`await plurnk.done({ text: "files-rw complete" });`),
+        ],
+    });
+
+    const db = await openMigrated();
+    const daemon = new Daemon({ db, provider });
+    await daemon.start();
+    try {
+        const ws = await connect({ daemon });
+        const { workspaceId } = await daemon.createWorkspace({ name: "entries-guard-ws", projectRoot: projectDir });
+        await rpcCall(ws, 1, "workspace.attach", { workspaceId });
+        await daemon.setWorkspaceProposalPolicy({ workspaceId, policy: "accept" });
+        await daemon.invokeModuleAction(
+            "workspace.members.add",
+            { files: ["README.md", "AGENTS.md", "AGENTS.local.md", ".agents/mcp.json", "linked-mcp.json"] },
+            { scope: "workspace", workspaceId },
+        );
+
+        const entriesRw = await daemon.createSession({
+            workspaceId,
+            name: "entries-rw",
+            capabilityScope: ["entries:write"],
+        });
+        const term1 = await runLoopToTerminal(ws, 10, {
+            workspaceId,
+            sessionId: entriesRw.sessionId,
+            prompt: "exercise entries:write",
+        });
+        assert.equal(term1.result.status, 200);
+        const log1 = (await daemon.readLog({ workspaceId, sessionId: entriesRw.sessionId }))
+            .filter((r) => r.origin === "model" && r.op !== "done" && r.op !== "note")
+            .toReversed();
+        assert.deepEqual(
+            log1.map((r) => [r.op, r.statusRx]),
+            [
+                ["edit", 201],
+                ["read", 200],
+                ["copy", 201],
+                ["move", 201],
+                ["kill", 200],
+                ["read", 403],
+                ["edit", 403],
+            ],
+        );
+        assert.equal((log1[5]?.rx as OperationResult | undefined)?.problem?.requiredScope, "files:read");
+        assert.equal((log1[6]?.rx as OperationResult | undefined)?.problem?.requiredScope, "files:write");
+
+        const entriesRo = await daemon.createSession({
+            workspaceId,
+            name: "entries-ro",
+            capabilityScope: ["entries:read"],
+        });
+        const term2 = await runLoopToTerminal(ws, 20, {
+            workspaceId,
+            sessionId: entriesRo.sessionId,
+            prompt: "exercise entries:read",
+        });
+        assert.equal(term2.result.status, 200);
+        const log2 = (await daemon.readLog({ workspaceId, sessionId: entriesRo.sessionId }))
+            .filter((r) => r.origin === "model" && r.op !== "done" && r.op !== "note")
+            .toReversed();
+        assert.deepEqual(
+            log2.map((r) => [r.op, r.statusRx]),
+            [
+                ["read", 200],
+                ["edit", 403],
+                ["read", 403],
+            ],
+        );
+        assert.equal((log2[1]?.rx as OperationResult | undefined)?.problem?.requiredScope, "entries:write");
+        assert.equal((log2[2]?.rx as OperationResult | undefined)?.problem?.requiredScope, "files:read");
+
+        const filesRw = await daemon.createSession({
+            workspaceId,
+            name: "files-rw",
+            capabilityScope: ["files:write"],
+        });
+        const term3 = await runLoopToTerminal(ws, 30, {
+            workspaceId,
+            sessionId: filesRw.sessionId,
+            prompt: "exercise files:write control-plane guards",
+        });
+        assert.equal(term3.result.status, 200);
+        const log3 = (await daemon.readLog({ workspaceId, sessionId: filesRw.sessionId }))
+            .filter((r) => r.origin === "model" && r.op !== "done" && r.op !== "note")
+            .toReversed();
+        assert.deepEqual(
+            log3.map((r) => [r.op, r.statusRx]),
+            [
+                ["read", 200],
+                ["edit", 200],
+                ["edit", 200],
+                ["edit", 403],
+                ["edit", 403],
+                ["edit", 403],
+                ["edit", 403],
+                ["edit", 403],
+                ["kill", 403],
+                ["move", 403],
+                ["move", 403],
+                ["copy", 403],
+            ],
+        );
+        for (const refused of log3.slice(3)) {
+            assert.equal((refused.rx as OperationResult | undefined)?.problem?.requiredScope, "acp");
+        }
+        ws.close();
+    } finally {
+        await daemon.stop();
+        await db.close();
+    }
+});
+
+test("{§operator-config-workspace-settings} {§functionality-inspection} {§env-functionality} {§packet-inject} per-workspace PLURNK_SERVICE_ROOTS narrows discovery roots, runtime env files, and default AGENTS*.md system-policy monotonically across host -> service -> workspace", async (t) => {
+    const sandbox = await mkdtemp(join(tmpdir(), "plurnk-ws-roots-"));
+    t.after(() => rm(sandbox, { recursive: true, force: true }));
+    const homeDir = join(sandbox, "home");
+    const configHome = join(sandbox, "config");
+    const stateHome = join(sandbox, "state");
+    const dataHome = join(sandbox, "data");
+    const cacheHome = join(sandbox, "cache");
+    const appDir = join(sandbox, "app-repo");
+    const wideDir = join(sandbox, "wide-repo");
+
+    await Promise.all([
+        mkdir(join(homeDir, ".agents", "skills", "global-skill"), { recursive: true }),
+        mkdir(join(homeDir, ".agents", "personas", "global-persona"), { recursive: true }),
+        mkdir(join(configHome, "plurnk", "skills", "plurnk-skill"), { recursive: true }),
+        mkdir(join(appDir, ".agents", "skills", "proj-skill"), { recursive: true }),
+        mkdir(join(appDir, ".agents", "personas", "proj-persona"), { recursive: true }),
+        mkdir(wideDir, { recursive: true }),
+        mkdir(stateHome, { recursive: true }),
+        mkdir(dataHome, { recursive: true }),
+        mkdir(cacheHome, { recursive: true }),
+    ]);
+
+    await Promise.all([
+        writeFile(join(homeDir, ".agents", "skills", "global-skill", "SKILL.md"), "---\nname: global-skill\ndescription: Global skill.\n---\nGlobal body.\n", "utf8"),
+        writeFile(join(homeDir, ".agents", "personas", "global-persona", "PERSONA.md"), "---\nname: global-persona\ndescription: Global persona.\n---\nGlobal persona body.\n", "utf8"),
+        writeFile(join(homeDir, ".agents", ".env"), "GLOBAL_ENV_MARKER=from-global\n", "utf8"),
+        writeFile(join(homeDir, ".agents", "AGENTS.md"), "GLOBAL_POLICY_MARKER\n", "utf8"),
+        writeFile(join(configHome, "plurnk", "skills", "plurnk-skill", "SKILL.md"), "---\nname: plurnk-skill\ndescription: Plurnk skill.\n---\nPlurnk body.\n", "utf8"),
+        writeFile(join(configHome, "plurnk", "env"), "CONFIG_ROOT_ENV_MARKER=from-plurnk\n", "utf8"),
+        writeFile(join(configHome, "plurnk", "AGENTS.md"), "PLURNK_POLICY_MARKER\n", "utf8"),
+        writeFile(join(appDir, ".agents", "skills", "proj-skill", "SKILL.md"), "---\nname: proj-skill\ndescription: Project skill.\n---\nProject body.\n", "utf8"),
+        writeFile(join(appDir, ".agents", "personas", "proj-persona", "PERSONA.md"), "---\nname: proj-persona\ndescription: Project persona.\n---\nProject persona body.\n", "utf8"),
+        writeFile(join(appDir, ".agents", ".env"), "PROJECT_ENV_MARKER=from-project\n", "utf8"),
+        writeFile(join(appDir, "AGENTS.md"), "APP_PROJECT_POLICY_MARKER\n", "utf8"),
+        writeFile(join(wideDir, "AGENTS.md"), "WIDE_PROJECT_POLICY_MARKER\n", "utf8"),
+    ]);
+
+    const prevRoots = process.env.PLURNK_SERVICE_ROOTS;
+    const prevPolicy = process.env.PLURNK_SERVICE_POLICY;
+    const prevClientCfg = process.env.PLURNK_SERVICE_CLIENT_CONFIG;
+    process.env.PLURNK_SERVICE_ROOTS = "project,plurnk,global";
+    delete process.env.PLURNK_SERVICE_POLICY;
+    process.env.PLURNK_SERVICE_CLIENT_CONFIG = "PLURNK_SERVICE_ROOTS";
+    t.after(() => {
+        if (prevRoots === undefined) delete process.env.PLURNK_SERVICE_ROOTS;
+        else process.env.PLURNK_SERVICE_ROOTS = prevRoots;
+        if (prevPolicy === undefined) delete process.env.PLURNK_SERVICE_POLICY;
+        else process.env.PLURNK_SERVICE_POLICY = prevPolicy;
+        if (prevClientCfg === undefined) delete process.env.PLURNK_SERVICE_CLIENT_CONFIG;
+        else process.env.PLURNK_SERVICE_CLIENT_CONFIG = prevClientCfg;
+    });
+
+    const provider = new Mock({
+        contextWindow: 128_000,
+        responses: [
+            mcpMockTurn(`await plurnk.done({ text: "app turn complete" });`),
+            mcpMockTurn(`await plurnk.done({ text: "wide turn complete" });`),
+        ],
+    });
+
+    const hostPaths = new HostPaths({
+        home: homeDir,
+        env: {
+            HOME: homeDir,
+            XDG_CONFIG_HOME: configHome,
+            XDG_STATE_HOME: stateHome,
+            XDG_DATA_HOME: dataHome,
+            XDG_CACHE_HOME: cacheHome,
+        },
+    });
+    const dbPath = join(dataHome, "plurnk", "plurnk.db");
+    await mkdir(join(dataHome, "plurnk"), { recursive: true });
+    const db = await openMigrated(dbPath);
+    const daemon = new Daemon({
+        db,
+        dbPath,
+        hostPaths,
+        provider,
+        nodeModulesPath: resolvePath("..", "node_modules"),
+    });
+    await daemon.start();
+    try {
+        const ws = await connect({ daemon });
+        const appWs = await daemon.createWorkspace({
+            name: "isolated-app",
+            projectRoot: appDir,
+            config: { PLURNK_SERVICE_ROOTS: "project" },
+        });
+        const wideWs = await daemon.createWorkspace({
+            name: "wide-ws",
+            projectRoot: wideDir,
+        });
+
+        const appPersonas = await daemon.listPersonas({ workspaceId: appWs.workspaceId });
+        assert.deepEqual(appPersonas.map((p) => p.name), ["proj-persona"]);
+        const widePersonas = await daemon.listPersonas({ workspaceId: wideWs.workspaceId });
+        assert.deepEqual(widePersonas.map((p) => p.name), ["global-persona"]);
+
+        const appSkills = await daemon.invokeModuleAction(
+            "workspace.skills.list",
+            {},
+            { scope: "workspace", workspaceId: appWs.workspaceId },
+        ) as { definitions: Array<{ alias: string }> };
+        assert.deepEqual(
+            appSkills.definitions.map((s) => s.alias).filter((a) => a !== "plurnk"),
+            ["proj-skill"],
+        );
+
+        const appEnv = await daemon.invokeModuleAction(
+            "workspace.env.list",
+            {},
+            { scope: "workspace", workspaceId: appWs.workspaceId },
+        ) as { definitions: Array<{ alias: string }> };
+        const appEnvNames = new Set(appEnv.definitions.map((e) => e.alias));
+        assert.equal(appEnvNames.has("PROJECT_ENV_MARKER"), true);
+        assert.equal(appEnvNames.has("GLOBAL_ENV_MARKER"), false);
+        assert.equal(appEnvNames.has("CONFIG_ROOT_ENV_MARKER"), false);
+
+        const wideEnv = await daemon.invokeModuleAction(
+            "workspace.env.list",
+            {},
+            { scope: "workspace", workspaceId: wideWs.workspaceId },
+        ) as { definitions: Array<{ alias: string }> };
+        const wideEnvNames = new Set(wideEnv.definitions.map((e) => e.alias));
+        assert.equal(wideEnvNames.has("GLOBAL_ENV_MARKER"), true);
+        assert.equal(wideEnvNames.has("CONFIG_ROOT_ENV_MARKER"), true);
+
+        await rpcCall(ws, 1, "workspace.attach", { workspaceId: appWs.workspaceId });
+        const appSession = await daemon.createSession({ workspaceId: appWs.workspaceId, name: "app-main" });
+        await runLoopToTerminal(ws, 2, {
+            workspaceId: appWs.workspaceId,
+            sessionId: appSession.sessionId,
+            prompt: "verify isolated system policy",
+        });
+
+        await rpcCall(ws, 3, "workspace.attach", { workspaceId: wideWs.workspaceId });
+        const wideSession = await daemon.createSession({ workspaceId: wideWs.workspaceId, name: "wide-main" });
+        await runLoopToTerminal(ws, 4, {
+            workspaceId: wideWs.workspaceId,
+            sessionId: wideSession.sessionId,
+            prompt: "verify wide system policy",
+        });
+
+        const systemTextOf = (reqIdx: number): string =>
+            (provider.received[reqIdx] ?? [])
+                .filter((m) => m.role === "system")
+                .map(chatMessageText)
+                .join("\n");
+        const appSys = systemTextOf(0);
+        assert.match(appSys, /APP_PROJECT_POLICY_MARKER/u);
+        assert.doesNotMatch(appSys, /GLOBAL_POLICY_MARKER/u);
+        assert.doesNotMatch(appSys, /PLURNK_POLICY_MARKER/u);
+
+        const wideSys = systemTextOf(1);
+        assert.match(wideSys, /WIDE_PROJECT_POLICY_MARKER/u);
+        assert.match(wideSys, /GLOBAL_POLICY_MARKER/u);
+        assert.match(wideSys, /PLURNK_POLICY_MARKER/u);
+
+        // Setting PLURNK_SERVICE_ROOTS="none" normalizes to "" and refreshes resident workspace Functionality immediately
+        const setNone = await daemon.invokeModuleAction(
+            "workspace.config.set",
+            { key: "PLURNK_SERVICE_ROOTS", value: "none" },
+            { scope: "workspace", workspaceId: appWs.workspaceId },
+        ) as { entry?: { value: string } };
+        assert.equal(setNone.entry?.value, "");
+        const appSkillsAfterNone = await daemon.invokeModuleAction(
+            "workspace.skills.list",
+            {},
+            { scope: "workspace", workspaceId: appWs.workspaceId },
+        ) as { definitions: Array<{ alias: string }> };
+        assert.deepEqual(
+            appSkillsAfterNone.definitions.map((s) => s.alias).filter((a) => a !== "plurnk"),
+            [],
+        );
+
+        // Tightening outer service ceiling to "project,plurnk" prevents workspace from widening back to "global"
+        await daemon.invokeModuleAction(
+            "service.config.set",
+            { key: "PLURNK_SERVICE_ROOTS", value: "project,plurnk" },
+            { scope: "daemon" },
+        );
+        const clamped = await daemon.invokeModuleAction(
+            "workspace.config.set",
+            { key: "PLURNK_SERVICE_ROOTS", value: "project,global" },
+            { scope: "workspace", workspaceId: appWs.workspaceId },
+        ) as { entry?: { value: string } };
+        assert.equal(clamped.entry?.value, "project");
+        ws.close();
+    } finally {
+        await daemon.stop();
+        await db.close();
     }
 });

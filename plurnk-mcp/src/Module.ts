@@ -557,6 +557,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             seam,
             openWork: this.#openWork,
             workspacePaths: (workspaceId) => this.#paths(workspaceId),
+            ...(this.#servicePaths === undefined ? {} : { servicePaths: this.#servicePaths }),
         });
     }
 

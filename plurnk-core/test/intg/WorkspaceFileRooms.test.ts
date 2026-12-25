@@ -70,6 +70,7 @@ const connectMockYjsPeer = async (
         readonly path: string;
         readonly actor?: string;
         readonly authenticated?: boolean;
+        readonly isFullWorkspaceAuthority?: boolean;
     },
 ) => {
     const doc = new Y.Doc();
@@ -112,6 +113,7 @@ const connectMockYjsPeer = async (
         path: args.path,
         ...(args.actor !== undefined ? { actor: args.actor } : {}),
         ...(args.authenticated !== undefined ? { authenticated: args.authenticated } : {}),
+        ...(args.isFullWorkspaceAuthority !== undefined ? { isFullWorkspaceAuthority: args.isFullWorkspaceAuthority } : {}),
         peer: {
             sendBinary: (frame) => {
                 if (sessionRef === null) pendingInbound.push(frame);
@@ -474,6 +476,84 @@ test("{§workspace-files} live rooms surface 507 quota-exceeded on flush without
                 await rejoined.disconnect();
             },
         );
+    } finally {
+        await daemon?.stop();
+        await db?.close();
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("{§workspace-files} {§session-capability-scope} openWorkspaceFileLiveSession refuses non-acp peers on AGENTS.md and .agents/** with 403 insufficient-scope even when an acp steward room is already open", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "plurnk-room-guard-"));
+    const repoRoot = join(dir, "repo");
+    const hostRoot = join(dir, "host");
+    let db: Db | null = null;
+    let daemon: Daemon | null = null;
+    try {
+        await initGitRepo(repoRoot, {
+            "AGENTS.md": "# Steward Policy\n",
+            ".agents/mcp.json": '{"mcpServers":{}}\n',
+            "notes.md": "collaborative\n",
+        });
+        await mkdir(join(hostRoot, "data"), { recursive: true });
+        await mkdir(join(hostRoot, "state"), { recursive: true });
+        await mkdir(join(hostRoot, "cache"), { recursive: true });
+        await mkdir(join(hostRoot, "config"), { recursive: true });
+        const dbPath = join(hostRoot, "data", "plurnk.db");
+        db = await openMigrated(dbPath);
+        const wsId = await insertWorkspace(db, "room-guard");
+        await rootWorkspace(db, wsId, repoRoot);
+        daemon = new Daemon({
+            db,
+            dbPath,
+            provider: null,
+            hostPaths: new HostPaths({
+                home: hostRoot,
+                env: {
+                    XDG_CONFIG_HOME: join(hostRoot, "config"),
+                    XDG_DATA_HOME: join(hostRoot, "data"),
+                    XDG_STATE_HOME: join(hostRoot, "state"),
+                    XDG_CACHE_HOME: join(hostRoot, "cache"),
+                },
+            }),
+        });
+        await daemon.start();
+
+        const stewardPeer = await connectMockYjsPeer(daemon, {
+            workspaceId: wsId,
+            path: "AGENTS.md",
+            actor: "steward",
+            isFullWorkspaceAuthority: true,
+        });
+
+        for (const protectedPath of ["AGENTS.md", ".agents/mcp.json"]) {
+            await assert.rejects(
+                () =>
+                    connectMockYjsPeer(daemon!, {
+                        workspaceId: wsId,
+                        path: protectedPath,
+                        actor: "collab",
+                        isFullWorkspaceAuthority: false,
+                    }),
+                (cause: unknown) => {
+                    const prob = Problems.fromError(cause);
+                    assert.equal(prob?.status, 403);
+                    assert.match(prob?.type ?? "", /insufficient-scope$/u);
+                    assert.equal(prob?.requiredScope, `acp:${wsId}`);
+                    return true;
+                },
+            );
+        }
+
+        const notesPeer = await connectMockYjsPeer(daemon, {
+            workspaceId: wsId,
+            path: "notes.md",
+            actor: "collab",
+            isFullWorkspaceAuthority: false,
+        });
+        assert.equal(notesPeer.ytext.toJSON(), "collaborative");
+        await notesPeer.disconnect();
+        await stewardPeer.disconnect();
     } finally {
         await daemon?.stop();
         await db?.close();

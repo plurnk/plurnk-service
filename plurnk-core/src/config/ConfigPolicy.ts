@@ -20,6 +20,7 @@ import {
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import { providerCoordinateEnvNames } from "@plurnk/plurnk-models";
+import { AGENT_ROOT_SCOPES, composeAgentRootsCeiling, parseAgentRootScopesCsv } from "./AgentRoots.ts";
 import ExecEnv from "./exec-env.ts";
 import FileCreationPolicy, { FILE_CREATE_SCOPES, type FileCreateScope } from "./file-creation-policy.ts";
 import OperatorConfig from "./OperatorConfig.ts";
@@ -74,7 +75,6 @@ const HOST_CONFINEMENT_EXACT = new Set<string>([
     "PLURNK_SERVICE_EXEC_CONCURRENCY",
     "PLURNK_SERVICE_SHARE_FOLDER",
     "PLURNK_SERVICE_UPDATEABLE",
-    "PLURNK_SERVICE_ROOTS",
     "PLURNK_SERVICE_POLICY",
     "PLURNK_SERVICE_NOTIFICATIONS_ALLOW_ORIGIN",
     "PLURNK_SERVICE_IDLE_EXIT_SEC",
@@ -113,6 +113,7 @@ const WORKSPACE_KEYS = new Set<string>([
     "PLURNK_SERVICE_NOTE_REASONING_TOKENS",
     "PLURNK_SERVICE_GIT_ALLOWED",
     "PLURNK_SERVICE_FILE_CREATE_SCOPE",
+    "PLURNK_SERVICE_ROOTS",
     "PLURNK_SERVICE_PROPOSALS",
     "PLURNK_MODEL",
     "PLURNK_MODEL_CHILD",
@@ -137,6 +138,7 @@ const CEILING_KEYS = new Set<string>([
     "PLURNK_SERVICE_GIT_ALLOWED",
     "PLURNK_MEMBERS_AUTO_ADD",
     "PLURNK_SERVICE_FILE_CREATE_SCOPE",
+    "PLURNK_SERVICE_ROOTS",
     "PLURNK_SERVICE_MAX_COMMANDS",
     "PLURNK_SERVICE_MAX_TURNS",
     "PLURNK_SERVICE_READ_MAX_TOKENS",
@@ -573,6 +575,19 @@ export default class ConfigPolicy {
         if (key === "PLURNK_SERVICE_PROPOSALS") {
             return ConfigPolicy.validateProposalPolicy(value);
         }
+        if (key === "PLURNK_SERVICE_ROOTS") {
+            try {
+                const parsed = parseAgentRootScopesCsv(value);
+                return AGENT_ROOT_SCOPES.filter((scope) => parsed.has(scope)).join(",");
+            } catch (cause) {
+                throw failConfig(
+                    400,
+                    "config-value-invalid",
+                    cause instanceof Error ? cause.message : `PLURNK_SERVICE_ROOTS must be a comma-separated subset of ${AGENT_ROOT_SCOPES.join(", ")}.`,
+                    { key: "PLURNK_SERVICE_ROOTS", allowedValues: [...AGENT_ROOT_SCOPES] },
+                );
+            }
+        }
         if (key === "PLURNK_SESSION_VISIBILITY") {
             return ConfigPolicy.validateSessionVisibility(value);
         }
@@ -714,6 +729,8 @@ export default class ConfigPolicy {
                 return isFileCreateScope(outerValue) && isFileCreateScope(innerValue)
                     ? FileCreationPolicy.effective(outerValue, innerValue)
                     : outerValue;
+            case "PLURNK_SERVICE_ROOTS":
+                return composeAgentRootsCeiling(outerValue, innerValue);
             case "PLURNK_SERVICE_MAX_COMMANDS":
             case "PLURNK_SERVICE_MAX_TURNS":
             case "PLURNK_SERVICE_READ_MAX_TOKENS":

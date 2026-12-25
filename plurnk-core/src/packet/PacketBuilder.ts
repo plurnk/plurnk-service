@@ -11,7 +11,8 @@ import { renderAddress } from "../sql/plurnk-uri.ts";
 import { contentWeight } from "../sql/content-weight.ts";
 import FunctionalityManager, { plurnkRuntimeDecl } from "../teaching/FunctionalityManager.ts";
 import PlurnkSkill from "../teaching/PlurnkSkill.ts";
-import { readGlobalAgents, readGlobalLocalAgents, readSystemPolicy } from "./packet-inject.ts";
+import { isRootScopeAdmitted, readGlobalAgents, readGlobalLocalAgents, readSystemPolicy } from "./packet-inject.ts";
+import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { PacketSectionDraft } from "@plurnk/plurnk-schemes";
@@ -20,7 +21,6 @@ import AmbientMembers, { AUTO_ADD_KEY } from "../schemes/AmbientMembers.ts";
 import GitMembership from "../schemes/git-membership.ts";
 import { effectiveMembersRuleCount } from "../schemes/members-rules.ts";
 import ProjectRootPolicy from "../config/ProjectRootPolicy.ts";
-import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 // Shared module imported by both Engine and the digest, so wire
 // projection and digest projection are structurally one function — no
 // drift between wire and digest possible.
@@ -286,7 +286,8 @@ export default class PacketBuilder {
         // {§packet-assembly} {§persona-discovery} — global AGENTS(.local).md (or PLURNK_SERVICE_POLICY),
         // project-root AGENTS(.local).md, active session persona body, and session://<session>/AGENTS.md
         // ride the `system-policy` packet section in order.
-        const globalPolicy = await readSystemPolicy(this.#hostPaths);
+        const wsEnv = await WorkspaceConfig.resolve(this.#db, workspaceId);
+        const globalPolicy = await readSystemPolicy(this.#hostPaths, wsEnv);
         const sessionMeta = await this.#db.envelope_get_session_by_id.get<{ persona: string | null }>({ id: sessionId });
         const boundPersona = typeof sessionMeta?.persona === "string" && sessionMeta.persona.length > 0 && this.#resolvePersona !== undefined
             ? await this.#resolvePersona(workspaceId, sessionMeta.persona)
@@ -294,6 +295,7 @@ export default class PacketBuilder {
         const policyRows = await this.#db.engine_packet_policy_entries.all<{
             scheme: string; pathname: string; project_root: string; content: string | null;
         }>({ workspace_id: workspaceId, session_name: sessionName });
+        const includeProjectPolicy = isRootScopeAdmitted(wsEnv, "project");
         const projectPolicies: string[] = [];
         const sessionPolicies: string[] = [];
         for (const row of policyRows) {
@@ -302,6 +304,7 @@ export default class PacketBuilder {
                 if (text.length > 0) sessionPolicies.push(text);
                 continue;
             }
+            if (!includeProjectPolicy) continue;
             if (row.content !== null) {
                 const text = row.content.trim();
                 if (text.length > 0) projectPolicies.push(text);
@@ -663,9 +666,10 @@ export default class PacketBuilder {
                 pathname: `/${name}.md`,
                 content,
             }));
+        const wsEnv = await WorkspaceConfig.resolve(this.#db, workspaceId);
         const [globalAgents, globalLocalAgents] = await Promise.all([
-            readGlobalAgents(this.#hostPaths),
-            readGlobalLocalAgents(this.#hostPaths),
+            readGlobalAgents(this.#hostPaths, wsEnv),
+            readGlobalLocalAgents(this.#hostPaths, wsEnv),
         ]);
         if (globalAgents !== null) {
             out.push({ scheme: "plurnk", pathname: "/AGENTS.md", content: globalAgents });

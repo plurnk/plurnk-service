@@ -2959,3 +2959,118 @@ test("{§mcp-http-server} {§session-capability-scope} symbolic workspace tokens
         true,
     );
 });
+
+test("{§mcp-http-server} {§session-capability-scope} entries:read:<workspace> exposes workspace:/// Extended Storage resources and attachments on /mcp/<workspace> without disclosing or falling back to host-disk workspace files", async (t) => {
+    const h = await createHarness(t, {
+        initialWorkspaces: [{ id: 1, name: "gookie", archived: false }],
+        initialSessions: [
+            { workspaceId: 1, id: 1, name: "_plurnk", origin: "_plurnk" },
+            { workspaceId: 1, id: 2, name: "worker", origin: "model", capabilityScope: ["entries:read"] },
+        ],
+        entries: {
+            "workspace:///board.json": {
+                entryId: 1,
+                target: "workspace:///board.json",
+                channels: {
+                    body: makeChannel('{"score":10}', "static", "application/json"),
+                },
+            },
+        },
+        workspaceFiles: {
+            1: {
+                "secret.env": { content: "HOST_SECRET=1\n", mimetype: "text/plain" },
+            },
+        },
+        auth: {
+            scopesSupported: ["acp", "session", "actor", "files:read", "files:write", "entries:read", "entries:write"],
+            tokens: {
+                "tok-entries-gookie": { subject: "alice", scopes: ["entries:read:gookie"] },
+                "tok-sess-entries": { subject: "bob", scopes: ["session:gookie", "entries:read:gookie"] },
+                "tok-files-gookie": { subject: "carol", scopes: ["files:read:gookie"] },
+            },
+        },
+        onRunLoop: (req, helpers) => {
+            queueMicrotask(() => {
+                helpers.completeDone({
+                    workspaceId: req.workspaceId,
+                    sessionId: req.sessionId,
+                    loopId: req.loopId,
+                    keyPath: req.keyPath,
+                    text: `openPaths:${req.openPaths.join(",")}`,
+                });
+            });
+        },
+    });
+
+    // 1. entries:read:gookie lists and reads workspace:///board.json, omits tools, and never exposes or falls back to host-disk secret.env
+    const entriesClient = new Client({ name: "entries-only", version: "1.0.0" });
+    await entriesClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/gookie`), {
+            requestInit: { headers: { authorization: "Bearer tok-entries-gookie" } },
+        }),
+    );
+    t.after(() => entriesClient.close());
+    assert.deepEqual((await entriesClient.listTools()).tools, []);
+    const entriesResources = await entriesClient.listResources();
+    assert.deepEqual(
+        entriesResources.resources.map((r) => r.uri),
+        ["workspace:///board.json"],
+    );
+    const boardRead = await entriesClient.readResource({ uri: "workspace:///board.json" });
+    assert.equal(
+        (boardRead.contents[0] as { text?: string } | undefined)?.text,
+        '{"score":10}',
+    );
+    await assert.rejects(
+        () => entriesClient.readResource({ uri: "workspace:///secret.env" }),
+        (err: unknown) => err instanceof ResourceNotFoundError,
+    );
+
+    // 2. session:gookie + entries:read:gookie can attach workspace:///board.json on send, while host-disk secret.env attachments reject
+    const sessEntriesClient = new Client({ name: "sess-entries", version: "1.0.0" });
+    await sessEntriesClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/gookie/worker`), {
+            requestInit: { headers: { authorization: "Bearer tok-sess-entries" } },
+        }),
+    );
+    t.after(() => sessEntriesClient.close());
+    const okSend = await sessEntriesClient.callTool({
+        name: "send",
+        arguments: {
+            text: "check board",
+            attachments: ["workspace:///board.json"],
+        },
+    });
+    assert.notEqual(okSend.isError, true);
+    assert.match(JSON.stringify(okSend.content), /openPaths:workspace:\/\/\/board\.json/u);
+
+    for (const forbiddenAttachment of ["secret.env", "workspace:///secret.env"]) {
+        const badSend = await sessEntriesClient.callTool({
+            name: "send",
+            arguments: {
+                text: "exfil host file",
+                attachments: [forbiddenAttachment],
+            },
+        });
+        assert.equal(badSend.isError, true, `expected ${forbiddenAttachment} to be rejected without files:read`);
+    }
+
+    // 3. files:read:gookie (which implies entries:read:gookie) lists and reads BOTH workspace:///board.json and host-disk secret.env
+    const filesClient = new Client({ name: "files-reader", version: "1.0.0" });
+    await filesClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/gookie`), {
+            requestInit: { headers: { authorization: "Bearer tok-files-gookie" } },
+        }),
+    );
+    t.after(() => filesClient.close());
+    const filesResources = await filesClient.listResources();
+    assert.deepEqual(
+        filesResources.resources.map((r) => r.uri),
+        ["workspace:///board.json", "workspace:///secret.env"],
+    );
+    const hostSecretRead = await filesClient.readResource({ uri: "workspace:///secret.env" });
+    assert.equal(
+        (hostSecretRead.contents[0] as { text?: string } | undefined)?.text,
+        "HOST_SECRET=1\n",
+    );
+});

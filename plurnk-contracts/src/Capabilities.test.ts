@@ -5,18 +5,22 @@ import {
     attenuatePrincipalScopes,
     configuredCapabilityScopes,
     deriveWorkspaceSessionCapabilityScope,
+    effectiveWorkspaceEntryAccess,
     effectiveWorkspaceFileAccess,
     effectiveWorkspaceScheduleAccess,
     evaluatePrincipalCapabilities,
+    globalEntriesAccessCeiling,
     globalScheduleAccessCeiling,
     hasAnyActorAccess,
     hasAnySessionAccess,
+    hasAnyWorkspaceEntryGrant,
     hasConfiguredCapabilityScopes,
     hasWorkspaceParticipantAccess,
     hasWorkspaceSessionAccess,
     intersectSessionCapabilityScopes,
     isCapabilityNamespaceScope,
     isMalformedCapabilityScope,
+    isProtectedControlPlaneFilePath,
     isSessionCapabilitySubset,
     isWorkspaceActorOnlyPrincipal,
     isWorkspaceFullAuthority,
@@ -24,6 +28,7 @@ import {
     hasAnyWorkspaceFileGrant,
     isAllowedFilesOnlyAcpAction,
     listGrantedWorkspaceCapabilities,
+    listGrantedWorkspaceEntryCapabilities,
     listGrantedWorkspaceFileCapabilities,
     listGrantedWorkspaceScheduleCapabilities,
     normalizeSessionCapabilityScope,
@@ -35,6 +40,7 @@ import {
     satisfiesCapabilityScope,
     serializeSessionCapabilityScope,
     sessionAllowsAnyMcpToolOnServer,
+    sessionAllowsEntries,
     sessionAllowsFiles,
     sessionAllowsHostExec,
     sessionAllowsMcpServer,
@@ -700,5 +706,118 @@ test("{§credential-authority} {§http-admission} {§session-capability-scope} a
             reason: "capability-attenuation-exceeded",
             exceededScopes: expectedExceeded,
         });
+    }
+});
+
+test("{§session-capability-scope} {§credential-authority} {§workspace-files} entries:read/entries:write sub-lattice and isProtectedControlPlaneFilePath (#1799)", () => {
+    // 1. All 6 canonical (files, entries) session states normalize, meet, and order cleanly.
+    const states: ReadonlyArray<{
+        readonly input: readonly string[];
+        readonly canonical: readonly string[];
+        readonly filesRead: boolean;
+        readonly filesWrite: boolean;
+        readonly entriesRead: boolean;
+        readonly entriesWrite: boolean;
+    }> = [
+        { input: [], canonical: [], filesRead: false, filesWrite: false, entriesRead: false, entriesWrite: false },
+        { input: ["entries:read"], canonical: ["entries:read"], filesRead: false, filesWrite: false, entriesRead: true, entriesWrite: false },
+        { input: ["entries:read", "entries:write"], canonical: ["entries:write"], filesRead: false, filesWrite: false, entriesRead: true, entriesWrite: true },
+        { input: ["files:read", "entries:read"], canonical: ["files:read"], filesRead: true, filesWrite: false, entriesRead: true, entriesWrite: false },
+        { input: ["files:read", "entries:write"], canonical: ["entries:write", "files:read"], filesRead: true, filesWrite: false, entriesRead: true, entriesWrite: true },
+        { input: ["files:write", "entries:write"], canonical: ["files:write"], filesRead: true, filesWrite: true, entriesRead: true, entriesWrite: true },
+    ];
+
+    for (const s of states) {
+        const norm = normalizeSessionCapabilityScope(s.input);
+        assert.deepEqual(norm, { ok: true, scope: s.canonical });
+        assert.equal(sessionAllowsFiles(s.canonical, "read"), s.filesRead);
+        assert.equal(sessionAllowsFiles(s.canonical, "write"), s.filesWrite);
+        assert.equal(sessionAllowsEntries(s.canonical, "read"), s.entriesRead);
+        assert.equal(sessionAllowsEntries(s.canonical, "write"), s.entriesWrite);
+    }
+
+    // Crucial non-linear lattice meet: files:read ⊓ entries:write = entries:read!
+    assert.deepEqual(
+        intersectSessionCapabilityScopes(["files:read"], ["entries:write"]),
+        ["entries:read"],
+    );
+    assert.deepEqual(
+        intersectSessionCapabilityScopes(["files:write"], ["entries:write", "files:read"]),
+        ["entries:write", "files:read"],
+    );
+    assert.equal(isSessionCapabilitySubset(["entries:read"], ["files:read"]), true);
+    assert.equal(isSessionCapabilitySubset(["entries:write"], ["files:read"]), false);
+    assert.equal(isSessionCapabilitySubset(["entries:write"], ["files:write"]), true);
+    assert.equal(isSessionCapabilitySubset(["entries:write", "files:read"], ["files:write"]), true);
+    assert.equal(isSessionCapabilitySubset(["files:read"], ["entries:write"]), false);
+
+    // 2. Principal-level entries:* tokens, workspace resolution, Plurnk-Assume-Scope attenuation, and session ceiling projection.
+    const workspaces = [{ id: 12, name: "funishments" }] as const;
+    const entriesOnly = evaluatePrincipalCapabilities(["session:funishments", "entries:write:funishments", "mcp:coach"]);
+    assert.ok(entriesOnly.ok);
+    assert.equal(effectiveWorkspaceFileAccess(entriesOnly.capabilities, 12, "funishments"), "none");
+    assert.equal(effectiveWorkspaceEntryAccess(entriesOnly.capabilities, 12, "funishments"), "write");
+    assert.equal(globalEntriesAccessCeiling(entriesOnly.capabilities), "write");
+    assert.equal(hasAnyWorkspaceEntryGrant(entriesOnly.capabilities, workspaces), true);
+    assert.deepEqual(listGrantedWorkspaceEntryCapabilities(entriesOnly.capabilities, 12, "funishments"), [
+        "entries:read",
+        "entries:write",
+    ]);
+    assert.equal(satisfiesCapabilityScope(entriesOnly.capabilities, "entries:read:12", workspaces), true);
+    assert.equal(satisfiesCapabilityScope(entriesOnly.capabilities, "entries:write:12", workspaces), true);
+    assert.equal(satisfiesCapabilityScope(entriesOnly.capabilities, "files:read:12", workspaces), false);
+    assert.deepEqual(deriveWorkspaceSessionCapabilityScope(entriesOnly.capabilities, 12, "funishments"), {
+        allowed: true,
+        scope: ["entries:write", "mcp:coach"],
+    });
+    assert.deepEqual(listGrantedWorkspaceCapabilities(entriesOnly.capabilities, 12, { workspaceName: "funishments" }), [
+        "session",
+        "actor",
+        "entries:read",
+        "entries:write",
+    ]);
+
+    const filesWritePrincipal = evaluatePrincipalCapabilities(["files:write:funishments"]);
+    assert.ok(filesWritePrincipal.ok);
+    assert.equal(satisfiesCapabilityScope(filesWritePrincipal.capabilities, "entries:write:12", workspaces), true);
+    const narrowedToEntries = attenuatePrincipalScopes(filesWritePrincipal.capabilities, "entries:write:funishments", workspaces);
+    assert.equal(narrowedToEntries.ok, true);
+    if (narrowedToEntries.ok) {
+        assert.equal(effectiveWorkspaceFileAccess(narrowedToEntries.capabilities, 12, "funishments"), "none");
+        assert.equal(effectiveWorkspaceEntryAccess(narrowedToEntries.capabilities, 12, "funishments"), "write");
+    }
+
+    // 3. Protected control-plane file paths (case-insensitive against APFS/NTFS case-folding).
+    for (const protectedPath of [
+        ".agents",
+        ".agents/mcp.json",
+        ".agents/mcp.d/shell.json",
+        ".agents/personas/coach/PERSONA.md",
+        ".agents/skills/foo/SKILL.md",
+        ".agents/.env",
+        "./.Agents/MCP.json",
+        ".git",
+        ".git/config",
+        ".GIT/hooks/pre-commit",
+        "submodules/foo/.git/config",
+        "AGENTS.md",
+        "AGENTS.local.md",
+        "agents.md",
+        "packages/core/AGENTS.md",
+        "packages/core/agents.local.md",
+    ]) {
+        assert.equal(isProtectedControlPlaneFilePath(protectedPath), true, protectedPath);
+    }
+    for (const ordinaryPath of [
+        "",
+        "README.md",
+        "src/agents.ts",
+        "docs/AGENTS-guide.md",
+        "src/.agents-notes.md",
+        ".github/workflows/ci.yml",
+        ".gitignore",
+        ".gitattributes",
+    ]) {
+        assert.equal(isProtectedControlPlaneFilePath(ordinaryPath), false, ordinaryPath);
     }
 });

@@ -17,6 +17,7 @@ import {
     Problems,
     createInsufficientScopeRefusal,
     deriveWorkspaceSessionCapabilityScope,
+    effectiveWorkspaceEntryAccess,
     effectiveWorkspaceFileAccess,
     evaluatePrincipalCapabilities,
     extractExteriorActorId,
@@ -32,7 +33,7 @@ import {
     projectAdmissionSubject,
     resolvePublicOrigin,
     satisfiesCapabilityScope,
-    sessionAllowsFiles,
+    sessionAllowsEntries,
     type AdmittedBearerIdentity,
     type ApplicationSessionProjection,
     type BearerAdmission,
@@ -545,6 +546,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             const wsScope = workspaceScopeTarget(ws.id, ws.name);
             if (
                 hasWorkspaceParticipantAccess(evaluated.capabilities, wsScope) ||
+                effectiveWorkspaceEntryAccess(evaluated.capabilities, wsScope) !== "none" ||
                 (ws.projectRoot === null &&
                     effectiveWorkspaceFileAccess(evaluated.capabilities, wsScope) !== "none")
             ) {
@@ -924,22 +926,26 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                         ? effectiveWorkspaceFileAccess(caps, wsTarget) !== "none"
                         : granted !== null &&
                           satisfiesCapabilityScope(caps, `files:read:${workspaceId}`, granted);
+                const hasEntriesRead =
+                    effectiveWorkspaceEntryAccess(caps, wsTarget) !== "none" ||
+                    (granted !== null &&
+                        satisfiesCapabilityScope(caps, `entries:read:${workspaceId}`, granted));
                 const hasSession = hasWorkspaceSessionAccess(caps, wsTarget);
                 const hasParticipant = hasWorkspaceParticipantAccess(caps, wsTarget);
 
                 if (scheme === "workspace") {
-                    if (!hasSession && !hasFilesRead) {
-                        rejectInsufficientScope([`files:read:${workspaceId}`]);
+                    if (!hasSession && !hasEntriesRead) {
+                        rejectInsufficientScope([`entries:read:${workspaceId}`]);
                         return;
                     }
-                    if (hasSession && !hasFilesRead && resolvedSession !== null) {
+                    if (hasSession && !hasEntriesRead && resolvedSession !== null) {
                         const derived = deriveWorkspaceSessionCapabilityScope(caps, wsTarget);
                         if (
                             !derived.allowed ||
                             !isSessionCapabilitySubset(resolvedSession.capabilityScope ?? null, derived.scope) ||
-                            !sessionAllowsFiles(resolvedSession.capabilityScope ?? null, "read")
+                            !sessionAllowsEntries(resolvedSession.capabilityScope ?? null, "read")
                         ) {
-                            rejectInsufficientScope([`files:read:${workspaceId}`]);
+                            rejectInsufficientScope([`entries:read:${workspaceId}`]);
                             return;
                         }
                     }
@@ -1223,20 +1229,19 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         if (!isWsFullAuth) {
             if (!evaluated.ok) {
                 rejectInsufficientScope([
-                    scheme === "workspace" ? `files:write:${workspaceId}` : `acp:${workspaceId}`,
+                    scheme === "workspace" ? `entries:write:${workspaceId}` : `acp:${workspaceId}`,
                 ]);
                 return;
             }
             const caps = evaluated.capabilities;
-            const hasFilesWrite =
-                projectRoot === null
-                    ? effectiveWorkspaceFileAccess(caps, wsTarget) === "write"
-                    : granted !== null &&
-                      satisfiesCapabilityScope(caps, `files:write:${workspaceId}`, granted);
+            const hasEntriesWrite =
+                effectiveWorkspaceEntryAccess(caps, wsTarget) === "write" ||
+                (granted !== null &&
+                    satisfiesCapabilityScope(caps, `entries:write:${workspaceId}`, granted));
             const hasSession = hasWorkspaceSessionAccess(caps, wsTarget);
 
             if (scheme === "workspace") {
-                if (hasSession && !hasFilesWrite) {
+                if (hasSession && !hasEntriesWrite) {
                     const derived = deriveWorkspaceSessionCapabilityScope(caps, wsTarget);
                     const allowedBySession =
                         derived.allowed &&
@@ -1244,14 +1249,14 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                             ? isSessionCapabilitySubset(
                                   resolvedSession.capabilityScope ?? null,
                                   derived.scope,
-                              ) && sessionAllowsFiles(resolvedSession.capabilityScope ?? null, "write")
-                            : sessionAllowsFiles(derived.scope, "write"));
+                              ) && sessionAllowsEntries(resolvedSession.capabilityScope ?? null, "write")
+                            : sessionAllowsEntries(derived.scope, "write"));
                     if (!allowedBySession) {
-                        rejectInsufficientScope([`files:write:${workspaceId}`]);
+                        rejectInsufficientScope([`entries:write:${workspaceId}`]);
                         return;
                     }
-                } else if (!hasFilesWrite) {
-                    rejectInsufficientScope([`files:write:${workspaceId}`]);
+                } else if (!hasEntriesWrite) {
+                    rejectInsufficientScope([`entries:write:${workspaceId}`]);
                     return;
                 }
             } else {
@@ -1615,6 +1620,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
 
         if ((isFileDownload || isFileUpload) && filesMatch !== null) {
             const workspaceId = Number(filesMatch[1]);
+            let isWsFullAuth = fullAuthority;
             if (!fullAuthority) {
                 const granted = await this.#seam.listWorkspaces({ scopes: admission.scopes });
                 const matchedWs = granted.find((w) => w.id === workspaceId);
@@ -1631,6 +1637,12 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     );
                     return;
                 }
+                isWsFullAuth =
+                    evaluated.ok &&
+                    isWorkspaceFullAuthority(
+                        evaluated.capabilities,
+                        workspaceScopeTarget(matchedWs.id, matchedWs.name),
+                    );
                 const requiredFileScope = isFileUpload ? `files:write:${workspaceId}` : `files:read:${workspaceId}`;
                 if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredFileScope, granted)) {
                     if (
@@ -1683,6 +1695,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     workspaceId,
                     url,
                     fileActor,
+                    isWsFullAuth,
+                    this.#httpOrigin(req),
                 );
             }
             return;
@@ -2090,9 +2104,11 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             scopesSupported: this.#seam.credentials.face()?.scopesSupported,
         });
         const fullAuthority = evaluated.ok && (evaluated.capabilities.acp || evaluated.capabilities.fullAuthority);
+        let isWsFullAuth = fullAuthority;
         if (!fullAuthority) {
             const granted = await this.#seam.listWorkspaces({ scopes: admission.scopes });
-            if (!granted.some((w) => w.id === workspaceId)) {
+            const matchedWs = granted.find((w) => w.id === workspaceId);
+            if (matchedWs === undefined) {
                 writeSocketProblem(
                     socket,
                     Problems.create(
@@ -2105,6 +2121,12 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 );
                 return;
             }
+            isWsFullAuth =
+                evaluated.ok &&
+                isWorkspaceFullAuthority(
+                    evaluated.capabilities,
+                    workspaceScopeTarget(matchedWs.id, matchedWs.name),
+                );
             const requiredScope = `files:write:${workspaceId}`;
             if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredScope, granted)) {
                 const refusal = createInsufficientScopeRefusal({
@@ -2133,6 +2155,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 path: filePath,
                 ...(actor !== undefined ? { actor } : {}),
                 authenticated: authActive,
+                isFullWorkspaceAuthority: isWsFullAuth,
                 peer: {
                     sendBinary: (frame: Uint8Array) => {
                         if (liveWs === null) {
@@ -2172,6 +2195,18 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 "Failed to open live collaborative file room.",
                 { stage: "upgrade", retryable: false },
             );
+            if (problem.status === 403 && problem.type.endsWith("/insufficient-scope")) {
+                const reqScope = typeof problem.requiredScope === "string" ? problem.requiredScope : `acp:${workspaceId}`;
+                const refusal = createInsufficientScopeRefusal({
+                    domain: "acp:http",
+                    codePrefix: "acp/http",
+                    resourceOrigin: this.#httpOrigin(req),
+                    requiredScopes: [reqScope],
+                    detail: problem.detail,
+                });
+                writeSocketProblem(socket, problem, { "WWW-Authenticate": refusal.challenge });
+                return;
+            }
             writeSocketProblem(socket, problem);
             return;
         }

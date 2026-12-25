@@ -28,6 +28,7 @@ import ExecEnv from "../config/exec-env.ts";
 import Paths from "../Paths.ts";
 import type { Db } from "../sql/Db.ts";
 import { agentRootScopes, workspacePaths } from "../config/AgentRoots.ts";
+import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 
 const ENV_FAMILY = "env";
 // The family's namespace owner — also the key a spawn reads its Session's state under.
@@ -105,19 +106,24 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
         hostPaths?: HostPaths,
     ): Promise<ReadonlyArray<{ readonly alias: string; readonly value: string; readonly source: string }>> {
         let projectRoot: string | null = null;
+        let effectiveEnv: NodeJS.ProcessEnv = environment;
         if (workspaceId !== null) {
             if (db === undefined) return [];
-            const ws = await db.envelope_get_workspace.get<{ project_root: string | null }>({ id: workspaceId });
+            const [ws, resolvedEnv] = await Promise.all([
+                db.envelope_get_workspace.get<{ project_root: string | null }>({ id: workspaceId }),
+                WorkspaceConfig.resolve(db, workspaceId, environment),
+            ]);
             projectRoot = ws?.project_root ?? null;
+            effectiveEnv = resolvedEnv;
         }
         let roots: ReturnType<typeof workspacePaths>["configurationRoots"];
         try {
-            roots = workspacePaths(hostPaths ?? new HostPaths({ env: environment }), projectRoot, environment).configurationRoots;
+            roots = workspacePaths(hostPaths ?? new HostPaths({ env: effectiveEnv }), projectRoot, effectiveEnv).configurationRoots;
         } catch (cause) {
             if (cause instanceof ConfigurationError) return [];
             throw cause;
         }
-        const reserved = ExecEnv.ownSecretTest(environment);
+        const reserved = ExecEnv.ownSecretTest(effectiveEnv);
         const merged = new Map<string, { readonly alias: string; readonly value: string; readonly source: string }>();
         // Apply farthest-to-nearest so `<project>/.agents/.env` overrides `$XDG_CONFIG_HOME/plurnk/env`,
         // which overrides `$XDG_CONFIG_HOME/agents/.env` and `~/.agents/.env`.
@@ -146,9 +152,10 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
         environment: NodeJS.ProcessEnv = process.env,
     ): Promise<EnvDefaultsFile | null> {
         if (db === undefined) return null;
+        const effectiveEnv = await WorkspaceConfig.resolve(db, workspaceId, environment);
         let projectEnabled = false;
         try {
-            projectEnabled = agentRootScopes(environment).has("project");
+            projectEnabled = agentRootScopes(effectiveEnv).has("project");
         } catch (cause) {
             if (cause instanceof ConfigurationError) return null;
             throw cause;

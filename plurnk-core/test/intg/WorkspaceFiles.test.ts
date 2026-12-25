@@ -755,3 +755,88 @@ test("{§workspace-files} directory creation (directory:true) and empty-folder d
         assert.deepEqual(afterPopulate.directories, ["empty-top"]);
     });
 });
+
+test("{§workspace-files} {§session-capability-scope} non-acp isFullWorkspaceAuthority: false callers see writable: false on .agents/** and AGENTS*.md and fail 403 insufficient-scope across write, directory create, move, delete, and upload (including intra-repo symlinks)", async () => {
+    await withWorkspaceDaemon({}, async ({ daemon, sandbox }) => {
+        const repoRoot = join(sandbox, "guarded-repo");
+        await mkdir(repoRoot, { recursive: true });
+        await initGitRepo(repoRoot, {
+            "README.md": "# Guarded Repo\n",
+            "AGENTS.md": "# Protected Policy\n",
+            "AGENTS.local.md": "# Local Protected Policy\n",
+            ".agents/mcp.json": '{"mcpServers":{}}\n',
+        });
+        await symlink(".agents/mcp.json", join(repoRoot, "sneaky-mcp.json"));
+        const { workspaceId } = await daemon.createWorkspace({ name: "guarded-ws", projectRoot: repoRoot });
+        await daemon.invokeModuleAction(
+            "workspace.members.add",
+            { files: ["sneaky-mcp.json"] },
+            { scope: "workspace", workspaceId },
+        );
+
+        const listedRestricted = await daemon.listWorkspaceFiles({
+            workspaceId,
+            isFullWorkspaceAuthority: false,
+        });
+        const byPath = new Map(listedRestricted.items.map((item) => [item.path, item.writable]));
+        assert.equal(byPath.get("README.md"), true);
+        assert.equal(byPath.get("AGENTS.md"), false);
+        assert.equal(byPath.get("AGENTS.local.md"), false);
+        assert.equal(byPath.get(".agents/mcp.json"), false);
+        assert.equal(byPath.get("sneaky-mcp.json"), false);
+
+        const readAgentsRestricted = await daemon.readWorkspaceFile({
+            workspaceId,
+            path: "AGENTS.md",
+            isFullWorkspaceAuthority: false,
+        });
+        assert.equal(readAgentsRestricted.writable, false);
+
+        const readAgentsAdmin = await daemon.readWorkspaceFile({
+            workspaceId,
+            path: "AGENTS.md",
+            isFullWorkspaceAuthority: true,
+        });
+        assert.equal(readAgentsAdmin.writable, true);
+
+        for (const attempt of [
+            () => daemon.writeWorkspaceFile({ workspaceId, path: "AGENTS.md", content: "hijack", isFullWorkspaceAuthority: false }),
+            () => daemon.writeWorkspaceFile({ workspaceId, path: "agents.local.md", content: "hijack", isFullWorkspaceAuthority: false }),
+            () => daemon.writeWorkspaceFile({ workspaceId, path: ".agents/mcp.json", content: "{}", isFullWorkspaceAuthority: false }),
+            () => daemon.writeWorkspaceFile({ workspaceId, path: "sneaky-mcp.json", content: "{}", isFullWorkspaceAuthority: false }),
+            () => daemon.writeWorkspaceFile({ workspaceId, path: ".agents/personas", content: "", directory: true, isFullWorkspaceAuthority: false }),
+            () => daemon.moveWorkspaceFile({ workspaceId, from: "AGENTS.md", to: "moved.md", isFullWorkspaceAuthority: false }),
+            () => daemon.moveWorkspaceFile({ workspaceId, from: "README.md", to: ".agents/hijack.md", isFullWorkspaceAuthority: false }),
+            () => daemon.deleteWorkspaceFile({ workspaceId, path: "AGENTS.md", isFullWorkspaceAuthority: false }),
+            () => daemon.uploadWorkspaceFile({
+                workspaceId,
+                path: ".agents/mcp.json",
+                stream: Readable.from([Buffer.from("{}", "utf8")]),
+                isFullWorkspaceAuthority: false,
+            }),
+        ]) {
+            const prob = await problemOf(attempt());
+            assert.equal(prob.status, 403);
+            assert.match(prob.type, /insufficient-scope$/u);
+            assert.equal(prob.requiredScope, `acp:${workspaceId}`);
+        }
+
+        // Normal member file write succeeds under isFullWorkspaceAuthority: false, and control-plane write succeeds under isFullWorkspaceAuthority: true.
+        const readmeWrite = await daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "README.md",
+            content: "# Updated README\n",
+            isFullWorkspaceAuthority: false,
+        });
+        assert.equal(readmeWrite.path, "README.md");
+
+        const stewardAgentsWrite = await daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "AGENTS.md",
+            content: "# Steward Updated Policy\n",
+            isFullWorkspaceAuthority: true,
+        });
+        assert.equal(stewardAgentsWrite.path, "AGENTS.md");
+        assert.equal(await readFile(join(repoRoot, "AGENTS.md"), "utf8"), "# Steward Updated Policy\n");
+    });
+});

@@ -237,6 +237,9 @@ export interface ModuleSetupSeam {
     readWorkspaceEnvironment(workspaceId: number): Promise<(ambient?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv>;
     // {§execution-output-identity} The same layers with the Session's own overrides on top ({§functionality-coordinator}).
     readSessionEnvironment(workspaceId: number, sessionId: number): Promise<(ambient?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv>;
+    // {§module-seam-slices} {§operator-config-workspace-settings} Read one non-secret workspace-resolved
+    // configuration knob (`host -> service -> workspace` with monotonic ceiling composition).
+    readWorkspaceConfigKey?(workspaceId: number, key: string, baseEnv?: NodeJS.ProcessEnv): Promise<string | undefined>;
     // {§module-seam-slices} The host owns placement; the module owns the contents.
     workspaceStateDirectory(workspaceId: number, namespaceOwner: string): Promise<string>;
     // {§module-seam-slices} Daemon-level operational state directory outside SQLite (`0700`).

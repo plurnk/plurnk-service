@@ -2,6 +2,7 @@
 // Single daemon-side authority evaluator intersecting principal capability scopes with operator confinement.
 
 import {
+    effectiveWorkspaceEntryAccess,
     effectiveWorkspaceFileAccess,
     effectiveWorkspaceScheduleAccess,
     evaluatePrincipalCapabilities,
@@ -15,6 +16,7 @@ import {
     type ApplicationDaemonPolicy,
     type CredentialAuthority,
     type DaemonNotification,
+    type EntryAccessLevel,
     type FileAccessLevel,
     type FunctionalityScope,
     type GrantedWorkspaceCapability,
@@ -52,6 +54,9 @@ const WORKSPACE_LIFECYCLE_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
 
 const FILE_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
     "workspace/file-changed",
+]);
+
+const ENTRY_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
     "workspace/entry-changed",
 ]);
 
@@ -74,6 +79,9 @@ const FAIL_CLOSED_CAPABILITIES: PrincipalCapabilities = {
     filesAll: "none",
     filesByWorkspace: new Map(),
     filesByWorkspaceName: new Map(),
+    entriesAll: "none",
+    entriesByWorkspace: new Map(),
+    entriesByWorkspaceName: new Map(),
     scheduleAll: "none",
     scheduleByWorkspace: new Map(),
     scheduleByWorkspaceName: new Map(),
@@ -235,12 +243,22 @@ export const filterWorkspacesForPrincipal = async <T extends WorkspaceAuthorizat
     for (const ws of workspaces) {
         const target = toWorkspaceScopeTarget(ws);
         const access = await resolvePrincipalWorkspaceFileAccess(capabilities, ws, options);
+        const hasExplicitEntries =
+            capabilities.entriesAll !== "none" ||
+            capabilities.entriesByWorkspace.has(ws.id) ||
+            (ws.name !== undefined && capabilities.entriesByWorkspaceName.has(ws.name));
+        const entryAccess: EntryAccessLevel = hasExplicitEntries
+            ? effectiveWorkspaceEntryAccess(capabilities, target)
+            : access;
         const participantGranted = hasWorkspaceParticipantAccess(capabilities, target);
         const scheduleGranted = effectiveWorkspaceScheduleAccess(capabilities, target) !== "none";
-        if (access === "none" && !participantGranted && !scheduleGranted) continue;
+        if (access === "none" && entryAccess === "none" && !participantGranted && !scheduleGranted) continue;
         out.push({
             ...ws,
-            capabilities: listGrantedWorkspaceCapabilities(capabilities, target, { fileAccess: access }),
+            capabilities: listGrantedWorkspaceCapabilities(capabilities, target, {
+                fileAccess: access,
+                entryAccess,
+            }),
         });
     }
     return out;
@@ -276,6 +294,12 @@ export const isPrincipalNotificationVisible = (
     if (
         FILE_NOTIFICATION_EVENTS.has(notification.event) &&
         effectiveWorkspaceFileAccess(capabilities, target) !== "none"
+    ) {
+        return true;
+    }
+    if (
+        ENTRY_NOTIFICATION_EVENTS.has(notification.event) &&
+        effectiveWorkspaceEntryAccess(capabilities, target) !== "none"
     ) {
         return true;
     }

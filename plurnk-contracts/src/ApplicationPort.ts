@@ -120,6 +120,7 @@ export interface WriteWorkspaceFileArgs {
     readonly expectedRevision?: WorkspaceFileRevision;
     readonly createOnly?: boolean;
     readonly actor?: string;
+    readonly isFullWorkspaceAuthority?: boolean;
 }
 
 /** {§workspace-files} Streamed download descriptor returned by `ApplicationPort.openWorkspaceFileDownload`. */
@@ -609,11 +610,13 @@ export interface ApplicationPort extends HttpHost {
         readonly query?: string;
         readonly offset?: number;
         readonly limit?: number;
+        readonly isFullWorkspaceAuthority?: boolean;
     }): Promise<WorkspaceFilesListResult>;
     /** {§workspace-files} UTF-8 collaborative read of one workspace member file. */
     readWorkspaceFile?(args: {
         readonly workspaceId: number;
         readonly path: string;
+        readonly isFullWorkspaceAuthority?: boolean;
     }): Promise<WorkspaceFileReadResult>;
     /** {§workspace-files} Atomic optimistic-concurrency text write or directory create in a workspace project root. */
     writeWorkspaceFile?(args: WriteWorkspaceFileArgs): Promise<WorkspaceFileWriteResult>;
@@ -624,6 +627,7 @@ export interface ApplicationPort extends HttpHost {
         readonly to: string;
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly actor?: string;
+        readonly isFullWorkspaceAuthority?: boolean;
     }): Promise<WorkspaceFileMoveResult>;
     /** {§workspace-files} Permanently delete a writable workspace member project file (exempt from 507 write gate). */
     deleteWorkspaceFile?(args: {
@@ -631,6 +635,7 @@ export interface ApplicationPort extends HttpHost {
         readonly path: string;
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly actor?: string;
+        readonly isFullWorkspaceAuthority?: boolean;
     }): Promise<WorkspaceFileDeleteResult>;
     /** {§workspace-files} Open a streaming binary download of one workspace member file without session binding. */
     openWorkspaceFileDownload?(args: {
@@ -645,6 +650,7 @@ export interface ApplicationPort extends HttpHost {
         readonly path: string;
         readonly actor?: string;
         readonly authenticated?: boolean;
+        readonly isFullWorkspaceAuthority?: boolean;
         readonly peer: WorkspaceFileLivePeer;
     }): Promise<WorkspaceFileLiveSession>;
     /** {§share} Prepare a consistent WAL-safe whole-database or workspace export archive for streaming download. */
@@ -664,6 +670,7 @@ export interface UploadWorkspaceFileArgs {
     readonly createOnly?: boolean;
     readonly signal?: AbortSignal;
     readonly actor?: string;
+    readonly isFullWorkspaceAuthority?: boolean;
 }
 
 export {

@@ -26,6 +26,7 @@ type HostSeam = ModuleSetupSeam & FunctionalitySeam<Runtime, Facet>;
 type NarrowSetup = Pick<ModuleSetupSeam, "readWorkspaceEnvironment"> & FunctionalitySeam;
 type EntrySetup = Pick<
     ModuleSetupSeam,
+    | "readWorkspaceConfigKey"
     | "readWorkspaceModuleEntry"
     | "listWorkspaceModuleEntries"
     | "writeWorkspaceModuleEntry"

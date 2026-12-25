@@ -4,11 +4,13 @@ import {
     TurnDisposition,
     intersectSessionCapabilityScopes,
     isExecution,
+    isProtectedControlPlaneFilePath,
     isRecord,
     isSessionCapabilitySubset,
     normalizeSessionCapabilityScope,
     parseStoredSessionCapabilityScope,
     sessionAllowsAnyMcpToolOnServer,
+    sessionAllowsEntries,
     sessionAllowsFiles,
     sessionAllowsHostExec,
     sessionAllowsMcpServer,
@@ -21,7 +23,12 @@ import {
     type SessionCapabilityScope,
 } from "@plurnk/plurnk-contracts";
 import { parsePath } from "@plurnk/plurnk-parser";
+import { realpath } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
 import type { Db } from "../sql/Db.ts";
+import FileAddress from "../sql/FileAddress.ts";
+import FileSnapshot from "../sql/FileSnapshot.ts";
+import Namespace from "../sql/namespace.ts";
 import type SchemeRegistry from "../schemes/SchemeRegistry.ts";
 import Results from "../sql/results.ts";
 import { execRouteOf } from "../sql/exec-runtime.ts";
@@ -98,7 +105,7 @@ export default class SessionCapabilities {
             {
                 operation,
                 malformedScopes: [...malformedScopes],
-                recovery: 'Use workspace capability tokens: "acp", "files:read", "files:write", "schedule:read", "schedule:write", "exec[:sh|js|python3]", "mcp[:<server>[:<tool>]]", "net[:read]", or [].',
+                recovery: 'Use workspace capability tokens: "acp", "files:read", "files:write", "entries:read", "entries:write", "schedule:read", "schedule:write", "exec[:sh|js|python3]", "mcp[:<server>[:<tool>]]", "net[:read]", or [].',
                 stage: "dispatch",
                 retryable: false,
             },
@@ -384,7 +391,20 @@ export default class SessionCapabilities {
         const { scope } = effective;
         if (scope === null || target === null) return null;
 
-        if (target.kind === "local" || target.scheme === "file" || target.scheme === "workspace") {
+        if (target.kind === "url" && target.scheme === "workspace") {
+            const required = access === "read" ? "entries:read" : "entries:write";
+            if (!sessionAllowsEntries(scope, access)) {
+                return SessionCapabilities.insufficientScopeFailure(
+                    `Operation '${op}' on '${target.raw}' requires capability scope '${required}'.`,
+                    required,
+                    scope,
+                    { operation: op, target: target.raw },
+                );
+            }
+            return null;
+        }
+
+        if (target.kind === "local" || target.scheme === "file") {
             const required = access === "read" ? "files:read" : "files:write";
             if (!sessionAllowsFiles(scope, access)) {
                 return SessionCapabilities.insufficientScopeFailure(
@@ -393,6 +413,16 @@ export default class SessionCapabilities {
                     scope,
                     { operation: op, target: target.raw },
                 );
+            }
+            if (access === "write") {
+                const protectedDenial = await SessionCapabilities.#admitProtectedControlPlaneWrite({
+                    db,
+                    workspaceId,
+                    op,
+                    target,
+                    scope,
+                });
+                if (protectedDenial !== null) return protectedDenial;
             }
             return null;
         }
@@ -633,6 +663,46 @@ export default class SessionCapabilities {
         return null;
     }
 
+    static async #admitProtectedControlPlaneWrite(args: {
+        readonly db: Db;
+        readonly workspaceId: number;
+        readonly op: PlurnkOp;
+        readonly target: ParsedPath;
+        readonly scope: Exclude<SessionCapabilityScope, null>;
+    }): Promise<DispatchResult | null> {
+        const { db, workspaceId, op, target, scope } = args;
+        const spelling = FileAddress.pathname(target);
+        const rawSpelling = typeof spelling === "string" ? spelling : target.raw;
+        const ws = await db.envelope_get_workspace.get<{ project_root: string | null }>({ id: workspaceId });
+        const root = ws?.project_root ?? null;
+        const canonicalRel = typeof spelling === "string"
+            ? (root === null ? spelling : Namespace.canonicalize(spelling, root))
+            : null;
+        let isProtected =
+            isProtectedControlPlaneFilePath(rawSpelling) ||
+            (canonicalRel !== null && isProtectedControlPlaneFilePath(canonicalRel));
+        if (!isProtected && root !== null && canonicalRel !== null && !canonicalRel.startsWith("../")) {
+            try {
+                const realRoot = await realpath(root);
+                const requested = join(root, canonicalRel);
+                const physical = await realpath(requested).catch(() => FileSnapshot.prospectivePath(requested));
+                const relPhysical = relative(realRoot, physical);
+                if (!relPhysical.startsWith("..") && !isAbsolute(relPhysical)) {
+                    isProtected = isProtectedControlPlaneFilePath(relPhysical);
+                }
+            } catch {
+                // Unresolvable host root is rejected downstream by File.ts.
+            }
+        }
+        if (!isProtected) return null;
+        return SessionCapabilities.insufficientScopeFailure(
+            `Operation '${op}' on control-plane path '${target.raw}' requires unattenuated workspace authority ('acp').`,
+            "acp",
+            scope,
+            { operation: op, target: target.raw },
+        );
+    }
+
     static async #isPermittedStreamEntry(
         db: Db,
         workspaceId: number,
@@ -672,7 +742,7 @@ export default class SessionCapabilities {
     ): boolean {
         if (scope === null || scope.includes("acp")) return true;
         if (scheme === "workspace") {
-            return sessionAllowsFiles(scope, "read");
+            return sessionAllowsEntries(scope, "read");
         }
         if (pathname === "/servers" || pathname.startsWith("/servers/")) {
             return false;

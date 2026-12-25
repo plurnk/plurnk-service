@@ -477,12 +477,18 @@ export default class WorkspaceFileRooms {
         readonly path: string;
         readonly actor?: string;
         readonly authenticated?: boolean;
+        readonly isFullWorkspaceAuthority?: boolean;
         readonly peer: WorkspaceFileLivePeer;
     }): Promise<WorkspaceFileLiveSession> {
         if (this.#closing) {
             throw roomFailure("service-stopping", 503, "Service is stopping.", { retryable: true });
         }
 
+        await this.#workspaceFiles.assertControlPlaneWriteAdmitted(
+            args.workspaceId,
+            args.path,
+            args.isFullWorkspaceAuthority,
+        );
         const room = await this.#acquireRoom(args.workspaceId, args.path);
         const actor = typeof args.actor === "string" && args.actor.trim().length > 0
             ? args.actor.trim()

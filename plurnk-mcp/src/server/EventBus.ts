@@ -13,6 +13,7 @@ export interface McpRouteTarget {
     readonly isPinnedSession: boolean;
     readonly hasSessionAccess: boolean;
     readonly hasFilesReadAccess: boolean;
+    readonly hasEntriesReadAccess: boolean;
     readonly isFullWorkspaceAuthority: boolean;
     readonly hasGlobalCreateAuthority: boolean;
     readonly capabilityScope: SessionCapabilityScope;
