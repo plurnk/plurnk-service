@@ -150,6 +150,7 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
     readonly family = SCHEDULE_FAMILY;
     readonly namespaceOwner = SCHEDULE_OWNER;
     readonly scopes = ["workspace"] as const;
+    readonly workspaceGate = "none" as const;
     readonly summary = "List or manage scheduled and unscheduled obligations and actions.";
     readonly definitionSchema: JsonSchema = DEFINITION_SCHEMA;
     readonly example = {

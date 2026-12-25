@@ -1853,4 +1853,274 @@ test("{§functionality-inspection} {§functionality-coordinator} {§session-capa
     assert.equal(recoveredMcp.definitions[0]?.state, "active");
     assert.equal(recoveredSkills.definitions[0]?.state, "active");
 });
+
+test("{§module-workspace-residency} {§functionality-adapter} workspaceGate='none' bypasses turn exclusivity across mutations and refreshes while enforcing zero runtimes and documents", async () => {
+    const makeAdapter = (name: string, overrides: Partial<HostFunctionalityAdapter> = {}): HostFunctionalityAdapter => ({
+        family: name,
+        namespaceOwner: name,
+        summary: "Fixture capability",
+        definitionSchema: { type: "object" },
+        available: async () => [],
+        admit: async () => ({ alias: "fixture", definition: {} }),
+        prepare: async () => ({ documents: [], outcomes: new Map(), snapshot: {}, publish: () => undefined, commit: async () => {}, abort: async () => {} }),
+        teardown: async () => {},
+        ...overrides,
+    });
+    const invalidCoord = new Functionality({
+        signal: new AbortController().signal,
+        registerModuleAction: () => {},
+        registerWorkspaceCapabilityProvider: () => {},
+        readWorkspaceModuleState: async () => null,
+        replaceWorkspaceCapabilities: async () => {},
+        readSessionModuleState: async () => null,
+        replaceSessionModuleState: async () => {},
+        withWorkspaceGate: (_ws, _owner, _mode, run) => run(),
+        atWorkspaceBoundary: (_ws, run) => run(),
+        retainWorkspace: () => () => {},
+        preparationChanged: () => {},
+    });
+    assert.throws(
+        () => invalidCoord.register(makeAdapter("badgate", { workspaceGate: "bogus" as never })),
+        /declares invalid workspaceGate/u,
+    );
+
+    // Mechanical enforcement: a `workspaceGate: "none"` family cannot publish runtimes or documents.
+    for (const violation of ["runtime", "document"] as const) {
+        let aborted = 0;
+        let badProvider!: WorkspaceCapabilityProvider;
+        const guardCoord = new Functionality({
+            signal: new AbortController().signal,
+            registerModuleAction: () => {},
+            registerWorkspaceCapabilityProvider: (_owner, p) => { badProvider = p; },
+            readWorkspaceModuleState: async () => null,
+            replaceWorkspaceCapabilities: async (_rep, opts) => { opts?.publish?.(); },
+            readSessionModuleState: async () => null,
+            replaceSessionModuleState: async () => {},
+            withWorkspaceGate: (_ws, _owner, _mode, run) => run(),
+            atWorkspaceBoundary: (_ws, run) => run(),
+            retainWorkspace: () => () => {},
+            preparationChanged: () => {},
+        });
+        guardCoord.register(makeAdapter(`bad${violation}`, {
+            workspaceGate: "none",
+            prepare: async () => ({
+                ...(violation === "runtime"
+                    ? {
+                          runtimes: [{
+                              namespaceOwner: `bad${violation}`,
+                              decl: {
+                                  name: "badrt",
+                                  glyph: "x",
+                                  summary: "bad",
+                                  invocation: { body: { role: "input", required: false }, example: { body: "x" } },
+                              },
+                              executor: {} as never,
+                              availability: { available: true },
+                          }],
+                      }
+                    : {}),
+                documents: violation === "document" ? [{ pathname: "bad.md", content: "# bad" }] : [],
+                outcomes: new Map(),
+                snapshot: null,
+                publish: () => undefined,
+                commit: async () => {},
+                abort: async () => { aborted += 1; },
+            }),
+        }));
+        await assert.rejects(
+            async () => badProvider.activate({ workspaceId: 1, retain: () => () => {} }),
+            /declares workspaceGate: "none", yet its preparation published runtimes or documents/u,
+        );
+        assert.equal(aborted, 1, `candidate cleanup runs when ${violation} invariant trips`);
+    }
+
+    // Matrix under an actively held `#workspaceGate` turn lease (`gate.acquireTurn(1, 1)`):
+    const gate = new WorkspaceGate(async () => false);
+    const providers = new Map<string, WorkspaceCapabilityProvider>();
+    const actions = new Map<string, ModuleActionRegistration>();
+    const wsStates = new Map<string, unknown>();
+    const serviceStates = new Map<string, unknown>();
+    const gateModes: Array<{ owner: string; mode: WorkspaceCapabilityGate }> = [];
+    let boundaryCalls = 0;
+
+    const exclusively = async <T>(owner: string, mode: WorkspaceCapabilityGate, run: () => Promise<T>): Promise<T> => {
+        gateModes.push({ owner, mode });
+        const hold = mode === "none" ? undefined
+            : mode === "wait" ? gate.requestExclusive(1) : gate.tryExclusive(1);
+        if (hold === null) {
+            throw failure(owner, "workspace-busy", 409, "Workspace 1 is running an operation or another capability change.", { retryable: true });
+        }
+        try {
+            await hold?.acquired;
+            return await run();
+        } finally {
+            hold?.release();
+        }
+    };
+
+    const coord = new Functionality({
+        signal: new AbortController().signal,
+        registerModuleAction: (reg) => { actions.set(reg.name, reg); },
+        registerWorkspaceCapabilityProvider: (owner, p) => { providers.set(owner, p); },
+        readWorkspaceModuleState: async (_ws, owner) => wsStates.get(owner) ?? null,
+        replaceWorkspaceCapabilities: async (rep, opts) => exclusively(rep.namespaceOwner, opts?.gate ?? "try", async () => {
+            wsStates.set(rep.namespaceOwner, rep.state);
+            opts?.publish?.();
+        }),
+        readServiceModuleState: async (owner) => serviceStates.get(owner) ?? null,
+        replaceServiceModuleState: async (owner, state) => { serviceStates.set(owner, state); },
+        activeWorkspaceIds: () => [1],
+        readSessionModuleState: async () => null,
+        replaceSessionModuleState: async () => {},
+        withWorkspaceGate: (_ws, owner, mode, run) => exclusively(owner, mode, run),
+        atWorkspaceBoundary: async (_ws, run) => {
+            boundaryCalls += 1;
+            return gate.atBoundary(1, run);
+        },
+        retainWorkspace: () => () => {},
+        preparationChanged: () => {},
+    });
+
+    const commitOrder: string[] = [];
+    const scheduleHandle = coord.register({
+        family: "schedule",
+        namespaceOwner: "schedule-owner",
+        scopes: ["service", "workspace"],
+        workspaceGate: "none",
+        summary: "Snapshot-independent schedules",
+        definitionSchema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["title"],
+            properties: { title: { type: "string" } },
+        },
+        available: async () => [],
+        admit: async (input) => {
+            const { alias, title } = input as { alias: string; title: string };
+            return { alias, definition: { title } };
+        },
+        prepare: async ({ enabled }) => ({
+            documents: [],
+            outcomes: new Map([...enabled.keys()].map((alias) => [alias, { state: "active" as const }])),
+            snapshot: [...enabled.keys()],
+            publish: () => undefined,
+            commit: async () => {
+                await delay(10);
+                commitOrder.push([...enabled.keys()].join(","));
+            },
+            abort: async () => {},
+        }),
+        teardown: async () => {},
+    });
+
+    coord.register({
+        family: "mcp",
+        namespaceOwner: "mcp-owner",
+        summary: "Snapshot-bearing MCP",
+        definitionSchema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["url"],
+            properties: { url: { type: "string" } },
+        },
+        available: async () => [],
+        admit: async (input) => {
+            const { alias, url } = input as { alias: string; url: string };
+            return { alias, definition: { url } };
+        },
+        prepare: async ({ enabled }) => ({
+            documents: [],
+            outcomes: new Map([...enabled.keys()].map((alias) => [alias, { state: "active" as const }])),
+            snapshot: null,
+            publish: () => undefined,
+            commit: async () => {},
+            abort: async () => {},
+        }),
+        teardown: async () => {},
+    });
+
+    for (const p of providers.values()) {
+        await p.activate({ workspaceId: 1, retain: () => () => {} });
+    }
+    commitOrder.length = 0;
+    gateModes.length = 0;
+
+    // Hold a shared turn lease on Workspace 1 (simulating an in-flight MCP tool call / model turn).
+    const releaseTurn = await gate.acquireTurn(1, 1);
+    try {
+        // 1. Default `"exclusive"` family (`mcp`) still rejects explicit client mutations with 409 workspace-busy.
+        await assert.rejects(
+            async () => actions.get("workspace.mcp.add")!.handler({ alias: "srv", url: "https://example.test/mcp" }, { scope: "workspace", workspaceId: 1 }),
+            (err: unknown) => err instanceof OperationFailureError && err.result.status === 409,
+        );
+
+        // 2. Concurrent client mutations (`add`, `replace`, `disable`, `enable`, `remove`) on `workspaceGate: "none"` succeed and serialize FIFO on `1:schedule`.
+        const [firstAdd, secondAdd] = await Promise.all([
+            actions.get("workspace.schedule.add")!.handler({ alias: "alpha", title: "First" }, { scope: "workspace", workspaceId: 1 }) as Promise<{ status: number }>,
+            actions.get("workspace.schedule.add")!.handler({ alias: "beta", title: "Second" }, { scope: "workspace", workspaceId: 1 }) as Promise<{ status: number }>,
+        ]);
+        assert.equal(firstAdd.status, 201);
+        assert.equal(secondAdd.status, 201);
+        assert.deepEqual(commitOrder, ["alpha", "alpha,beta"], "concurrent mutations serialize atomically on 1:schedule");
+
+        const replaced = await actions.get("workspace.schedule.replace")!.handler(
+            { alias: "alpha", title: "Updated" },
+            { scope: "workspace", workspaceId: 1 },
+        ) as { status: number };
+        assert.equal(replaced.status, 200);
+
+        const disabled = await actions.get("workspace.schedule.disable")!.handler(
+            { alias: "alpha" },
+            { scope: "workspace", workspaceId: 1 },
+        ) as { status: number };
+        assert.equal(disabled.status, 200);
+
+        const enabled = await actions.get("workspace.schedule.enable")!.handler(
+            { alias: "alpha" },
+            { scope: "workspace", workspaceId: 1 },
+        ) as { status: number };
+        assert.equal(enabled.status, 200);
+
+        const removed = await actions.get("workspace.schedule.remove")!.handler(
+            { alias: "alpha" },
+            { scope: "workspace", workspaceId: 1 },
+        ) as { status: number };
+        assert.equal(removed.status, 200);
+
+        // 3. Model operation (`caller === "operation"`) from a sibling session settles immediately without `atWorkspaceBoundary` or waiting behind session 1.
+        const opOutcome = await coord.invoke(
+            "schedule",
+            "add",
+            { alias: "gamma", title: "From sibling turn" },
+            { workspaceId: 1, sessionId: 2, scope: "workspace" },
+            "operation",
+        );
+        assert.equal(opOutcome.status, 201);
+        assert.equal(boundaryCalls, 0, "workspaceGate='none' operations never yield or contend at workspace boundary");
+
+        // 4. Unqualified `handle.refresh` and `service.schedule.add` refresh Workspace 1 with `gate: "none"` while busy.
+        await scheduleHandle.refresh({ workspaceId: 1 });
+        await actions.get("service.schedule.add")!.handler(
+            { alias: "svc-task", title: "Service Baseline" },
+            { scope: "daemon" },
+        );
+        const scheduleGates = gateModes.filter((g) => g.owner === "schedule-owner").map((g) => g.mode);
+        assert.ok(scheduleGates.length > 0 && scheduleGates.every((m) => m === "none"), "every schedule gate interaction uses mode 'none'");
+
+        const listed = await actions.get("workspace.schedule.list")!.handler(
+            {},
+            { scope: "workspace", workspaceId: 1 },
+        ) as { definitions: Array<{ alias: string; state: string }> };
+        assert.deepEqual(
+            listed.definitions.map((d) => ({ alias: d.alias, state: d.state })),
+            [
+                { alias: "beta", state: "active" },
+                { alias: "gamma", state: "active" },
+                { alias: "svc-task", state: "active" },
+            ],
+        );
+    } finally {
+        releaseTurn();
+    }
+});
 });

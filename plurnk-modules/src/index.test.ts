@@ -7,6 +7,7 @@ import type {
     DaemonModule,
     FunctionalityAdapter,
     FunctionalitySeam,
+    FunctionalityWorkspaceGate,
     HttpModuleSurface,
     ModuleActionContext,
     ModuleQuiescence,
@@ -79,9 +80,11 @@ test("{§module-seam-slices} keyed workspace module entry and action-context typ
     assert.equal(ctx.isAdmin, true);
 });
 
-test("{§module-contract} an adapter that prepares no runtime and exposes no facet fits every family's adapter type", () => {
+test("{§module-contract} {§functionality-adapter} an adapter that prepares no runtime and exposes no facet fits every family's adapter type", () => {
     const fits: Assignable<FunctionalityAdapter, FunctionalityAdapter<Runtime, Facet>> = true;
+    const gateFits: Assignable<FunctionalityWorkspaceGate, NonNullable<FunctionalityAdapter["workspaceGate"]>> = true;
     assert.equal(fits, true);
+    assert.equal(gateFits, true);
 });
 
 test("{§module-contract} what a family owns is not in the base slice", () => {
