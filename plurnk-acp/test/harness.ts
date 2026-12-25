@@ -1479,9 +1479,47 @@ export const createHarness = async (options?: {
         activateWorkspace: async () => {},
         workspacePreparationStatus: () => [],
         workspaceDerivationStatus: () => null,
-        readEntry: async ({ target, channel = "body", offset = 0 }) => {
-            const full = entryContents.get(`${target}#${channel}`) ?? `Body for ${target}`;
-            const mimetype = entryMimetypes.get(`${target}#${channel}`) ?? "text/plain";
+        readEntry: async ({ target, channel, offset = 0 }) => {
+            if (channel === undefined) {
+                const prefix = `${target}#`;
+                const matchedChannels: Record<
+                    string,
+                    {
+                        content: string;
+                        contentOffset: number;
+                        contentLength: number;
+                        mimetype: string;
+                        weight: number;
+                        state: "static";
+                    }
+                > = {};
+                for (const [key, val] of entryContents.entries()) {
+                    if (key.startsWith(prefix)) {
+                        const chName = key.slice(prefix.length);
+                        matchedChannels[chName] = {
+                            content: val,
+                            contentOffset: 0,
+                            contentLength: val.length,
+                            mimetype: entryMimetypes.get(key) ?? "text/plain",
+                            weight: 1,
+                            state: "static",
+                        };
+                    }
+                }
+                if (Object.keys(matchedChannels).length > 0) {
+                    return {
+                        status: 200,
+                        entry: {
+                            entryId: 1,
+                            target,
+                            channels: matchedChannels,
+                        },
+                    };
+                }
+            }
+            const effectiveChannel = channel ?? "body";
+            const full = entryContents.get(`${target}#${effectiveChannel}`) ?? `Body for ${target}`;
+            const mimetype = entryMimetypes.get(`${target}#${effectiveChannel}`) ?? "text/plain";
             const sliced = full.slice(offset);
             return {
                 status: 200,
@@ -1489,7 +1527,7 @@ export const createHarness = async (options?: {
                     entryId: 1,
                     target,
                     channels: {
-                        [channel]: {
+                        [effectiveChannel]: {
                             content: sliced,
                             contentOffset: offset,
                             contentLength: full.length,

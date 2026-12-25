@@ -22,6 +22,7 @@ import {
     WsConstructor,
     createAcpClient,
     createHarness,
+    makeLogEntry,
     waitFor,
 } from "../test/harness.ts";
 
@@ -424,6 +425,80 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 });
                 assert.ok(Array.isArray(parsedOk.results));
                 assert.equal(parsedOk.results[0]?.status, 200);
+
+                // op.exec waits for open runtime execution streams to conclude and returns settled stdout/stderr/exitCode/content
+                const origDispatch = h.port.dispatchClientAction.bind(h.port);
+                h.port.dispatchClientAction = async (req) => {
+                    req.onLoop?.({ sessionId: 999, loopId: 77 });
+                    const streamTarget = "exec:///sh/abcd1234";
+                    h.port.logs.push(
+                        makeLogEntry({
+                            id: h.port.logs.length + 1,
+                            sessionId: 999,
+                            sessionName: "_plurnk",
+                            loopId: 77,
+                            loopSeq: 1,
+                            turnId: 1,
+                            turnSeq: 1,
+                            sequence: 1,
+                            origin: "client",
+                            op: "sh",
+                            scheme: "exec",
+                            pathname: "/sh/abcd1234",
+                            tx: {},
+                            mimetypeTx: "application/json",
+                            rx: { status: 200, outcome: "started" },
+                            mimetypeRx: "application/json",
+                            statusRx: 200,
+                            attrs: { pathname: "/sh/abcd1234" },
+                        }),
+                    );
+                    h.port.streams.push({
+                        entryId: 1,
+                        sessionId: 999,
+                        target: streamTarget,
+                        openedAt: "2026-10-25T00:00:00.000Z",
+                        op: "sh",
+                        channels: [],
+                    });
+                    setTimeout(() => {
+                        h.port.entryContents.set(`${streamTarget}#stdout`, "streamed out\n");
+                        h.port.entryContents.set(`${streamTarget}#stderr`, "streamed err\n");
+                        const idx = h.port.streams.findIndex((s) => s.target === streamTarget);
+                        if (idx >= 0) h.port.streams.splice(idx, 1);
+                        h.port.emitEvent(1, "stream/concluded", {
+                            entryId: 1,
+                            sessionId: 999,
+                            target: streamTarget,
+                            result: { status: 200, exitCode: 7 },
+                        });
+                    }, 15);
+                    return [{ status: 200, outcome: "started" }];
+                };
+                try {
+                    const streamedExec = await ctx.request<{
+                        results: Array<{
+                            status: number;
+                            exitCode?: number;
+                            resource?: string;
+                            stdout?: string;
+                            stderr?: string;
+                            content?: string;
+                        }>;
+                    }>("_plurnk/action", {
+                        kind: "op.exec",
+                        workspace: "alpha",
+                        params: { text: 'plurnk.sh({ command: "printf out" })' },
+                    });
+                    assert.equal(streamedExec.results[0]?.status, 200);
+                    assert.equal(streamedExec.results[0]?.exitCode, 7);
+                    assert.equal(streamedExec.results[0]?.resource, "exec:///sh/abcd1234");
+                    assert.equal(streamedExec.results[0]?.stdout, "streamed out\n");
+                    assert.equal(streamedExec.results[0]?.stderr, "streamed err\n");
+                    assert.equal(streamedExec.results[0]?.content, "streamed out\nstreamed err\n");
+                } finally {
+                    h.port.dispatchClientAction = origDispatch;
+                }
 
                 const parsedBad = await ctx.request<{
                     results: Array<{ status: number; problem?: { type?: string; title?: string; status?: number; recovery?: string } }>;

@@ -813,8 +813,50 @@ export type ComposerInputClassification =
     | { readonly kind: "statement-empty" }
     | { readonly kind: "shell"; readonly command: string }
     | { readonly kind: "shell-empty" }
+    | { readonly kind: "shell-turn"; readonly command: string }
+    | { readonly kind: "shell-turn-empty" }
     | { readonly kind: "slash"; readonly name: string; readonly argsText: string }
     | { readonly kind: "prompt"; readonly text: string };
+
+export interface ShellTurnExecOutput {
+    readonly content?: string;
+    readonly stdout?: string;
+    readonly stderr?: string;
+    readonly exitCode?: number;
+    readonly status?: number;
+}
+
+/**
+ * {§client-composer-sigils} Formats a `!! <command>` execution outcome into a deterministic,
+ * fence-collision-safe CommonMark prompt body for `session/prompt` submission.
+ */
+export const formatShellTurnPrompt = (
+    command: string,
+    outcome: ShellTurnExecOutput = {},
+): string => {
+    const cleanCommand = command.trim();
+    const exitCode = typeof outcome.exitCode === "number" && Number.isFinite(outcome.exitCode)
+        ? outcome.exitCode
+        : (typeof outcome.status === "number" && outcome.status >= 400 ? outcome.status : 0);
+    const rawOutput = typeof outcome.content === "string" && outcome.content.length > 0
+        ? outcome.content
+        : [outcome.stdout ?? "", outcome.stderr ?? ""]
+              .filter((part) => part.length > 0)
+              .join("\n");
+    const trimmedOutput = rawOutput.replace(/\r?\n$/u, "");
+    const header = `$ ${cleanCommand} (exit ${String(exitCode)})`;
+    if (trimmedOutput.length === 0) {
+        return `${header}\n(no output)`;
+    }
+    let fenceLen = 3;
+    for (const match of trimmedOutput.matchAll(/`+/gu)) {
+        if (match[0].length >= fenceLen) {
+            fenceLen = match[0].length + 1;
+        }
+    }
+    const fence = "`".repeat(fenceLen);
+    return `${header}\n${fence}\n${trimmedOutput}\n${fence}`;
+};
 
 const FENCED_MCP_BLOCK_RE = /^(`{3,}|~{3,})mcp[ \t]*\r?\n([\s\S]*?)(?:\r?\n)?[ \t]*\1[ \t]*$/iu;
 const DIRECT_MCP_CALL_RE = /^(?:await\s+)?([a-z][a-z0-9_-]*)\s*(?:\.\s*[A-Za-z_$][A-Za-z0-9_$-]*|\[\s*["'`][^"'`\r\n]+["'`]\s*\])\s*\(/u;
@@ -885,8 +927,12 @@ export const classifyComposerInput = (
     if (trimmed === "..." || /^\.\.\.\s+/u.test(trimmed)) {
         return { kind: "continue", text: trimmed.slice(3).trim() };
     }
+    if (trimmed.startsWith("!!")) {
+        const command = trimmed.slice(2).trim();
+        return command.length === 0 ? { kind: "shell-turn-empty" } : { kind: "shell-turn", command };
+    }
     if (trimmed.startsWith("!")) {
-        const command = trimmed.replace(/^!+\s*/u, "").trim();
+        const command = trimmed.slice(1).trim();
         return command.length === 0 ? { kind: "shell-empty" } : { kind: "shell", command };
     }
     const expr = extractDirectMcpExpression(raw, options);

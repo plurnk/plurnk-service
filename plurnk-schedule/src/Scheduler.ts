@@ -6,10 +6,11 @@ import {
     MAX_TIMER_MS,
     Problems,
     extractExteriorActorId,
-    isExecution,
     isRecord,
     normalizeSessionCapabilityScope,
+    resolveExecutionStreamTarget,
     sessionScheduleAccess,
+    summarizeExecutionChannels,
     type ApplicationActionContext,
     type ApplicationSchedulePolicy,
     type DaemonNotificationEvent,
@@ -2710,16 +2711,7 @@ export default class Scheduler {
                 });
                 logRow = rows[0];
             }
-            const attrs: Record<string, unknown> = {
-                ...(isRecord(opResult.attrs) ? opResult.attrs : {}),
-                ...(logRow !== undefined && isRecord(logRow.attrs) ? logRow.attrs : {}),
-            };
-            const rawPathname = typeof attrs.pathname === "string" ? attrs.pathname : null;
-            const streamTarget = typeof attrs.stream === "string"
-                ? attrs.stream
-                : rawPathname !== null && isExecution(statement)
-                    ? `exec:///${statement.runtime}${rawPathname.startsWith("/") ? rawPathname : `/${rawPathname}`}`
-                    : null;
+            const streamTarget = resolveExecutionStreamTarget(statement, opResult, logRow);
 
             let stepStatus = opResult.status;
             let stepProblem = opResult.problem;
@@ -2744,18 +2736,10 @@ export default class Scheduler {
                         sessionId: activeLoop.sessionId,
                         target: streamTarget,
                     });
-                    const channels = entryRead.entry?.channels ?? {};
-                    const resultChannel = channels.results ?? channels.result;
-                    if (resultChannel !== undefined) {
-                        if (resultChannel.state === "errored" && stepStatus < 400) stepStatus = 500;
-                        preview = boundedPreview(resultChannel.content) ?? preview;
-                    } else {
-                        const parts: string[] = [];
-                        for (const ch of Object.values(channels)) {
-                            if (ch.content.length > 0) parts.push(ch.content);
-                            if (ch.state === "errored" && stepStatus < 400) stepStatus = 500;
-                        }
-                        if (parts.length > 0) preview = boundedPreview(parts.join("\n"));
+                    const channelSummary = summarizeExecutionChannels(entryRead.entry?.channels);
+                    if (channelSummary.errored && stepStatus < 400) stepStatus = 500;
+                    if (channelSummary.content !== undefined) {
+                        preview = boundedPreview(channelSummary.content) ?? preview;
                     }
                 }
             }

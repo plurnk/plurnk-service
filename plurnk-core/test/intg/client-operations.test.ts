@@ -764,6 +764,27 @@ test("{§mcp-configuration} ACP composes configured MCP servers: execution, revi
         assert.equal(match?.status, 200, JSON.stringify(match));
         assert.equal(match.matchingPathCount, 1);
         assert.equal(match.matchLocationCount, 1, "ordinary FIND locates the requested tool in the JSON catalog");
+        const shellExec = actionResult(await post(port, runInput(workspace, "find-tool-definition", {
+            action: {
+                kind: "op.exec",
+                text: "plurnk.sh({\"command\":\"printf 'settled-out\\\\n'; printf 'settled-err\\\\n' >&2; exit 7\"})",
+            },
+        })));
+        assert.equal(shellExec.ok, true, JSON.stringify(shellExec.problem));
+        const [shellRes] = shellExec.result!.results as {
+            status: number;
+            exitCode?: number;
+            stdout?: string;
+            stderr?: string;
+            content?: string;
+            resource?: string;
+        }[];
+        assert.equal(shellRes?.status, 200, JSON.stringify(shellRes));
+        assert.equal(shellRes?.exitCode, 7);
+        assert.equal(shellRes?.stdout, "settled-out\n");
+        assert.equal(shellRes?.stderr, "settled-err\n");
+        assert.equal(shellRes?.content, "settled-out\nsettled-err\n");
+        assert.match(shellRes?.resource ?? "", /^exec:\/\/\/sh\/[a-f0-9]+$/u);
         const failedInvocation = packet(provider.requests, 3);
         assert.match(failedInvocation, /invalid-tool-arguments/, "the first malformed invocation reached the model as the exact MCP failure");
         assert.match(failedInvocation, /`echo` `\{\\"message\\": \\"\\"\}`/, "the failure names the form that works, not only the JSON diagnostic");
