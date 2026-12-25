@@ -3,7 +3,7 @@
     "name": "io.github.plurnk/plurnk-service",
     "title": "Plurnk",
     "description": "Agentic operating environment exposing durable sessions, skills, and workspaces over /mcp.",
-    "version": "14.2.0",
+    "version": "14.3.0",
     "websiteUrl": "https://github.com/plurnk",
     "repository": {
         "url": "https://github.com/plurnk/plurnk-service",
@@ -13,7 +13,7 @@
         {
             "registryType": "npm",
             "identifier": "@plurnk/plurnk-service",
-            "version": "14.2.0",
+            "version": "14.3.0",
             "runtimeHint": "npx",
             "transport": {
                 "type": "streamable-http",

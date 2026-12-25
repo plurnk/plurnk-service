@@ -1,5 +1,13 @@
 # @plurnk/plurnk-modules
 
+## 14.3.0
+
+### Patch Changes
+
+- Updated dependencies [c6f79ac]
+- Updated dependencies
+  - @plurnk/plurnk-contracts@14.3.0
+
 ## 14.2.0
 
 ### Patch Changes

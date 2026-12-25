@@ -1,5 +1,17 @@
 # @plurnk/plurnk-execs
 
+## 14.3.0
+
+### Patch Changes
+
+- Updated dependencies [c6f79ac]
+- Updated dependencies
+- Updated dependencies [e7a84d0]
+  - @plurnk/plurnk-contracts@14.3.0
+  - @plurnk/plurnk-parser@14.3.0
+  - @plurnk/plurnk-meta@14.3.0
+  - @plurnk/plurnk-schemes@14.3.0
+
 ## 14.2.0
 
 ### Patch Changes

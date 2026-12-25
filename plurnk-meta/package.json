@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-meta",
-    "version": "14.2.0",
+    "version": "14.3.0",
     "description": "First-party extension discovery primitives shared by every plurnk kind, and the teaching material the plurnk service gives models: the plurnk skill and scheme references.",
     "keywords": [
         "plurnk",
@@ -15,7 +15,7 @@
     },
     "dependencies": {
         "@opentelemetry/api": "^1.10.0",
-        "@plurnk/plurnk-contracts": "^14.2.0",
+        "@plurnk/plurnk-contracts": "^14.3.0",
         "undici": "^8.14.1"
     },
     "files": [

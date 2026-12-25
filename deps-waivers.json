@@ -53,7 +53,7 @@
             "requirement": "exact",
             "resolved": "2.6.0",
             "verifiedLatest": "2.6.0",
-            "verifiedAt": "2026-12-17",
+            "verifiedAt": "2026-12-25",
             "budgetDays": 14,
             "why": "MCP v2 client SDK; pinned exact across the monorepo"
         },
@@ -65,7 +65,7 @@
             "requirement": "exact",
             "resolved": "2.6.0",
             "verifiedLatest": "2.6.0",
-            "verifiedAt": "2026-12-17",
+            "verifiedAt": "2026-12-25",
             "budgetDays": 14,
             "why": "MCP v2 core protocol types and transport primitives; pinned exact across the monorepo"
         },
@@ -78,7 +78,7 @@
             "requirement": "exact",
             "resolved": "2.6.0",
             "verifiedLatest": "2.6.0",
-            "verifiedAt": "2026-12-17",
+            "verifiedAt": "2026-12-25",
             "budgetDays": 14,
             "why": "MCP v2 server SDK; pinned exact across plurnk-core and plurnk-mcp"
         },
@@ -90,7 +90,7 @@
             "requirement": "exact",
             "resolved": "0.2.0",
             "verifiedLatest": "0.2.0",
-            "verifiedAt": "2026-12-17",
+            "verifiedAt": "2026-12-25",
             "budgetDays": 14,
             "why": "MCP v2 conformance referee; pinned exact across plurnk-mcp"
         }
@@ -128,7 +128,7 @@
                     "mcp-http-server"
                 ],
                 "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "Core 2026-07-28 MCP v2 protocol (stateless, MRTR, Streamable HTTP, 39 client conformance scenarios)"
             },
@@ -146,7 +146,7 @@
                     "mcp-http-server"
                 ],
                 "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "Symmetrical io.modelcontextprotocol/tasks host & /mcp server durable tasks"
             },
@@ -184,7 +184,7 @@
                     "auth-oauth"
                 ],
                 "testWitness": "plurnk-mcp/src/ema.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "oauth-client-credentials and enterprise-managed-authorization (SEP-990 / ID-JAG, 10/10 official conformance) adopted across outbound host and inbound /mcp token exchange (#664)"
             },
@@ -200,7 +200,7 @@
                 "specTags": ["mcp-events", "mcp-http-server"],
                 "testWitness": "plurnk-mcp/src/Events.test.ts",
                 "issue": "https://github.com/plurnk/plurnk-service/issues/663",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "SEP-3415 Final; Beta spec and schema (2026-12-11) — symmetrical host & /mcp server (poll, push, webhooks, Standard Webhooks HMAC, SSRF-pinned delivery, Mcp-Name/Mcp-Param-* routing)"
             },
@@ -214,7 +214,7 @@
                 "pinned": "28db12c9b4a379489d46e49bf1bd4a991f05c9b7",
                 "disposition": "implementing",
                 "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1785",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "Experimental draft — open debate issue pending Beta stabilization"
             },
@@ -264,7 +264,7 @@
                 "specTags": ["acp-daemon-client", "acp-first-party-client-conformance"],
                 "testWitness": "plurnk-acp/src/Module.test.ts",
                 "issue": "https://github.com/plurnk/plurnk-service/issues/667",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "ACP v2 TCK audited: 238 pass, 147/147 CAPABILITY pass, 0 Plurnk-owned failures (3 upstream @agentclientprotocol/sdk@2.15.0 ws-server.js init failures + 1 _meta.plurnk advisory)"
             },
@@ -282,7 +282,7 @@
                     "skills-module"
                 ],
                 "testWitness": "plurnk-agent-skills/src/SkillDirectory.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "SKILL.md frontmatter, directory containment, progressive disclosure, and XDG discovery roots"
             }
@@ -299,7 +299,7 @@
                 ],
                 "testWitness": "plurnk-mcp/src/ema.test.ts",
                 "issue": "https://github.com/plurnk/plurnk-service/issues/664",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "Adopted symmetrically: outbound EmaAuthProvider (RFC 8693 ID-JAG + RFC 7523 jwt-bearer, per-subject causal isolation, 10/10 official conformance) + inbound POST /auth/token ID-JAG redemption (#664)"
             },
@@ -310,7 +310,7 @@
                 "disposition": "excluded",
                 "rationale": "Embedded iframe UI host is outside Plurnk's headless/ACP VM perimeter.",
                 "reevaluateOn": "Headless/non-DOM MCP Apps projection or sandboxed tool-UI support in plurnk-web",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -323,7 +323,7 @@
                     "mcp-http-server"
                 ],
                 "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -337,7 +337,7 @@
                     "mcp-skills"
                 ],
                 "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -347,7 +347,7 @@
                 "disposition": "excluded",
                 "rationale": "Upstream governance process SEP with no wire protocol surface.",
                 "reevaluateOn": "Never (governance-only document)",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -360,7 +360,7 @@
                     "mcp-transports"
                 ],
                 "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -372,7 +372,7 @@
                     "oauth-continuation"
                 ],
                 "testWitness": "plurnk-mcp/src/oauth.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -385,7 +385,7 @@
                     "mcp-model-projection"
                 ],
                 "testWitness": "plurnk-mcp/src/HttpTransport.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -398,7 +398,7 @@
                     "mcp-http-server"
                 ],
                 "testWitness": "plurnk-mcp/src/Mrtr.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -411,7 +411,7 @@
                     "mcp-host-composition"
                 ],
                 "testWitness": "plurnk-mcp/src/Mrtr.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -423,7 +423,7 @@
                     "oauth-continuation"
                 ],
                 "testWitness": "plurnk-mcp/src/oauth.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -436,7 +436,7 @@
                     "auth-oauth"
                 ],
                 "testWitness": "plurnk-mcp/src/oauth.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -448,7 +448,7 @@
                     "oauth-continuation"
                 ],
                 "testWitness": "plurnk-mcp/src/oauth.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -460,7 +460,7 @@
                     "oauth-continuation"
                 ],
                 "testWitness": "plurnk-mcp/src/oauth.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -470,7 +470,7 @@
                 "disposition": "excluded",
                 "rationale": "Upstream governance process SEP with no wire protocol surface.",
                 "reevaluateOn": "Never (governance-only document)",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -482,7 +482,7 @@
                     "mcp-authority"
                 ],
                 "testWitness": "plurnk-mcp/src/McpResources.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -495,7 +495,7 @@
                     "mcp-http-server"
                 ],
                 "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -508,7 +508,7 @@
                     "mcp-http-server"
                 ],
                 "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -522,7 +522,7 @@
                 ],
                 "testWitness": "plurnk-mcp/src/client.test.ts",
                 "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1786",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "Roots & Logging excluded; default sampling: {} advertisement removed — gated strictly on explicit plurnkWorkspace/plurnkSession Open Work opt-in and marked deprecated during 2026-07-28 grace window (#666)"
             },
@@ -533,7 +533,7 @@
                 "disposition": "excluded",
                 "rationale": "Upstream governance process SEP with no wire protocol surface.",
                 "reevaluateOn": "Never (governance-only document)",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -546,7 +546,7 @@
                     "skills-sources"
                 ],
                 "testWitness": "plurnk-mcp/src/McpResources.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -559,7 +559,7 @@
                     "mcp-http-server"
                 ],
                 "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -568,9 +568,19 @@
                 "status": "accepted",
                 "disposition": "implementing",
                 "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1786",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "Defer & Watch (#666): awaiting modelcontextprotocol#2792 merge and typescript-sdk#2158 release in @modelcontextprotocol/{core,client,server}"
+            },
+            {
+                "number": 3371,
+                "title": "Consistent SDK Extension Points",
+                "status": "accepted",
+                "disposition": "implementing",
+                "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1801",
+                "verifiedAt": "2026-12-25",
+                "budgetDays": 14,
+                "notes": "Defer & Watch (#1801): zero new wire methods/fields; awaiting @modelcontextprotocol/{core,client,server} SEP-3371 extension-registration hooks"
             },
             {
                 "number": 3392,
@@ -579,7 +589,7 @@
                 "disposition": "excluded",
                 "rationale": "Upstream governance process SEP with no wire protocol surface.",
                 "reevaluateOn": "Never (governance-only document)",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14
             },
             {
@@ -590,9 +600,19 @@
                 "specTags": ["mcp-events", "mcp-http-server"],
                 "testWitness": "plurnk-mcp/src/Events.test.ts",
                 "issue": "https://github.com/plurnk/plurnk-service/issues/663",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "Adopted symmetrically across plurnk-mcp outbound host and inbound /mcp server (#663)"
+            },
+            {
+                "number": 3498,
+                "title": "Separating Data Model from Transport Representation",
+                "status": "accepted",
+                "disposition": "implementing",
+                "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1801",
+                "verifiedAt": "2026-12-25",
+                "budgetDays": 14,
+                "notes": "Defer & Watch (#1801): awaiting modelcontextprotocol#3498 merge and @modelcontextprotocol/{core,client,server} SDK release"
             }
         ]
     }

@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-mimetypes-application-ipynb",
-    "version": "14.2.0",
+    "version": "14.3.0",
     "description": "application/x-ipynb+json (Jupyter notebook) mimetype handler for plurnk-service. Notebook reading Markdown, cell symbols, and source-located structural queries.",
     "keywords": [
         "plurnk",
@@ -57,11 +57,11 @@
         "@plurnk/plurnk-mimetypes": "^14.0.0"
     },
     "dependencies": {
-        "@plurnk/plurnk-mimetypes-application-json": "^14.2.0",
+        "@plurnk/plurnk-mimetypes-application-json": "^14.3.0",
         "jsonc-parser": "^3.3.1"
     },
     "devDependencies": {
-        "@plurnk/plurnk-contracts": "^14.2.0"
+        "@plurnk/plurnk-contracts": "^14.3.0"
     },
     "homepage": "https://github.com/plurnk/plurnk-service/tree/main/plurnk-mimetypes-application-ipynb#readme",
     "bugs": {
