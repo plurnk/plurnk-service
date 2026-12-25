@@ -1,6 +1,12 @@
 import {
+    Problems,
+    SKILL_NAME,
     isRecord,
+    isSessionVisibility,
+    normalizeSessionCapabilityScope,
     type ApplicationServiceUpdateResult,
+    type ProblemDetails,
+    type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import {
     formatDiscoverPageFooter,
@@ -14,6 +20,235 @@ import {
     formatScheduleStatusResult,
     parseScheduleFamilyArgs,
 } from "./ScheduleCommand.ts";
+
+class FamilyCommandUsageError extends Error {
+    readonly problem: ProblemDetails;
+
+    constructor(detail: string, recovery?: string) {
+        super(detail);
+        this.name = "FamilyCommandUsageError";
+        this.problem = Problems.create(
+            "client",
+            "usage",
+            400,
+            detail,
+            recovery !== undefined ? { recovery, retryable: false } : { retryable: false },
+        );
+    }
+}
+
+const SHELL_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const MCP_ENV_REF_RE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u;
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
+
+export const parsePersonaScopesInput = (raw: string, sub: string): readonly string[] | "none" => {
+    const trimmed = raw.trim();
+    if (trimmed === "none") {
+        if (sub !== "replace") {
+            throw new FamilyCommandUsageError("--scopes none is only valid on `personas replace`.");
+        }
+        return "none";
+    }
+    if (trimmed.length === 0 || trimmed === "[]") {
+        return [];
+    }
+    let rawTokens: string[];
+    if (trimmed.startsWith("[")) {
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(trimmed);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            throw new FamilyCommandUsageError(`Invalid --scopes JSON array: ${msg}`);
+        }
+        if (!Array.isArray(parsed) || !parsed.every((item): item is string => typeof item === "string")) {
+            throw new FamilyCommandUsageError("--scopes JSON value must be an array of capability token strings.");
+        }
+        rawTokens = parsed.map((s) => s.trim()).filter((s) => s.length > 0);
+    } else {
+        rawTokens = trimmed
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => s.length > 0);
+    }
+    if (rawTokens.length === 0) {
+        return [];
+    }
+    const normalized = normalizeSessionCapabilityScope(rawTokens);
+    if (!normalized.ok) {
+        throw new FamilyCommandUsageError(
+            `Invalid --scopes capability token(s): ${normalized.malformedScopes.join(", ")}.`,
+        );
+    }
+    return normalized.scope === null ? ["acp"] : [...normalized.scope];
+};
+
+export const parsePersonaOutputSchemaFlag = (
+    raw: string,
+    sub: string,
+): Record<string, unknown> | "none" => {
+    const trimmed = raw.trim();
+    if (trimmed === "none") {
+        if (sub !== "replace") {
+            throw new FamilyCommandUsageError("--output-schema none is only valid on `personas replace`.");
+        }
+        return "none";
+    }
+    if (trimmed.startsWith("@")) {
+        throw new FamilyCommandUsageError(
+            `--output-schema '${trimmed}' uses a local file reference; pass an inline JSON Schema object on this surface.`,
+        );
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(trimmed);
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new FamilyCommandUsageError(`Invalid --output-schema JSON: ${msg}`);
+    }
+    if (!isRecord(parsed)) {
+        throw new FamilyCommandUsageError("--output-schema must be a JSON Schema object.");
+    }
+    return parsed;
+};
+
+const parseHeaderPair = (raw: string): readonly [string, string] => {
+    let sepIdx = -1;
+    let sepChar = "";
+    for (let i = 0; i < raw.length; i += 1) {
+        const ch = raw[i];
+        if (ch === ":" || ch === "=") {
+            sepIdx = i;
+            sepChar = ch;
+            break;
+        }
+    }
+    if (sepIdx <= 0) {
+        throw new FamilyCommandUsageError(
+            `Invalid --header '${raw}'; expected 'Header-Name: value' or 'Header-Name=value'.`,
+        );
+    }
+    const name = raw.slice(0, sepIdx).trim();
+    const rawVal = raw.slice(sepIdx + 1);
+    const value = sepChar === ":" ? rawVal.replace(/^[ \t]+/u, "") : rawVal;
+    if (!HTTP_HEADER_NAME_RE.test(name)) {
+        throw new FamilyCommandUsageError(`'${name}' is not a valid HTTP header name.`);
+    }
+    return [name, value];
+};
+
+const parseSecretPair = (raw: string): readonly [string, string] => {
+    const eq = raw.indexOf("=");
+    if (eq <= 0) {
+        throw new FamilyCommandUsageError(`Invalid --secret '${raw}'; expected 'KEY=VALUE'.`);
+    }
+    const key = raw.slice(0, eq).trim();
+    const value = raw.slice(eq + 1);
+    if (!SHELL_VAR_NAME_RE.test(key)) {
+        throw new FamilyCommandUsageError(`'${key}' is not a valid secret variable name.`);
+    }
+    if (key.toUpperCase().startsWith("PLURNK_")) {
+        throw new FamilyCommandUsageError(`Secret variable '${key}' cannot use the reserved PLURNK_* prefix.`);
+    }
+    if (value.length === 0) {
+        throw new FamilyCommandUsageError(`Secret '${key}' requires a non-empty value.`);
+    }
+    return [key, value];
+};
+
+const parseMcpSkillsSelection = (
+    skillTokens: readonly string[],
+    rawSkillsSpec: string | undefined,
+    noSkills: boolean,
+): readonly string[] | Readonly<Record<string, { readonly sha256?: string }>> | undefined => {
+    if (noSkills) {
+        if (skillTokens.length > 0 || rawSkillsSpec !== undefined) {
+            throw new FamilyCommandUsageError("Cannot combine --no-skills with --skill or --skills.");
+        }
+        return [];
+    }
+    if (rawSkillsSpec !== undefined) {
+        const trimmed = rawSkillsSpec.trim();
+        if (trimmed === "" || trimmed === "[]") return [];
+        if (trimmed === "{}") return {};
+        if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(trimmed);
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                throw new FamilyCommandUsageError(`Invalid --skills JSON: ${msg}`);
+            }
+            if (Array.isArray(parsed)) {
+                const names: string[] = [];
+                for (const item of parsed) {
+                    if (typeof item !== "string" || !SKILL_NAME.test(item)) {
+                        throw new FamilyCommandUsageError(`Invalid skill name '${String(item)}' in --skills.`);
+                    }
+                    if (!names.includes(item)) names.push(item);
+                }
+                return names;
+            }
+            if (isRecord(parsed)) {
+                const map: Record<string, { readonly sha256?: string }> = {};
+                for (const [name, val] of Object.entries(parsed)) {
+                    if (!SKILL_NAME.test(name) || !isRecord(val)) {
+                        throw new FamilyCommandUsageError(`Invalid --skills map entry '${name}'.`);
+                    }
+                    if (val.sha256 !== undefined) {
+                        if (typeof val.sha256 !== "string" || !SHA256_HEX_RE.test(val.sha256)) {
+                            throw new FamilyCommandUsageError(
+                                `Invalid sha256 digest for skill '${name}'; expected 64 lowercase hex characters.`,
+                            );
+                        }
+                        map[name] = { sha256: val.sha256 };
+                    } else {
+                        map[name] = {};
+                    }
+                }
+                return map;
+            }
+            throw new FamilyCommandUsageError("--skills JSON must be an array of skill names or an object map.");
+        }
+        const split = trimmed.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+        return parseMcpSkillsSelection([...skillTokens, ...split], undefined, false);
+    }
+    if (skillTokens.length === 0) return undefined;
+    let hasDigest = false;
+    const entries: Array<readonly [string, string | undefined]> = [];
+    const seen = new Set<string>();
+    for (const raw of skillTokens) {
+        const trimmed = raw.trim();
+        const atIdx = trimmed.indexOf("@");
+        const name = atIdx >= 0 ? trimmed.slice(0, atIdx) : trimmed;
+        const digest = atIdx >= 0 ? trimmed.slice(atIdx + 1) : undefined;
+        if (!SKILL_NAME.test(name)) {
+            throw new FamilyCommandUsageError(`Invalid --skill name '${name}'.`);
+        }
+        if (digest !== undefined) {
+            if (!SHA256_HEX_RE.test(digest)) {
+                throw new FamilyCommandUsageError(
+                    `Invalid sha256 digest '${digest}' for skill '${name}'; expected 64 lowercase hex characters.`,
+                );
+            }
+            hasDigest = true;
+        }
+        if (seen.has(name)) {
+            throw new FamilyCommandUsageError(`Duplicate --skill '${name}'.`);
+        }
+        seen.add(name);
+        entries.push([name, digest]);
+    }
+    if (!hasDigest) {
+        return entries.map(([name]) => name);
+    }
+    const map: Record<string, { readonly sha256?: string }> = {};
+    for (const [name, digest] of entries) {
+        map[name] = digest !== undefined ? { sha256: digest } : {};
+    }
+    return map;
+};
 
 /** {§startup-admission} Formats an operator-triggered model catalog refresh result. */
 export const formatServiceUpdateReport = (result: ApplicationServiceUpdateResult | Record<string, unknown>): string => {
@@ -65,14 +300,12 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
             scopePrefix = parseScope(tok.slice("--scope=".length));
             continue;
         }
-        if (tok.length > 0) {
-            filteredArgs.push(tok);
-        }
+        filteredArgs.push(tok);
     }
     const headArg = filteredArgs[0];
     const isListOption = headArg !== undefined
         && /^--(query|state|origin|offset|limit)(?:=|$)/u.test(headArg);
-    const rawSub = isListOption ? "list" : (headArg ?? "list");
+    const rawSub = isListOption ? "list" : (headArg !== undefined && headArg.length > 0 ? headArg : "list");
     const rest = isListOption ? filteredArgs : filteredArgs.slice(1);
     if (family === "schedule") {
         return parseScheduleFamilyArgs(rawSub, rest);
@@ -103,51 +336,323 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
     if ((sub === "add" || sub === "replace") && family === "mcp") {
         let urlFlag: string | undefined;
         let commandFlag: string | undefined;
+        let cwdFlag: string | undefined;
+        let authModeFlag: string | undefined;
+        let bearerFlag: string | undefined;
+        let apiKeyFlag: string | undefined;
+        let apiKeyHeaderFlag: string | undefined;
+        let oauthFlag = false;
+        let wagFlag = false;
+        let issuerFlag: string | undefined;
+        let oauthScopeFlag: string | undefined;
+        let clientIdFlag: string | undefined;
+        let clientSecretFlag: string | undefined;
+        let clientMetadataUrlFlag: string | undefined;
+        let redirectUrlFlag: string | undefined;
+        let audienceFlag: string | undefined;
+        let rawSkillsFlag: string | undefined;
+        let noSkillsFlag = false;
         const argFlags: string[] = [];
         const envObj: Record<string, string> = {};
+        const headersObj: Record<string, string> = {};
+        const secretsObj: Record<string, string> = {};
+        const secretNames: string[] = [];
+        const skillFlags: string[] = [];
         const posArgs: string[] = [];
+
+        const takeOpt = (flag: string, next: string | undefined): string => {
+            if (next === undefined) {
+                throw new FamilyCommandUsageError(`${flag} requires a value.`);
+            }
+            return next;
+        };
+
         for (let i = 0; i < rest.length; i += 1) {
             const tok = rest[i] ?? "";
-            if (tok === "--url" && rest[i + 1] !== undefined) {
-                urlFlag = rest[i + 1];
-                i += 1;
+            if (tok === "--url") {
+                urlFlag = takeOpt(tok, rest[++i]);
             } else if (tok.startsWith("--url=")) {
                 urlFlag = tok.slice("--url=".length);
-            } else if (tok === "--command" && rest[i + 1] !== undefined) {
-                commandFlag = rest[i + 1];
-                i += 1;
+            } else if (tok === "--command") {
+                commandFlag = takeOpt(tok, rest[++i]);
             } else if (tok.startsWith("--command=")) {
                 commandFlag = tok.slice("--command=".length);
-            } else if (tok === "--arg" && rest[i + 1] !== undefined) {
-                argFlags.push(rest[i + 1] ?? "");
-                i += 1;
+            } else if (tok === "--cwd") {
+                cwdFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--cwd=")) {
+                cwdFlag = tok.slice("--cwd=".length);
+            } else if (tok === "--arg") {
+                argFlags.push(takeOpt(tok, rest[++i]));
             } else if (tok.startsWith("--arg=")) {
                 argFlags.push(tok.slice("--arg=".length));
-            } else if (tok === "--env" && rest[i + 1] !== undefined) {
-                const pair = rest[i + 1] ?? "";
+            } else if (tok === "--env") {
+                const pair = takeOpt(tok, rest[++i]);
                 const eq = pair.indexOf("=");
                 if (eq > 0) envObj[pair.slice(0, eq)] = pair.slice(eq + 1);
-                i += 1;
             } else if (tok.startsWith("--env=")) {
                 const pair = tok.slice("--env=".length);
                 const eq = pair.indexOf("=");
                 if (eq > 0) envObj[pair.slice(0, eq)] = pair.slice(eq + 1);
+            } else if (tok === "--header" || tok === "-H") {
+                const [name, val] = parseHeaderPair(takeOpt(tok, rest[++i]));
+                headersObj[name] = val;
+            } else if (tok.startsWith("--header=")) {
+                const [name, val] = parseHeaderPair(tok.slice("--header=".length));
+                headersObj[name] = val;
+            } else if (tok === "--secret") {
+                const [key, val] = parseSecretPair(takeOpt(tok, rest[++i]));
+                secretsObj[key] = val;
+                if (!secretNames.includes(key)) secretNames.push(key);
+            } else if (tok.startsWith("--secret=")) {
+                const [key, val] = parseSecretPair(tok.slice("--secret=".length));
+                secretsObj[key] = val;
+                if (!secretNames.includes(key)) secretNames.push(key);
+            } else if (tok === "--auth") {
+                authModeFlag = takeOpt(tok, rest[++i]).toLowerCase();
+            } else if (tok.startsWith("--auth=")) {
+                authModeFlag = tok.slice("--auth=".length).toLowerCase();
+            } else if (tok === "--bearer") {
+                bearerFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--bearer=")) {
+                bearerFlag = tok.slice("--bearer=".length);
+            } else if (tok === "--api-key") {
+                apiKeyFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--api-key=")) {
+                apiKeyFlag = tok.slice("--api-key=".length);
+            } else if (tok === "--api-key-header") {
+                apiKeyHeaderFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--api-key-header=")) {
+                apiKeyHeaderFlag = tok.slice("--api-key-header=".length);
+            } else if (tok === "--oauth") {
+                oauthFlag = true;
+            } else if (tok === "--wag") {
+                wagFlag = true;
+            } else if (tok === "--issuer") {
+                issuerFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--issuer=")) {
+                issuerFlag = tok.slice("--issuer=".length);
+            } else if (tok === "--oauth-scope") {
+                oauthScopeFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--oauth-scope=")) {
+                oauthScopeFlag = tok.slice("--oauth-scope=".length);
+            } else if (tok === "--client-id") {
+                clientIdFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--client-id=")) {
+                clientIdFlag = tok.slice("--client-id=".length);
+            } else if (tok === "--client-secret") {
+                clientSecretFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--client-secret=")) {
+                clientSecretFlag = tok.slice("--client-secret=".length);
+            } else if (tok === "--client-metadata-url") {
+                clientMetadataUrlFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--client-metadata-url=")) {
+                clientMetadataUrlFlag = tok.slice("--client-metadata-url=".length);
+            } else if (tok === "--redirect-url") {
+                redirectUrlFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--redirect-url=")) {
+                redirectUrlFlag = tok.slice("--redirect-url=".length);
+            } else if (tok === "--audience") {
+                audienceFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--audience=")) {
+                audienceFlag = tok.slice("--audience=".length);
+            } else if (tok === "--skill") {
+                skillFlags.push(takeOpt(tok, rest[++i]));
+            } else if (tok.startsWith("--skill=")) {
+                skillFlags.push(tok.slice("--skill=".length));
+            } else if (tok === "--skills") {
+                rawSkillsFlag = takeOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--skills=")) {
+                rawSkillsFlag = tok.slice("--skills=".length);
+            } else if (tok === "--no-skills") {
+                noSkillsFlag = true;
+            } else if (tok.startsWith("--")) {
+                throw new FamilyCommandUsageError(`Unknown mcp ${sub} option '${tok}'.`);
             } else {
                 posArgs.push(tok);
             }
         }
+
         const alias = posArgs[0] ?? "";
         const target = urlFlag ?? commandFlag ?? posArgs[1] ?? "";
+        const isHttp = urlFlag !== undefined || /^https?:\/\//iu.test(target);
+        const plurnkSkills = parseMcpSkillsSelection(skillFlags, rawSkillsFlag, noSkillsFlag);
+
+        if (isHttp) {
+            const effectiveAuth = authModeFlag
+                ?? (bearerFlag !== undefined
+                    ? "bearer"
+                    : apiKeyFlag !== undefined
+                      ? "api-key"
+                      : oauthFlag
+                        ? "oauth"
+                        : wagFlag
+                          ? "wag"
+                          : clientIdFlag !== undefined && clientSecretFlag !== undefined
+                            ? "client-credentials"
+                            : "none");
+
+            if (
+                effectiveAuth !== "none"
+                && effectiveAuth !== "bearer"
+                && effectiveAuth !== "api-key"
+                && effectiveAuth !== "oauth"
+                && effectiveAuth !== "wag"
+                && effectiveAuth !== "client-credentials"
+            ) {
+                throw new FamilyCommandUsageError(
+                    `Invalid --auth '${effectiveAuth}'; expected none, bearer, api-key, oauth, wag, or client-credentials.`,
+                );
+            }
+
+            const toEnvRef = (rawVal: string, fallbackVar: string): string => {
+                const trimmed = rawVal.trim();
+                if (MCP_ENV_REF_RE.test(trimmed)) return trimmed;
+                secretsObj[fallbackVar] = trimmed;
+                if (!secretNames.includes(fallbackVar)) secretNames.push(fallbackVar);
+                return `\${${fallbackVar}}`;
+            };
+
+            let authorization: Record<string, unknown> | undefined;
+            if (effectiveAuth === "bearer") {
+                let tokenRef = "";
+                if (bearerFlag !== undefined && bearerFlag.trim().length > 0) {
+                    tokenRef = toEnvRef(bearerFlag, "MCP_BEARER_TOKEN");
+                } else if (secretNames.length === 1) {
+                    tokenRef = `\${${secretNames[0] ?? ""}}`;
+                } else {
+                    throw new FamilyCommandUsageError(
+                        "Bearer authentication requires `--bearer <token|${ENV_VAR}>` (or a single `--secret KEY=VALUE`).",
+                    );
+                }
+                authorization = { type: "bearer", token: tokenRef };
+            } else if (effectiveAuth === "api-key") {
+                const headerName = (apiKeyHeaderFlag ?? "X-API-Key").trim();
+                if (!HTTP_HEADER_NAME_RE.test(headerName)) {
+                    throw new FamilyCommandUsageError(`'${headerName}' is not a valid HTTP header name.`);
+                }
+                if (headerName.toLowerCase() === "authorization") {
+                    throw new FamilyCommandUsageError(
+                        "Use `--bearer` instead of `--api-key-header Authorization`.",
+                    );
+                }
+                let keyRef = "";
+                if (apiKeyFlag !== undefined && apiKeyFlag.trim().length > 0) {
+                    keyRef = toEnvRef(apiKeyFlag, "MCP_API_KEY");
+                } else if (secretNames.length === 1) {
+                    keyRef = `\${${secretNames[0] ?? ""}}`;
+                } else {
+                    throw new FamilyCommandUsageError(
+                        "API-key authentication requires `--api-key <key|${ENV_VAR}>` (or a single `--secret KEY=VALUE`).",
+                    );
+                }
+                headersObj[headerName] = keyRef;
+            } else if (effectiveAuth === "oauth") {
+                const oauthObj: Record<string, unknown> = { type: "oauth" };
+                if (redirectUrlFlag !== undefined && redirectUrlFlag.trim().length > 0) {
+                    oauthObj.redirectUrl = redirectUrlFlag.trim();
+                }
+                if (clientMetadataUrlFlag !== undefined && clientMetadataUrlFlag.trim().length > 0) {
+                    oauthObj.clientMetadataUrl = clientMetadataUrlFlag.trim();
+                }
+                if (clientIdFlag !== undefined && clientIdFlag.trim().length > 0) {
+                    if (clientSecretFlag === undefined || clientSecretFlag.trim().length === 0) {
+                        throw new FamilyCommandUsageError(
+                            "OAuth `--client-id` requires `--client-secret <secret|${ENV_VAR}>`.",
+                        );
+                    }
+                    oauthObj.clientId = clientIdFlag.trim();
+                    oauthObj.clientSecret = toEnvRef(clientSecretFlag, "MCP_OAUTH_CLIENT_SECRET");
+                }
+                if (oauthScopeFlag !== undefined && oauthScopeFlag.trim().length > 0) {
+                    oauthObj.scope = oauthScopeFlag.trim();
+                }
+                if (issuerFlag !== undefined && issuerFlag.trim().length > 0) {
+                    oauthObj.issuer = issuerFlag.trim();
+                }
+                authorization = oauthObj;
+            } else if (effectiveAuth === "wag") {
+                authorization = {
+                    type: "wag",
+                    ...(oauthScopeFlag !== undefined && oauthScopeFlag.trim().length > 0
+                        ? { scope: oauthScopeFlag.trim() }
+                        : {}),
+                    ...(issuerFlag !== undefined && issuerFlag.trim().length > 0
+                        ? { issuer: issuerFlag.trim() }
+                        : {}),
+                    ...(audienceFlag !== undefined && audienceFlag.trim().length > 0
+                        ? { audience: audienceFlag.trim() }
+                        : {}),
+                };
+            } else if (effectiveAuth === "client-credentials") {
+                if (!clientIdFlag?.trim() || !clientSecretFlag?.trim()) {
+                    throw new FamilyCommandUsageError(
+                        "`--auth client-credentials` requires both `--client-id` and `--client-secret`.",
+                    );
+                }
+                authorization = {
+                    type: "client-credentials",
+                    clientId: clientIdFlag.trim(),
+                    clientSecret: toEnvRef(clientSecretFlag, "MCP_CLIENT_SECRET"),
+                    ...(oauthScopeFlag !== undefined && oauthScopeFlag.trim().length > 0
+                        ? { scope: oauthScopeFlag.trim() }
+                        : {}),
+                    ...(issuerFlag !== undefined && issuerFlag.trim().length > 0
+                        ? { issuer: issuerFlag.trim() }
+                        : {}),
+                };
+            }
+
+            if (
+                authorization !== undefined
+                && Object.keys(headersObj).some((name) => name.toLowerCase() === "authorization")
+            ) {
+                throw new FamilyCommandUsageError(
+                    "Do not combine an `Authorization` `--header` with `--bearer`, `--oauth`, `--wag`, or `--auth`.",
+                );
+            }
+
+            const params: Record<string, unknown> = {
+                alias,
+                type: "streamable-http",
+                url: target,
+                ...(Object.keys(headersObj).length > 0 ? { headers: headersObj } : {}),
+                ...(authorization !== undefined ? { authorization } : {}),
+                ...(plurnkSkills !== undefined ? { plurnkSkills } : {}),
+                ...(Object.keys(secretsObj).length > 0 ? { secrets: secretsObj } : {}),
+            };
+            return {
+                scopePrefix,
+                sub,
+                rest,
+                actionName: `${scopePrefix}.mcp.${sub}`,
+                params,
+            };
+        }
+
+        if (
+            Object.keys(headersObj).length > 0
+            || authModeFlag !== undefined
+            || bearerFlag !== undefined
+            || apiKeyFlag !== undefined
+            || oauthFlag
+            || wagFlag
+        ) {
+            throw new FamilyCommandUsageError(
+                "HTTP headers and authentication flags (`--header`, `--bearer`, `--api-key`, `--oauth`, `--auth`) require an `http(s)://` Streamable HTTP MCP server URL.",
+            );
+        }
+
         const extraArgs = argFlags.length > 0 ? argFlags : posArgs.slice(2);
-        const params = /^https?:\/\//iu.test(target)
-            ? { alias, type: "streamable-http", url: target }
-            : {
-                  alias,
-                  type: "stdio",
-                  command: target,
-                  ...(extraArgs.length > 0 ? { args: extraArgs } : {}),
-                  ...(Object.keys(envObj).length > 0 ? { env: envObj } : {}),
-              };
+        const params: Record<string, unknown> = {
+            alias,
+            type: "stdio",
+            command: target,
+            ...(extraArgs.length > 0 ? { args: extraArgs } : {}),
+            ...(Object.keys(envObj).length > 0 ? { env: envObj } : {}),
+            ...(cwdFlag !== undefined && cwdFlag.trim().length > 0 ? { cwd: cwdFlag.trim() } : {}),
+            ...(plurnkSkills !== undefined ? { plurnkSkills } : {}),
+            ...(Object.keys(secretsObj).length > 0 ? { secrets: secretsObj } : {}),
+        };
         return {
             scopePrefix,
             sub,
@@ -404,38 +909,77 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
         let effort: string | undefined;
         let description: string | undefined;
         let body: string | undefined;
+        let rawScopes: string | undefined;
+        let rawVisibility: string | undefined;
+        let rawOutputSchema: string | undefined;
         const posArgs: string[] = [];
+
+        const takePersonaOpt = (flag: string, next: string | undefined): string => {
+            if (next === undefined) {
+                throw new FamilyCommandUsageError(`${flag} requires a value.`);
+            }
+            return next;
+        };
+
         for (let i = 0; i < rest.length; i += 1) {
             const tok = rest[i] ?? "";
-            if (tok === "--source" && rest[i + 1] !== undefined) {
-                source = rest[i + 1];
-                i += 1;
+            if (tok === "--source") {
+                source = takePersonaOpt(tok, rest[++i]);
             } else if (tok.startsWith("--source=")) {
                 source = tok.slice("--source=".length);
-            } else if (tok === "--model" && rest[i + 1] !== undefined) {
-                model = rest[i + 1];
-                i += 1;
+            } else if (tok === "--model") {
+                model = takePersonaOpt(tok, rest[++i]);
             } else if (tok.startsWith("--model=")) {
                 model = tok.slice("--model=".length);
-            } else if (tok === "--effort" && rest[i + 1] !== undefined) {
-                effort = rest[i + 1];
-                i += 1;
+            } else if (tok === "--effort") {
+                effort = takePersonaOpt(tok, rest[++i]);
             } else if (tok.startsWith("--effort=")) {
                 effort = tok.slice("--effort=".length);
-            } else if (tok === "--description" && rest[i + 1] !== undefined) {
-                description = rest[i + 1];
-                i += 1;
+            } else if (tok === "--description") {
+                description = takePersonaOpt(tok, rest[++i]);
             } else if (tok.startsWith("--description=")) {
                 description = tok.slice("--description=".length);
-            } else if (tok === "--body" && rest[i + 1] !== undefined) {
-                body = rest[i + 1];
-                i += 1;
+            } else if (tok === "--body") {
+                body = takePersonaOpt(tok, rest[++i]);
             } else if (tok.startsWith("--body=")) {
                 body = tok.slice("--body=".length);
+            } else if (tok === "--scopes") {
+                rawScopes = takePersonaOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--scopes=")) {
+                rawScopes = tok.slice("--scopes=".length);
+            } else if (tok === "--visibility") {
+                rawVisibility = takePersonaOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--visibility=")) {
+                rawVisibility = tok.slice("--visibility=".length);
+            } else if (tok === "--output-schema") {
+                rawOutputSchema = takePersonaOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--output-schema=")) {
+                rawOutputSchema = tok.slice("--output-schema=".length);
+            } else if (tok.startsWith("--")) {
+                throw new FamilyCommandUsageError(`Unknown personas ${sub} option '${tok}'.`);
             } else {
                 posArgs.push(tok);
             }
         }
+
+        const parsedScopes = rawScopes !== undefined ? parsePersonaScopesInput(rawScopes, sub) : undefined;
+        let parsedVisibility: SessionVisibility | undefined;
+        if (rawVisibility !== undefined) {
+            const trimmedVis = rawVisibility.trim();
+            if (trimmedVis === "none") {
+                if (sub !== "replace") {
+                    throw new FamilyCommandUsageError("--visibility none is only valid on `personas replace`.");
+                }
+            } else if (isSessionVisibility(trimmedVis)) {
+                parsedVisibility = trimmedVis;
+            } else {
+                throw new FamilyCommandUsageError(
+                    `Invalid --visibility '${rawVisibility}'; expected 'workspace' or 'actor'.`,
+                );
+            }
+        }
+        const parsedSchema = rawOutputSchema !== undefined ? parsePersonaOutputSchemaFlag(rawOutputSchema, sub) : undefined;
+
         const alias = posArgs[0] ?? "";
         const secondArg = posArgs[1];
         const looksLikePath = source === undefined
@@ -457,6 +1001,9 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
                 ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
                 ...(model !== undefined ? { model } : {}),
                 ...(effort !== undefined ? { effort } : {}),
+                ...(parsedScopes !== undefined && parsedScopes !== "none" ? { scopes: parsedScopes } : {}),
+                ...(parsedVisibility !== undefined ? { visibility: parsedVisibility } : {}),
+                ...(parsedSchema !== undefined && parsedSchema !== "none" ? { outputSchema: parsedSchema } : {}),
             },
         };
     }
@@ -481,6 +1028,11 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
             actionName: `${scopePrefix}.env.${sub}`,
             params: { alias, value },
         };
+    }
+    if (family === "personas" && rest.some((tok) => /^--(scopes|visibility|output-schema)(?:=|$)/u.test(tok))) {
+        throw new FamilyCommandUsageError(
+            "`--scopes`, `--visibility`, and `--output-schema` are only supported on `personas add` and `personas replace`.",
+        );
     }
     return {
         scopePrefix,
@@ -530,12 +1082,43 @@ export const formatFamilyRows = (family: string, result: Readonly<Record<string,
                               .join("  ")
                         : typeof def.description === "string"
                           ? def.description
-                          : "";
+                          : typeof detail.description === "string"
+                            ? detail.description
+                            : "";
+        const personaModel = typeof def.model === "string" && def.model.length > 0
+            ? def.model
+            : typeof detail.model === "string" && detail.model.length > 0
+              ? detail.model
+              : "";
+        const personaEffort = typeof def.effort === "string" && def.effort.length > 0
+            ? def.effort
+            : typeof detail.effort === "string" && detail.effort.length > 0
+              ? detail.effort
+              : "";
+        const personaVisibility = typeof def.visibility === "string" && def.visibility.length > 0
+            ? def.visibility
+            : typeof detail.visibility === "string" && detail.visibility.length > 0
+              ? detail.visibility
+              : "";
+        const personaScopesRaw = Array.isArray(def.scopes)
+            ? def.scopes
+            : Array.isArray(detail.scopes)
+              ? detail.scopes
+              : null;
+        const personaScopesTag = personaScopesRaw !== null
+            ? (personaScopesRaw.length === 0
+                ? "scopes=[]"
+                : `scopes=${personaScopesRaw.filter((s): s is string => typeof s === "string").join(",")}`)
+            : "";
+        const hasOutputSchema = isRecord(def.outputSchema) || isRecord(detail.outputSchema);
         const extra =
             family === "personas"
                 ? [
-                      typeof def.model === "string" && def.model.length > 0 ? `model=${def.model}` : "",
-                      typeof def.effort === "string" && def.effort.length > 0 ? `effort=${def.effort}` : "",
+                      personaModel.length > 0 ? `model=${personaModel}` : "",
+                      personaEffort.length > 0 ? `effort=${personaEffort}` : "",
+                      personaVisibility.length > 0 ? `visibility=${personaVisibility}` : "",
+                      personaScopesTag,
+                      hasOutputSchema ? "outputSchema" : "",
                   ]
                       .filter((p) => p.length > 0)
                       .join("  ")

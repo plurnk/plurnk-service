@@ -421,4 +421,16 @@ test("{§operator-config-workspace-settings} composeCeiling strictly narrows cei
         () => ConfigPolicy.validateValue("PLURNK_SESSION_VISIBILITY", "private"),
         (err: unknown) => err instanceof OperationFailureError && err.result.status === 400,
     );
+
+    const envWithActorsPolicy: NodeJS.ProcessEnv = { PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_ACTORS_POLICY" };
+    assert.equal(ConfigPolicy.checkEditable("PLURNK_ACTORS_POLICY", "service", envWithActorsPolicy).ok, true);
+    assert.equal(ConfigPolicy.checkEditable("PLURNK_ACTORS_POLICY", "workspace", envWithActorsPolicy).ok, true);
+    assert.equal(ConfigPolicy.checkEditable("PLURNK_ACTORS_POLICY", "session", envWithActorsPolicy).ok, false);
+    assert.equal(ConfigPolicy.validateValue("PLURNK_ACTORS_POLICY", ""), "");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_ACTORS_POLICY", "open"), "open");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_ACTORS_POLICY", "closed"), "closed");
+    assert.throws(
+        () => ConfigPolicy.validateValue("PLURNK_ACTORS_POLICY", "invite-only"),
+        (err: unknown) => err instanceof OperationFailureError && err.result.status === 400,
+    );
 });

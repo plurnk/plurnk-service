@@ -17,6 +17,8 @@ export interface ParsedConfigOption {
     readonly category?: string;
     readonly currentValue: string | boolean;
     readonly options: readonly FlatConfigSelectOption[];
+    readonly tools?: readonly string[];
+    readonly state?: string;
 }
 
 export interface ParsedSessionConfigOptions {
@@ -26,6 +28,8 @@ export interface ParsedSessionConfigOptions {
     readonly mode: ParsedConfigOption | null;
     readonly persona: ParsedConfigOption | null;
     readonly familyToggles: readonly ParsedConfigOption[];
+    readonly mcpServers: readonly string[];
+    readonly mcpToolsByServer: Readonly<Record<string, readonly string[]>>;
     readonly byId: ReadonlyMap<string, ParsedConfigOption>;
 }
 
@@ -76,6 +80,8 @@ export const flattenConfigSelectOptions = (rawOptions: unknown): readonly FlatCo
 export const parseSessionConfigOptions = (rawConfigOptions: unknown): ParsedSessionConfigOptions => {
     const byId = new Map<string, ParsedConfigOption>();
     const familyToggles: ParsedConfigOption[] = [];
+    const mcpServers: string[] = [];
+    const mcpToolsByServer: Record<string, readonly string[]> = {};
 
     if (Array.isArray(rawConfigOptions)) {
         for (const item of rawConfigOptions) {
@@ -91,16 +97,32 @@ export const parseSessionConfigOptions = (rawConfigOptions: unknown): ParsedSess
                 typeof item.currentValue === "string" || typeof item.currentValue === "boolean"
                     ? item.currentValue
                     : "";
+            const metaPlurnk = isRecord(item._meta) && isRecord(item._meta.plurnk) ? item._meta.plurnk : null;
+            const tools = Array.isArray(metaPlurnk?.tools)
+                ? metaPlurnk.tools.filter((t): t is string => typeof t === "string" && t.length > 0)
+                : undefined;
+            const state = typeof metaPlurnk?.state === "string" ? metaPlurnk.state : undefined;
             const parsed: ParsedConfigOption = {
                 id: rawId,
                 name: typeof item.name === "string" ? item.name : rawId,
                 ...(typeof item.category === "string" ? { category: item.category } : {}),
                 currentValue,
                 options: flattenConfigSelectOptions(item.options),
+                ...(tools !== undefined && tools.length > 0 ? { tools } : {}),
+                ...(state !== undefined ? { state } : {}),
             };
             byId.set(parsed.id, parsed);
             if (parsed.id.includes(":")) {
                 familyToggles.push(parsed);
+                if (parsed.id.startsWith("mcp:") && parsed.currentValue === true) {
+                    const alias = parsed.id.slice("mcp:".length);
+                    if (alias.length > 0) {
+                        mcpServers.push(alias);
+                        if (tools !== undefined && tools.length > 0) {
+                            mcpToolsByServer[alias] = tools;
+                        }
+                    }
+                }
             }
         }
     }
@@ -112,6 +134,8 @@ export const parseSessionConfigOptions = (rawConfigOptions: unknown): ParsedSess
         mode: byId.get("mode") ?? null,
         persona: byId.get("persona") ?? null,
         familyToggles,
+        mcpServers,
+        mcpToolsByServer,
         byId,
     };
 };

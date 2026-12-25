@@ -56,6 +56,24 @@ test("{§client-config-options} flattens grouped ACPv2 SessionConfigSelectGroup 
             name: "github",
             currentValue: true,
             options: [],
+            _meta: {
+                plurnk: {
+                    state: "active",
+                    tools: ["search_repos", "get_issue"],
+                },
+            },
+        },
+        {
+            id: "mcp:disabled-srv",
+            name: "disabled-srv",
+            currentValue: false,
+            options: [],
+            _meta: {
+                plurnk: {
+                    state: "disabled",
+                    tools: ["hidden_tool"],
+                },
+            },
         },
     ];
 
@@ -69,7 +87,9 @@ test("{§client-config-options} flattens grouped ACPv2 SessionConfigSelectGroup 
     assert.equal(parsed.thoughtLevel?.currentValue, "high");
     assert.equal(parsed.mode?.currentValue, "review");
     assert.equal(parsed.persona?.currentValue, "reviewer");
-    assert.equal(parsed.familyToggles.length, 1);
+    assert.equal(parsed.familyToggles.length, 2);
+    assert.deepEqual(parsed.mcpServers, ["github"]);
+    assert.deepEqual(parsed.mcpToolsByServer, { github: ["search_repos", "get_issue"] });
     const wireShaped = parseSessionConfigOptions([
         { configId: "thought_level", currentValue: "medium", options: [{ value: "low" }, { value: "medium" }] },
         { configId: "mcp:gitea", currentValue: false, options: [] },

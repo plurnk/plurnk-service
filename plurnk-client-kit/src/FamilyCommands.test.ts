@@ -357,3 +357,374 @@ test("{§startup-admission} {§acp-action-binding} {§client-family-commands} {�
     const headlessProjectRefusal = ClientKit.expandLearnCommand("/learn --scope project", { projectRoot: null });
     assert.deepEqual(headlessProjectRefusal?.ok, false);
 });
+
+test("{§client-family-commands} parseFamilyCommand and formatFamilyRows handle streamable-http MCP flags/secrets/skills and persona scopes/visibility/outputSchema", () => {
+    // Streamable HTTP with literal bearer auto-promoted into encrypted secrets
+    assert.deepEqual(
+        ClientKit.parseFamilyCommand("mcp", [
+            "add",
+            "api",
+            "--url",
+            "https://mcp.example.com/v1",
+            "--header",
+            "X-Tenant: possum",
+            "--bearer",
+            "sk-live-secret",
+            "--skill",
+            "triage",
+        ]).params,
+        {
+            alias: "api",
+            type: "streamable-http",
+            url: "https://mcp.example.com/v1",
+            headers: { "X-Tenant": "possum" },
+            authorization: { type: "bearer", token: "${MCP_BEARER_TOKEN}" },
+            plurnkSkills: ["triage"],
+            secrets: { MCP_BEARER_TOKEN: "sk-live-secret" },
+        },
+    );
+
+    // Streamable HTTP with ${ENV_VAR} bearer + explicit --secret + sha256-pinned --skill
+    const digest = "a".repeat(64);
+    assert.deepEqual(
+        ClientKit.parseFamilyCommand("mcp", [
+            "replace",
+            "api",
+            "https://mcp.example.com/v1",
+            "--bearer",
+            "${API_TOK}",
+            "--secret",
+            "API_TOK=tok-2",
+            "--skill",
+            `triage@${digest}`,
+        ]).params,
+        {
+            alias: "api",
+            type: "streamable-http",
+            url: "https://mcp.example.com/v1",
+            authorization: { type: "bearer", token: "${API_TOK}" },
+            plurnkSkills: { triage: { sha256: digest } },
+            secrets: { API_TOK: "tok-2" },
+        },
+    );
+
+    // API-key auth with custom header & --no-skills
+    assert.deepEqual(
+        ClientKit.parseFamilyCommand("mcp", [
+            "add",
+            "search",
+            "https://search.example.com/mcp",
+            "--api-key",
+            "k-123",
+            "--api-key-header",
+            "X-Search-Key",
+            "--no-skills",
+        ]).params,
+        {
+            alias: "search",
+            type: "streamable-http",
+            url: "https://search.example.com/mcp",
+            headers: { "X-Search-Key": "${MCP_API_KEY}" },
+            plurnkSkills: [],
+            secrets: { MCP_API_KEY: "k-123" },
+        },
+    );
+
+    // WAG and OAuth and client-credentials modes
+    assert.deepEqual(
+        ClientKit.parseFamilyCommand("mcp", [
+            "add",
+            "corp",
+            "--url=https://corp.example.com/mcp",
+            "--wag",
+            "--issuer=https://id.example.com",
+            "--audience=https://corp.example.com",
+            "--oauth-scope=mcp:tools",
+        ]).params,
+        {
+            alias: "corp",
+            type: "streamable-http",
+            url: "https://corp.example.com/mcp",
+            authorization: {
+                type: "wag",
+                issuer: "https://id.example.com",
+                audience: "https://corp.example.com",
+                scope: "mcp:tools",
+            },
+        },
+    );
+    assert.deepEqual(
+        ClientKit.parseFamilyCommand("mcp", [
+            "add",
+            "m2m",
+            "https://m2m.example.com/mcp",
+            "--auth",
+            "client-credentials",
+            "--client-id",
+            "cid-1",
+            "--client-secret",
+            "csec-1",
+        ]).params,
+        {
+            alias: "m2m",
+            type: "streamable-http",
+            url: "https://m2m.example.com/mcp",
+            authorization: {
+                type: "client-credentials",
+                clientId: "cid-1",
+                clientSecret: "${MCP_CLIENT_SECRET}",
+            },
+            secrets: { MCP_CLIENT_SECRET: "csec-1" },
+        },
+    );
+
+    // Stdio --cwd and HTTP flag rejection on stdio
+    assert.equal(
+        ClientKit.parseFamilyCommand("mcp", ["add", "local", "--command", "node", "--cwd", "/srv/app"]).params.cwd,
+        "/srv/app",
+    );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("mcp", ["add", "local", "--command", "node", "--bearer", "tok"]),
+        /Streamable HTTP/u,
+    );
+
+    // Personas --scopes, --visibility, --output-schema
+    assert.deepEqual(
+        ClientKit.parseFamilyCommand("personas", [
+            "add",
+            "tutor",
+            "--description",
+            "Math tutor",
+            "--body",
+            "Guide step by step.",
+            "--visibility",
+            "actor",
+            "--scopes",
+            "files:read,mcp:search",
+            "--output-schema",
+            '{"type":"object","required":["hint"]}',
+        ]).params,
+        {
+            alias: "tutor",
+            description: "Math tutor",
+            body: "Guide step by step.",
+            visibility: "actor",
+            scopes: ["files:read", "mcp:search"],
+            outputSchema: { type: "object", required: ["hint"] },
+        },
+    );
+    // Zero-I/O scopes via "" or "[]"
+    assert.deepEqual(
+        ClientKit.parseFamilyCommand("personas", ["add", "pure", "--description", "Pure", "--body", "No IO", "--scopes", ""]).params.scopes,
+        [],
+    );
+    assert.deepEqual(
+        ClientKit.parseFamilyCommand("personas", ["replace", "pure", "--scopes", "none", "--visibility", "none", "--output-schema", "none"]).params,
+        { alias: "pure" },
+    );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("personas", ["add", "bad", "--scopes", "bogus:token"]),
+        /Invalid --scopes capability token/u,
+    );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("personas", ["add", "bad", "--visibility", "public"]),
+        /expected 'workspace' or 'actor'/u,
+    );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("personas", ["add", "bad", "--output-schema", "@schema.json"]),
+        /local file reference/u,
+    );
+
+    // formatFamilyRows projects visibility, scopes, and outputSchema
+    assert.equal(
+        ClientKit.formatFamilyRows("personas", {
+            definitions: [
+                {
+                    alias: "tutor",
+                    state: "active",
+                    definition: {
+                        description: "Math tutor",
+                        model: "fast",
+                        effort: "medium",
+                        visibility: "actor",
+                        scopes: ["files:read"],
+                        outputSchema: { type: "object" },
+                    },
+                },
+                {
+                    alias: "isolated",
+                    state: "active",
+                    detail: {
+                        description: "Zero IO",
+                        scopes: [],
+                    },
+                },
+            ],
+        }),
+        "tutor  active  Math tutor  model=fast  effort=medium  visibility=actor  scopes=files:read  outputSchema\nisolated  active  Zero IO  scopes=[]\n",
+    );
+});
+
+test("{§client-actors-command} parseActorsCommand and formatActorsResult translate SCIM 2.0 workspace actor roster and admission policy commands", () => {
+    assert.deepEqual(ClientKit.parseActorsCommand([]), {
+        sub: "list",
+        actionName: "workspace.actors.list",
+        params: {},
+    });
+    assert.deepEqual(ClientKit.parseActorsCommand(["--all"]), {
+        sub: "list",
+        actionName: "workspace.actors.list",
+        params: { includeInactive: true },
+    });
+    assert.deepEqual(
+        ClientKit.parseActorsCommand([
+            "set",
+            "kid-1",
+            "--handle",
+            "maya",
+            "--name",
+            "Maya",
+            "--email",
+            "maya@example.com",
+            "--role",
+            "student",
+            "--tz",
+            "America/Indiana/Indianapolis",
+            "--active",
+        ]),
+        {
+            sub: "set",
+            actionName: "workspace.actors.set",
+            params: {
+                actor: {
+                    id: "kid-1",
+                    userName: "maya",
+                    displayName: "Maya",
+                    emails: [{ value: "maya@example.com", primary: true }],
+                    roles: [{ value: "student" }],
+                    timezone: "America/Indiana/Indianapolis",
+                    active: true,
+                },
+                merge: true,
+            },
+        },
+    );
+    assert.deepEqual(ClientKit.parseActorsCommand(["remove", "kid-1"]), {
+        sub: "remove",
+        actionName: "workspace.actors.remove",
+        params: { id: "kid-1" },
+    });
+    assert.deepEqual(ClientKit.parseActorsCommand(["policy"]), {
+        sub: "policy.get",
+        actionName: "workspace.actors.list",
+        params: {},
+    });
+    assert.deepEqual(ClientKit.parseActorsCommand(["policy", "closed"]), {
+        sub: "policy.set",
+        actionName: "workspace.config.set",
+        params: { key: "PLURNK_ACTORS_POLICY", value: "closed" },
+    });
+    assert.deepEqual(ClientKit.parseActorsCommand(["policy", "default"]), {
+        sub: "policy.unset",
+        actionName: "workspace.config.unset",
+        params: { key: "PLURNK_ACTORS_POLICY" },
+    });
+    assert.equal(
+        ClientKit.formatActorsResult("list", {}, {
+            policy: "closed",
+            actors: [
+                {
+                    id: "kid-1",
+                    userName: "maya",
+                    displayName: "Maya",
+                    active: true,
+                    roles: [{ value: "student" }],
+                    timezone: "America/Indiana/Indianapolis",
+                },
+            ],
+        }),
+        "policy: closed\nkid-1  @maya  active  Maya  roles=student  tz=America/Indiana/Indianapolis",
+    );
+    assert.equal(ClientKit.formatActorsResult("remove", { id: "kid-1" }, { id: "kid-1", removed: true }), "kid-1  removed");
+});
+
+test("{§client-config-and-entry-commands} Stage-2 remote config and zero-token /read and /find parsers and formatters", () => {
+    assert.equal(ClientKit.isStage2ConfigInvocation([]), false);
+    assert.equal(ClientKit.isStage2ConfigInvocation(["model"]), false);
+    assert.equal(ClientKit.isStage2ConfigInvocation(["model", "fast"]), false);
+    assert.equal(ClientKit.isStage2ConfigInvocation(["--scope", "service", "list"]), true);
+    assert.equal(ClientKit.isStage2ConfigInvocation(["PLURNK_ACTORS_POLICY=closed"]), true);
+    assert.equal(ClientKit.isStage2ConfigInvocation(["set", "--secret", "OPENAI_API_KEY", "sk-1"]), true);
+
+    const setSecret = ClientKit.parseStage2ConfigCommand(["--scope", "service", "set", "--secret", "OPENAI_API_KEY=sk-1"]);
+    assert.deepEqual(setSecret, {
+        scope: "service",
+        sub: "set",
+        actionName: "service.config.set",
+        params: { key: "OPENAI_API_KEY", value: "sk-1", secret: true },
+    });
+    assert.equal(ClientKit.formatStage2ConfigResult(setSecret, { entry: { secret: true } }), "OPENAI_API_KEY = <secret>  (service)");
+    assert.throws(
+        () => ClientKit.parseStage2ConfigCommand(["--scope", "session", "set", "--secret", "FOO=bar"]),
+        /does not store secrets/u,
+    );
+
+    const listCmd = ClientKit.parseStage2ConfigCommand(["list"]);
+    assert.equal(
+        ClientKit.formatStage2ConfigResult(listCmd, {
+            entries: [
+                { key: "PLURNK_MODEL", value: "fast", origin: "default", secret: false },
+                { key: "PLURNK_ACTORS_POLICY", value: "closed", origin: "workspace", secret: false },
+                { key: "API_TOKEN", value: "", configured: true, origin: "service", secret: true },
+            ],
+        }),
+        "PLURNK_ACTORS_POLICY = closed  [workspace]\nAPI_TOKEN = <secret>  [service]",
+    );
+
+    // /read normalization across L/T/S coordinates, relative files, fragments, and virtual schemes
+    assert.deepEqual(ClientKit.parseReadCommand(["1/2/3#stdout"]), {
+        actionName: "entry.read",
+        target: "log:///1/2/3",
+        channel: "stdout",
+        params: { target: "log:///1/2/3", channel: "stdout" },
+    });
+    assert.deepEqual(ClientKit.parseReadCommand(["src/index.ts", "--offset", "10"]), {
+        actionName: "entry.read",
+        target: "file:///src/index.ts",
+        channel: "body",
+        offset: 10,
+        params: { target: "file:///src/index.ts", channel: "body", offset: 10 },
+    });
+    assert.equal(
+        ClientKit.formatEntryReadResult({
+            entry: { channels: { body: { content: "hello world" } } },
+        }),
+        "hello world",
+    );
+
+    // /find routes virtual schemes to entry.find and relative paths to op.exec plurnk.find(...)
+    assert.deepEqual(ClientKit.parseFindCommand(["ops://*", "timeout", "--limit", "5"]), {
+        actionName: "entry.find",
+        path: "ops://*",
+        pattern: "timeout",
+        limit: 5,
+        params: { path: "ops://*", pattern: "timeout", limit: 5 },
+    });
+    assert.deepEqual(ClientKit.parseFindCommand(["src/**/*.ts", "TODO", "--limit", "20"]), {
+        actionName: "op.exec",
+        path: "src/**/*.ts",
+        pattern: "TODO",
+        limit: 20,
+        params: {
+            text: 'plurnk.find({"path":"src/**/*.ts","pattern":"TODO","range":"1,20"})',
+        },
+    });
+    assert.equal(
+        ClientKit.formatEntryFindResult({
+            items: [{ uri: "ops://session1/1/1/1", channels: ["body"], matchCount: 2, aside: "find" }],
+            total: 3,
+            truncated: true,
+        }),
+        "ops://session1/1/1/1  #body  matches=2  — find\n(showing 1 of 3)",
+    );
+});
