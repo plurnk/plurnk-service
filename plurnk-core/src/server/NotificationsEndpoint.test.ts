@@ -316,7 +316,7 @@ test("{§notifications} {§http-host} PLURNK_SERVICE_NOTIFICATIONS_ALLOW_ORIGIN 
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
     assert.equal(preflight.headers.get("access-control-allow-methods"), "GET, HEAD, OPTIONS");
-    assert.equal(preflight.headers.get("access-control-allow-headers"), "Authorization, Last-Event-ID");
+    assert.equal(preflight.headers.get("access-control-allow-headers"), "Authorization, Last-Event-ID, Plurnk-Assume-Scope");
 
     // Explicit origin is echoed on authenticated responses and 401 challenges alike
     process.env.PLURNK_SERVICE_NOTIFICATIONS_ALLOW_ORIGIN = "https://web.plurnk.example";
@@ -327,7 +327,7 @@ test("{§notifications} {§http-host} PLURNK_SERVICE_NOTIFICATIONS_ALLOW_ORIGIN 
     assert.equal(headRes.status, 200);
     assert.equal(headRes.headers.get("access-control-allow-origin"), "https://web.plurnk.example");
     assert.equal(headRes.headers.get("access-control-allow-methods"), "GET, HEAD, OPTIONS");
-    assert.equal(headRes.headers.get("access-control-allow-headers"), "Authorization, Last-Event-ID");
+    assert.equal(headRes.headers.get("access-control-allow-headers"), "Authorization, Last-Event-ID, Plurnk-Assume-Scope");
 
     const unauthRes = await fetch(baseUrl);
     assert.equal(unauthRes.status, 401);

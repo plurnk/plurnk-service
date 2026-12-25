@@ -121,6 +121,15 @@ test(
                     expiresAt: Date.now() + 60_000,
                 },
             ],
+            [
+                "session-alice-gookie",
+                {
+                    subject: "alice-id",
+                    handle: "alice",
+                    scopes: ["openid", "session:gookie", "files:read"],
+                    expiresAt: Date.now() + 60_000,
+                },
+            ],
         ]);
 
         try {
@@ -472,16 +481,62 @@ test(
                                     );
                                     assert.equal(opsDenied.status, 403);
 
-                                    // Monotonic attenuation via Steward (`["files:read", "exec:sh"]` -> `["files:read"]`)
-                                    const narrowed = await stewardCtx.request<{ capabilityScope: string[] }>(
-                                        "_plurnk/action",
-                                        {
-                                            kind: "session.capability.attenuate",
-                                            sessionId: `${workspaceId}#desk`,
-                                            params: { scopes: ["files:read"] },
+                                    // Scoped `session:gookie files:read` omits `desk` while `desk` still holds `exec:sh`, then sees `desk` once attenuated to `["files:read"]`.
+                                    await makePeer().connectWith(
+                                        createWebSocketStream(wsUrl, {
+                                            WebSocket: WsConstructor,
+                                            headers: { authorization: "Bearer session-alice-gookie" },
+                                        }),
+                                        async (scopedSessionCtx) => {
+                                            await scopedSessionCtx.initialized;
+                                            const beforeOverview = await scopedSessionCtx.request(
+                                                methods.agent.session.list,
+                                                {
+                                                    _meta: { plurnk: { workspaceName: "gookie" } },
+                                                },
+                                            );
+                                            assert.deepEqual(beforeOverview.sessions, []);
+                                            const beforeWsSessions = await scopedSessionCtx.request<{
+                                                sessions: Array<{ name: string }>;
+                                            }>("_plurnk/action", {
+                                                kind: "workspace.sessions",
+                                                params: { workspace: "gookie" },
+                                            });
+                                            assert.deepEqual(beforeWsSessions.sessions, []);
+
+                                            // Monotonic attenuation via Steward (`["files:read", "exec:sh"]` -> `["files:read"]`)
+                                            const narrowed = await stewardCtx.request<{ capabilityScope: string[] }>(
+                                                "_plurnk/action",
+                                                {
+                                                    kind: "session.capability.attenuate",
+                                                    sessionId: `${workspaceId}#desk`,
+                                                    params: { scopes: ["files:read"] },
+                                                },
+                                            );
+                                            assert.deepEqual(narrowed.capabilityScope, ["files:read"]);
+
+                                            const afterOverview = await scopedSessionCtx.request(
+                                                methods.agent.session.list,
+                                                {
+                                                    _meta: { plurnk: { workspaceName: "gookie" } },
+                                                },
+                                            );
+                                            assert.deepEqual(
+                                                afterOverview.sessions.map((s) => s.sessionId),
+                                                [`${workspaceId}#desk`],
+                                            );
+                                            const afterWsSessions = await scopedSessionCtx.request<{
+                                                sessions: Array<{ name: string }>;
+                                            }>("_plurnk/action", {
+                                                kind: "workspace.sessions",
+                                                params: { workspace: "gookie" },
+                                            });
+                                            assert.deepEqual(
+                                                afterWsSessions.sessions.map((s) => s.name),
+                                                ["desk"],
+                                            );
                                         },
                                     );
-                                    assert.deepEqual(narrowed.capabilityScope, ["files:read"]);
 
                                     // Removing Bob's override and testing `workspace.actors.remove`
                                     const removedBob = await stewardCtx.request<{ id: string; removed: boolean }>(

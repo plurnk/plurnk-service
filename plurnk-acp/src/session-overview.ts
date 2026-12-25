@@ -9,14 +9,17 @@ import {
 import {
     Problems,
     addressOf,
+    deriveWorkspaceSessionCapabilityScope,
     extractExteriorActorId,
     hasWorkspaceParticipantAccess,
     isRecord,
     isSafeInteger,
+    isSessionCapabilitySubset,
     isWorkspaceActorOnlyPrincipal,
     isWorkspaceFullAuthority,
     type ApplicationOverviewWorkspace,
     type ApplicationSessionOverview,
+    type SessionCapabilityScope,
     type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
@@ -293,14 +296,34 @@ export const listSessionsOverview = async (
     }
 
     const visibilityBySessionKey = new Map<string, SessionVisibility>();
+    const scopeBySessionKey = new Map<string, SessionCapabilityScope>();
     await Promise.all(
         [...wsById.keys()].map(async (wsId) => {
             const rows = await seam.listSessions(wsId).catch(() => []);
             for (const row of rows) {
-                visibilityBySessionKey.set(`${wsId}:${row.id}`, row.visibility ?? "workspace");
+                const key = `${wsId}:${row.id}`;
+                visibilityBySessionKey.set(key, row.visibility ?? "workspace");
+                scopeBySessionKey.set(key, row.capabilityScope ?? null);
             }
         }),
     );
+
+    const canViewSession = (
+        wsId: number,
+        sessionId: number,
+        explicitScope?: SessionCapabilityScope,
+    ): boolean => {
+        if (fullGlobalAuthority) return true;
+        if (!canViewWorkspace(wsId)) return false;
+        const wsTarget = workspaceScopeTarget(wsId, wsNameById.get(wsId));
+        if (isWorkspaceFullAuthority(peerCaps, wsTarget)) return true;
+        if (isWorkspaceActorOnlyPrincipal(peerCaps, wsTarget)) return true;
+        const derived = deriveWorkspaceSessionCapabilityScope(peerCaps, wsTarget);
+        if (!derived.allowed) return false;
+        const sessionScope =
+            explicitScope !== undefined ? explicitScope : (scopeBySessionKey.get(`${wsId}:${sessionId}`) ?? null);
+        return isSessionCapabilitySubset(sessionScope, derived.scope);
+    };
 
     const isolatedActorBySessionId = new Map<number, string>();
     const openingOwnedIds = new Set<number>();
@@ -316,7 +339,7 @@ export const listSessionsOverview = async (
     }> = [];
     for (const s of allCandidateSessions) {
         const ws = wsById.get(s.workspaceId);
-        if (ws === undefined) continue;
+        if (ws === undefined || !canViewSession(s.workspaceId, s.id)) continue;
         const key = `${s.workspaceId}:${s.id}`;
         if (seenSessionKeys.has(key)) continue;
         seenSessionKeys.add(key);
@@ -492,7 +515,7 @@ export const listSessionsOverview = async (
             ? []
             : overview.sessions
                   .filter((s) => {
-                      if (!wsById.has(s.workspaceId) || !canViewWorkspace(s.workspaceId)) return false;
+                      if (!wsById.has(s.workspaceId) || !canViewSession(s.workspaceId, s.id)) return false;
                       if (isHiddenSubagent(s.parentSessionId, s.kind)) return false;
                       if (!query.cwd) return true;
                       const ws = wsById.get(s.workspaceId);
@@ -513,7 +536,12 @@ export const listSessionsOverview = async (
                 ]);
                 const byId = new Map(allWsRows.map((row) => [row.id, row]));
                 return rows
-                    .filter((r) => r.archivedAt !== null && !isHiddenSubagent(r.parentSessionId, r.kind))
+                    .filter(
+                        (r) =>
+                            r.archivedAt !== null &&
+                            !isHiddenSubagent(r.parentSessionId, r.kind) &&
+                            canViewSession(wsId, r.id, r.capabilityScope ?? null),
+                    )
                     .map((r) => {
                         const parentRow = r.parentSessionId !== null ? byId.get(r.parentSessionId) : undefined;
                         return mapSession(
@@ -550,13 +578,13 @@ export const listSessionsOverview = async (
     const recentSessions =
         recentOverview !== null
             ? recentOverview.sessions
-                  .filter((s) => wsById.has(s.workspaceId) && canViewWorkspace(s.workspaceId))
+                  .filter((s) => wsById.has(s.workspaceId) && canViewSession(s.workspaceId, s.id))
                   .map((s) => mapSession(s, false))
             : undefined;
 
     const allowedSessionIds = new Set(
         overview.sessions
-            .filter((s) => wsById.has(s.workspaceId) && canViewWorkspace(s.workspaceId))
+            .filter((s) => wsById.has(s.workspaceId) && canViewSession(s.workspaceId, s.id))
             .map((s) => s.id),
     );
     return {
