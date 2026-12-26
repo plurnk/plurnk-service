@@ -442,4 +442,46 @@ test("{§acp-action-binding} {§client-schedule-command} parseFamilyCommand('sch
         }),
         "daily-math  review  (2026-12-21 · review 2026-12-21T15:00:00Z · loop 12)",
     );
+
+    // {§client-schedule-command} {§client-collection-browsing}: `--status`, `--exhausted` / `--no-exhausted`, and `--ephemeral` / `--no-ephemeral` (#1805)
+    assert.deepEqual(
+        parseFamilyCommand("schedule", ["list", "--status", "open", "--no-exhausted", "--limit", "10"]).params,
+        { status: "open", exhausted: false, limit: 10 },
+    );
+    assert.deepEqual(
+        parseFamilyCommand("schedule", ["list", "math", "--status=done", "--exhausted"]).params,
+        { query: "math", status: "done", exhausted: true },
+    );
+    assert.throws(
+        () => parseFamilyCommand("schedule", ["list", "--status", "bogus"]),
+        /--status must be one of: open, review, done, fail/u,
+    );
+
+    assert.deepEqual(
+        parseFamilyCommand("schedule", ["add", "remind-me", "--ephemeral", "bot", "+5m", "Ping"]).params,
+        {
+            alias: "remind-me",
+            rule: "+5m",
+            target: "session://bot",
+            prompt: "Ping",
+            ephemeral: true,
+        },
+    );
+    assert.deepEqual(
+        parseFamilyCommand("schedule", ["add", "chore", "--once", "--title", "Wash dishes", "--ephemeral"]).params,
+        {
+            alias: "chore",
+            rule: "once",
+            title: "Wash dishes",
+            ephemeral: true,
+        },
+    );
+    const ephemeralInspect = formatScheduleInspect({
+        alias: "chore",
+        state: "active",
+        origin: "workspace",
+        detail: { status: "open", rule: "once" },
+        definition: { rule: "once", title: "Wash dishes", ephemeral: true },
+    });
+    assert.match(ephemeralInspect, /ephemeral:\s+true/u);
 });

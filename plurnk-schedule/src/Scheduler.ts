@@ -47,11 +47,13 @@ import {
 } from "./definition.ts";
 import {
     endOfCalendarDayMs,
+    formatCalendarDate,
     isOneShotRule,
     latestOnOrBefore,
     minimumRecurrenceSpacingMs,
     nextOccurrence,
     occurrenceKey,
+    zoned,
     type ParsedRule,
 } from "./rules.ts";
 
@@ -328,6 +330,8 @@ export interface SchedulerOptions {
     readonly report?: (message: string, cause: unknown) => void;
     // Called after every delivery attempt or status transition settles, so the family can republish its outcomes.
     readonly settled?: (workspaceId: number, alias: string) => Promise<void> | void;
+    // Called when a non-host `ephemeral: true` schedule reaches permanent terminal retirement.
+    readonly retire?: (workspaceId: number, alias: string) => Promise<void> | void;
     // Optional confinement policy reader enforced when reopening timed non-host schedules and pacing event triggers.
     readonly policy?: () => ApplicationSchedulePolicy;
 }
@@ -787,11 +791,63 @@ const isTerminalObligation = (rule: ScheduledRule, nowMs: number): boolean => {
     return nextOccurrence(rule.parsed, nowMs) === null;
 };
 
+const pendingEphemeralAllDayRetirementMs = (
+    rule: ScheduledRule,
+    entry: ScheduleLedgerEntry | undefined,
+    nowMs: number,
+): number | null => {
+    if (
+        rule.definition.ephemeral !== true
+        || rule.origin === "host"
+        || rule.parsed === null
+        || !rule.parsed.allDay
+        || entry?.status !== "done"
+        || !isTerminalObligation(rule, nowMs)
+    ) {
+        return null;
+    }
+    const doneDay = entry.occurrence
+        ?? (entry.doneAt !== null ? formatCalendarDate(zoned(entry.doneAt, rule.parsed.zone)) : null);
+    if (doneDay === null) return nowMs;
+    return endOfCalendarDayMs(doneDay, rule.parsed.zone);
+};
+
+const shouldRetireEphemeral = (
+    rule: ScheduledRule,
+    entry: ScheduleLedgerEntry | undefined,
+    nowMs: number,
+): boolean => {
+    if (rule.definition.ephemeral !== true || rule.origin === "host" || rule.definition.rule === "manual") {
+        return false;
+    }
+    const status: ScheduleStatus = entry?.status ?? "open";
+    if (status === "fail" || status === "review") return false;
+    if (status === "done") {
+        if (!isTerminalObligation(rule, nowMs)) return false;
+        const allDayExpiryMs = pendingEphemeralAllDayRetirementMs(rule, entry, nowMs);
+        if (allDayExpiryMs !== null && nowMs < allDayExpiryMs) return false;
+        return true;
+    }
+    if (rule.parsed === null || rule.definition.sticky === true) return false;
+    if (nextOccurrence(rule.parsed, nowMs) !== null) return false;
+    if (rule.parsed.allDay) {
+        return currentWindowOccurrence(rule, nowMs).key === null;
+    }
+    if (hasExecutionPayload(rule.definition) && rule.catchup) {
+        const catchupCursor = entry?.lastFiredAt ?? entry?.createdAt;
+        if (catchupCursor !== undefined && nextOccurrence(rule.parsed, catchupCursor) !== null) {
+            return false;
+        }
+    }
+    return true;
+};
+
 export default class Scheduler {
     readonly #clock: () => number;
     readonly #timers: SchedulerTimers;
     readonly #report: (message: string, cause: unknown) => void;
     readonly #settled: (workspaceId: number, alias: string) => Promise<void> | void;
+    readonly #retire: ((workspaceId: number, alias: string) => Promise<void> | void) | null;
     readonly #policy: (() => ApplicationSchedulePolicy) | null;
     readonly #armed = new Map<string, Armed>();
     readonly #coalescedTriggers = new Map<string, CoalescedTrigger>();
@@ -822,7 +878,21 @@ export default class Scheduler {
         this.#timers = options.timers ?? SYSTEM_TIMERS;
         this.#report = options.report ?? ((message, cause) => { console.error(`${message}:`, cause); });
         this.#settled = options.settled ?? (() => {});
+        this.#retire = options.retire ?? null;
         this.#policy = options.policy ?? null;
+    }
+
+    async #retireOne(workspaceId: number, alias: string): Promise<void> {
+        if (this.#closing || this.#retire === null) return;
+        const work = Promise.resolve(this.#retire(workspaceId, alias))
+            .catch((cause: unknown) => {
+                this.#report(`ephemeral schedule '${alias}' could not retire in workspace ${workspaceId}`, cause);
+            })
+            .finally(() => {
+                this.#pending.delete(work);
+            });
+        this.#pending.add(work);
+        await work;
     }
 
     now(): number {
@@ -1456,9 +1526,7 @@ export default class Scheduler {
         }
     }
 
-    #isAliasInFlight(workspaceId: number, alias: string): boolean {
-        const entryKey = key(workspaceId, alias);
-        if (this.#runningAliases.has(entryKey)) return true;
+    #hasInFlightSettlingLoop(workspaceId: number, alias: string): boolean {
         const prefix = `${workspaceId}:`;
         for (const [loopKey, info] of this.#inFlightLoops) {
             if (loopKey.startsWith(prefix) && info.alias === alias && info.settleStatus) {
@@ -1466,6 +1534,11 @@ export default class Scheduler {
             }
         }
         return false;
+    }
+
+    #isAliasInFlight(workspaceId: number, alias: string): boolean {
+        if (this.#runningAliases.has(key(workspaceId, alias))) return true;
+        return this.#hasInFlightSettlingLoop(workspaceId, alias);
     }
 
     #scheduleEventTrigger(workspaceId: number, alias: string, context: TriggerEventContext): void {
@@ -1592,7 +1665,9 @@ export default class Scheduler {
                         }
                         ledger.set(alias, nextEntry);
                         await this.#persistEntry(workspaceId, alias, nextEntry);
-                        return { nextEntry, statusChanged: prev?.status !== nextEntry.status };
+                        const retire = !this.#hasInFlightSettlingLoop(workspaceId, alias)
+                            && shouldRetireEphemeral(rule, nextEntry, firedAt);
+                        return { nextEntry, statusChanged: prev?.status !== nextEntry.status, retire };
                     } finally {
                         this.#runningAliases.delete(entryKey);
                         this.#activeCausalChains.delete(entryKey);
@@ -1603,6 +1678,9 @@ export default class Scheduler {
                     this.#emitScheduleChanged(workspaceId, alias, "triggered", settled.nextEntry, rule.definition, undefined, context.causalChain);
                     if (settled.statusChanged) {
                         this.#emitScheduleChanged(workspaceId, alias, "status", settled.nextEntry, rule.definition, undefined, context.causalChain);
+                    }
+                    if (settled.retire && !this.#closing) {
+                        await this.#retireOne(workspaceId, alias);
                     }
                 }
             } finally {
@@ -1802,11 +1880,17 @@ export default class Scheduler {
                 if (armed.workspaceId !== workspaceId) continue;
                 const replacement = rules.get(armed.rule.alias);
                 const state = ledger.get(armed.rule.alias);
+                const pendingAllDayRetireMs = replacement !== undefined && state !== undefined
+                    ? pendingEphemeralAllDayRetirementMs(replacement, state, now)
+                    : null;
                 const keepArmed =
                     replacement !== undefined
                     && state !== undefined
                     && state.status !== "fail"
-                    && !(state.status === "done" && isTerminalObligation(replacement, now))
+                    && (
+                        !(state.status === "done" && isTerminalObligation(replacement, now))
+                        || (pendingAllDayRetireMs !== null && now < pendingAllDayRetireMs && armed.kind === "expiry")
+                    )
                     && (armed.delivering || !rolledAliases.has(armed.rule.alias))
                     && isDeepStrictEqual(replacement.definition, armed.rule.definition);
                 if (keepArmed) {
@@ -1816,11 +1900,28 @@ export default class Scheduler {
                 this.#armed.delete(entryKey);
             }
 
+            const dueEphemeralRetirements: string[] = [];
             for (const rule of rules.values()) {
                 const entryKey = key(workspaceId, rule.alias);
                 const state = ledger.get(rule.alias);
                 if (state === undefined || state.status === "fail") continue;
-                if (state.status === "done" && isTerminalObligation(rule, now)) continue;
+                if (
+                    options.preserveLedger !== true
+                    && options.admission?.alias !== rule.alias
+                    && !this.#isAliasInFlight(workspaceId, rule.alias)
+                    && shouldRetireEphemeral(rule, state, now)
+                ) {
+                    dueEphemeralRetirements.push(rule.alias);
+                    continue;
+                }
+                const pendingAllDayRetireMs = pendingEphemeralAllDayRetirementMs(rule, state, now);
+                if (
+                    state.status === "done"
+                    && isTerminalObligation(rule, now)
+                    && (pendingAllDayRetireMs === null || now >= pendingAllDayRetireMs)
+                ) {
+                    continue;
+                }
                 if (this.#armed.has(entryKey)) continue;
                 const pureDeclarative = isDeclarativeDefinition(rule.definition) && !hasExecutionPayload(rule.definition);
                 const cursor = options.admission?.alias === rule.alias && newlyResetAliases.has(rule.alias)
@@ -1843,6 +1944,11 @@ export default class Scheduler {
             for (const item of pendingNotifications) {
                 this.#emitScheduleChanged(workspaceId, item.alias, item.event, item.entry, item.definition);
             }
+            if (dueEphemeralRetirements.length > 0 && !this.#closing && this.#retire !== null) {
+                for (const alias of dueEphemeralRetirements) {
+                    void this.#retireOne(workspaceId, alias);
+                }
+            }
         });
     }
 
@@ -1857,6 +1963,7 @@ export default class Scheduler {
         readonly doneAt: number | null;
         readonly lastDoneAt: number | null;
         readonly definition: ScheduleDefinition;
+        readonly zone?: string;
         readonly results?: readonly ScheduledStepReceipt[];
         readonly problem?: ProblemDetails;
     }> {
@@ -1902,6 +2009,7 @@ export default class Scheduler {
         let deliveryProblem: ProblemDetails | undefined;
         let updated: ScheduleLedgerEntry;
         let statusChanged = false;
+        let retireAfterRun = false;
         try {
             try {
                 outcome = await this.#deliver(workspaceId, rule);
@@ -1965,6 +2073,11 @@ export default class Scheduler {
                     ledger.set(alias, nextEntry);
                     await this.#persistEntry(workspaceId, alias, nextEntry);
                     statusChanged = prev?.status !== nextEntry.status;
+                    retireAfterRun = !this.#hasInFlightSettlingLoop(workspaceId, alias)
+                        && shouldRetireEphemeral(rule, nextEntry, firedAt);
+                    if (!retireAfterRun && pendingEphemeralAllDayRetirementMs(rule, nextEntry, firedAt) !== null) {
+                        this.#arm(workspaceId, rule, firedAt);
+                    }
                     return nextEntry;
                 } finally {
                     this.#runningAliases.delete(entryKey);
@@ -1979,6 +2092,9 @@ export default class Scheduler {
         if (statusChanged) {
             this.#emitScheduleChanged(workspaceId, alias, "status", updated, rule.definition);
         }
+        if (retireAfterRun && !this.#closing) {
+            await this.#retireOne(workspaceId, alias);
+        }
         if (updated.problem !== undefined) {
             throw new ScheduleDeliveryError(updated.problem);
         }
@@ -1992,6 +2108,7 @@ export default class Scheduler {
             doneAt: updated.doneAt,
             lastDoneAt: updated.lastDoneAt,
             definition: rule.definition,
+            ...(rule.parsed === null ? {} : { zone: rule.parsed.zone }),
             ...(outcome?.results === undefined ? {} : { results: outcome.results }),
         };
     }
@@ -2003,7 +2120,7 @@ export default class Scheduler {
         alias: string,
         status: ScheduleStatus,
         callerContext?: ScheduleCallerContext,
-    ): Promise<ScheduleLedgerEntry & { readonly definition: ScheduleDefinition }> {
+    ): Promise<ScheduleLedgerEntry & { readonly definition: ScheduleDefinition; readonly zone?: string }> {
         const { rule, prevStatus, nextEntry } = await this.#exclusive(async () => {
             await this.ensureLedger(workspaceId);
             const candidate = this.#rules.get(workspaceId)?.get(alias);
@@ -2083,14 +2200,6 @@ export default class Scheduler {
             const entryKey = key(workspaceId, alias);
             const armed = this.#armed.get(entryKey);
 
-            const shouldDisarm =
-                status === "fail"
-                || (status === "done" && isTerminalObligation(candidate, now));
-            if (shouldDisarm && armed !== undefined) {
-                if (armed.handle !== null) this.#timers.clear(armed.handle);
-                this.#armed.delete(entryKey);
-            }
-
             const reviewAt = status === "review"
                 ? now
                 : status === "open"
@@ -2119,6 +2228,18 @@ export default class Scheduler {
                     }
                     : {}),
             };
+            const pendingAllDayRetireMs = pendingEphemeralAllDayRetirementMs(candidate, committed, now);
+            const shouldDisarm =
+                status === "fail"
+                || (
+                    status === "done"
+                    && isTerminalObligation(candidate, now)
+                    && (pendingAllDayRetireMs === null || now >= pendingAllDayRetireMs)
+                );
+            if (shouldDisarm && armed !== undefined) {
+                if (armed.handle !== null) this.#timers.clear(armed.handle);
+                this.#armed.delete(entryKey);
+            }
             ledger.set(alias, committed);
             if (!shouldDisarm) {
                 this.#arm(workspaceId, candidate, now);
@@ -2158,7 +2279,18 @@ export default class Scheduler {
             rule.definition,
             callerContext?.actor?.id,
         );
-        return { ...finalEntry, definition: rule.definition };
+        if (
+            !this.#closing
+            && !this.#isAliasInFlight(workspaceId, alias)
+            && shouldRetireEphemeral(rule, finalEntry, this.#clock())
+        ) {
+            await this.#retireOne(workspaceId, alias);
+        }
+        return {
+            ...finalEntry,
+            definition: rule.definition,
+            ...(rule.parsed === null ? {} : { zone: rule.parsed.zone }),
+        };
     }
 
     async #runTransitionHookOrReviewWakeup(
@@ -2325,13 +2457,21 @@ export default class Scheduler {
                     };
                 }
                 ledger.set(alias, nextEntry);
+                const retire = !this.#isAliasInFlight(workspaceId, alias)
+                    && shouldRetireEphemeral(rule, nextEntry, now);
+                if (!retire && pendingEphemeralAllDayRetirementMs(rule, nextEntry, now) !== null) {
+                    this.#arm(workspaceId, rule, now);
+                }
                 await this.#persistEntry(workspaceId, alias, nextEntry);
-                return { nextEntry, rule, statusChanged: prev.status !== nextEntry.status };
+                return { nextEntry, rule, statusChanged: prev.status !== nextEntry.status, retire };
             });
             if (settled === null) return;
             if (!this.#closing) await this.#settled(workspaceId, alias);
             if (settled.statusChanged) {
                 this.#emitScheduleChanged(workspaceId, alias, "status", settled.nextEntry, settled.rule.definition, undefined, causalChain);
+            }
+            if (settled.retire && !this.#closing) {
+                await this.#retireOne(workspaceId, alias);
             }
         })()
             .catch((cause: unknown) => {
@@ -2356,9 +2496,10 @@ export default class Scheduler {
         const nextDue = terminalDone ? null : nextOccurrence(rule.parsed, after);
         const nextDueMs = nextDue?.epochMilliseconds ?? null;
 
-        let expiryMs: number | null = null;
+        let expiryMs: number | null = pendingEphemeralAllDayRetirementMs(rule, state, after);
         if (
-            rule.parsed.allDay
+            expiryMs === null
+            && rule.parsed.allDay
             && rule.definition.sticky !== true
             && state !== undefined
             && state.occurrence !== null
@@ -2406,17 +2547,17 @@ export default class Scheduler {
         const delivery = (async () => {
             const admission = await this.#exclusive(async () => {
                 if (this.#closing || this.#armed.get(entryKey) !== armed || armed.delivering) {
-                    return { proceed: false as const, rolledEntry: null, skipRefresh: true };
+                    return { proceed: false as const, rolledEntry: null, skipRefresh: true, retire: false };
                 }
                 if (this.#clock() < armed.dueMs) {
                     this.#setTimer(armed);
-                    return { proceed: false as const, rolledEntry: null, skipRefresh: true };
+                    return { proceed: false as const, rolledEntry: null, skipRefresh: true, retire: false };
                 }
                 if (this.#runningAliases.has(entryKey)) {
                     armed.handle = null;
                     this.#armed.delete(entryKey);
                     this.#arm(workspaceId, rule, this.#clock());
-                    return { proceed: false as const, rolledEntry: null, skipRefresh: true };
+                    return { proceed: false as const, rolledEntry: null, skipRefresh: true, retire: false };
                 }
 
                 // Pure declarative obligations or calendar-day midnight expiry wakes advance at 0 model tokens!
@@ -2447,13 +2588,16 @@ export default class Scheduler {
                         await this.#persistEntry(workspaceId, rule.alias, nextEntry);
                         statusChanged = true;
                     }
-                    if (!(nextEntry.status === "done" && isTerminalObligation(rule, firedNow))) {
+                    const retire = !this.#isAliasInFlight(workspaceId, rule.alias)
+                        && shouldRetireEphemeral(rule, nextEntry, firedNow);
+                    if (!retire && (!(nextEntry.status === "done" && isTerminalObligation(rule, firedNow)) || pendingEphemeralAllDayRetirementMs(rule, nextEntry, firedNow) !== null)) {
                         this.#arm(workspaceId, rule, firedNow);
                     }
                     return {
                         proceed: false as const,
                         rolledEntry: statusChanged ? nextEntry : null,
                         skipRefresh: !statusChanged,
+                        retire,
                     };
                 }
 
@@ -2470,7 +2614,7 @@ export default class Scheduler {
                         armed.handle = null;
                         this.#armed.delete(entryKey);
                         this.#arm(workspaceId, rule, firedNow);
-                        return { proceed: false as const, rolledEntry: null, skipRefresh: true };
+                        return { proceed: false as const, rolledEntry: null, skipRefresh: true, retire: false };
                     }
                 }
 
@@ -2485,6 +2629,9 @@ export default class Scheduler {
                 }
                 if (admission.rolledEntry !== null) {
                     this.#emitScheduleChanged(workspaceId, rule.alias, "status", admission.rolledEntry, rule.definition);
+                }
+                if (admission.retire && !this.#closing) {
+                    await this.#retireOne(workspaceId, rule.alias);
                 }
                 return;
             }
@@ -2521,6 +2668,7 @@ export default class Scheduler {
                         const createdAt = prev?.createdAt ?? firedAt;
                         const occ = currentWindowOccurrence(rule, firedAt).key ?? prev?.occurrence ?? null;
                         let nextEntry: ScheduleLedgerEntry;
+                        let retire = false;
                         if (result.status >= 400) {
                             nextEntry = {
                                 definitionHash: hash,
@@ -2551,7 +2699,9 @@ export default class Scheduler {
                                 loopId: outcome!.loopId,
                             };
                             ledger.set(rule.alias, nextEntry);
-                            if (!terminalDone) {
+                            retire = !this.#hasInFlightSettlingLoop(workspaceId, rule.alias)
+                                && shouldRetireEphemeral(rule, nextEntry, nowAfter);
+                            if (!retire && (!terminalDone || pendingEphemeralAllDayRetirementMs(rule, nextEntry, nowAfter) !== null)) {
                                 this.#arm(workspaceId, rule, nowAfter);
                             }
                         }
@@ -2560,6 +2710,7 @@ export default class Scheduler {
                         return {
                             nextEntry,
                             statusChanged: admission.preRolledStatusChange || prev?.status !== nextEntry.status,
+                            retire,
                         };
                     } finally {
                         this.#runningAliases.delete(entryKey);
@@ -2570,6 +2721,9 @@ export default class Scheduler {
                     this.#emitScheduleChanged(workspaceId, rule.alias, "triggered", settled.nextEntry, rule.definition);
                     if (settled.statusChanged) {
                         this.#emitScheduleChanged(workspaceId, rule.alias, "status", settled.nextEntry, rule.definition);
+                    }
+                    if (settled.retire && !this.#closing) {
+                        await this.#retireOne(workspaceId, rule.alias);
                     }
                 }
             } finally {

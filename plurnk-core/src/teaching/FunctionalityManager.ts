@@ -448,7 +448,7 @@ export default class FunctionalityManager extends BaseExecutor {
             properties.status = {
                 type: "string",
                 enum: ["open", "review", "done", "fail"],
-                description: "Set an obligation's lifecycle status (open, review, done, or fail).",
+                description: "With alias, set an obligation's lifecycle status (open, review, done, or fail); without alias, filter listed items by status.",
             };
         }
         if (verbs.includes("discover") && isRecord(entry.inputSchemas.discover)) {
@@ -615,9 +615,19 @@ export default class FunctionalityManager extends BaseExecutor {
         entry: FunctionalityFamilyEntry,
         normalized: Readonly<Record<string, unknown>>,
     ): boolean {
-        if (entry.family !== "schedule" || typeof normalized.status !== "string") return false;
+        if (entry.family !== "schedule" || typeof normalized.alias !== "string" || typeof normalized.status !== "string") {
+            return false;
+        }
         const nonScopeKeys = Object.keys(normalized).filter((key) => key !== "scope");
         return nonScopeKeys.every((key) => key === "alias" || key === "status");
+    }
+
+    static #listFilterKeys(entry: FunctionalityFamilyEntry): ReadonlySet<string> {
+        const props: Record<string, JsonSchema> = {};
+        const defs: Record<string, JsonSchema> = {};
+        FunctionalityManager.#collectSchemaProperties(entry.inputSchemas.list, props, defs);
+        delete props.scope;
+        return Object.keys(props).length > 0 ? new Set(Object.keys(props)) : LIST_FILTER_KEYS;
     }
 
     static #definitionKeys(entry: FunctionalityFamilyEntry): ReadonlySet<string> {
@@ -892,7 +902,8 @@ export default class FunctionalityManager extends BaseExecutor {
                 return rest;
             })()
             : normalized;
-        if (Object.keys(listParsed).filter((key) => key !== "scope").every((key) => LIST_FILTER_KEYS.has(key))) {
+        const listFilterKeys = FunctionalityManager.#listFilterKeys(entry);
+        if (Object.keys(listParsed).filter((key) => key !== "scope").every((key) => listFilterKeys.has(key))) {
             return { verb: "list", params: listParsed };
         }
         const parsed = FunctionalityManager.#normalizeNonListScope(entry, normalized);

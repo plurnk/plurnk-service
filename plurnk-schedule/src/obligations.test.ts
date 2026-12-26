@@ -369,6 +369,12 @@ const createHarness = async (envOverrides: Record<string, string> = {}) => {
         prepared.publish();
         await prepared.commit();
     };
+    actions.set("workspace.schedule.remove", async (params) => {
+        if (typeof params.alias === "string") {
+            await removeAlias(params.alias);
+        }
+        return { status: 200 };
+    });
 
     const appendStreamLine = (target: string, lineObj: Record<string, unknown>) => {
         const prev = streamContents.get(target) ?? "";
@@ -1244,4 +1250,254 @@ test("{§schedule-triggers} URI event triggers (MCP stream/event ?k=v, workspace
         0,
         "cyclic re-trigger back into cycle-a was suppressed",
     );
+});
+
+test("{§schedule-family} {§schedule-ledger} {§schedule-delivery} exhausted truth, list filtering, and ephemeral retirement matrix (#1805)", async (t) => {
+    const h = await createHarness({
+        PLURNK_SCHEDULE_hostonce: JSON.stringify({
+            rule: "+5s",
+            ephemeral: true,
+            run: [{ server: "plurnk", tool: "note", arguments: { text: "host" } }],
+        }),
+    });
+    t.after(() => h.mod.stop());
+
+    // 1. `ephemeral: true` is forbidden with reusable `rule: "manual"` (explicit or default).
+    const manualProb = await catchProblem(() =>
+        h.mod.functionality.admit(
+            { alias: "bad-manual", ephemeral: true, title: "Cannot retire reusable manual" },
+            { workspaceId: 1 },
+        ),
+    );
+    assert.equal(manualProb.status, 400);
+    assert.match(manualProb.type, /definition-invalid$/u);
+
+    // 2. `exhausted` truth across `"once"` and active/sticky/expired `VALUE=DATE` rules + `matchesListFilter` partition.
+    const { prepared: pOnceOpen } = await h.upsert("once-task", { rule: "once", title: "Do once" });
+    assert.equal((pOnceOpen.outcomes.get("once-task") as { detail: { exhausted: boolean } }).detail.exhausted, false);
+
+    await h.invokeAction("workspace.schedule.status", { alias: "once-task", status: "done" }, { scope: "workspace", workspaceId: 1 });
+    const pOnceDone = await h.mod.functionality.coldOutcomes(
+        new Map([["once-task", { definition: h.defs.get("once-task")! }]]),
+        { workspaceId: 1 },
+    );
+    assert.equal((pOnceDone.get("once-task") as { detail: { exhausted: boolean } }).detail.exhausted, true);
+
+    await h.invokeAction("workspace.schedule.status", { alias: "once-task", status: "open" }, { scope: "workspace", workspaceId: 1 });
+    const pOnceReopened = await h.mod.functionality.coldOutcomes(
+        new Map([["once-task", { definition: h.defs.get("once-task")! }]]),
+        { workspaceId: 1 },
+    );
+    assert.equal((pOnceReopened.get("once-task") as { detail: { exhausted: boolean } }).detail.exhausted, false);
+
+    await h.upsert("today-assignment", { rule: "2026-12-21", title: "Today Chapter 4" });
+    await h.upsert("sticky-assignment", { rule: "2026-12-21", title: "Sticky Chapter 5", sticky: true });
+    const day1Outcomes = await h.mod.functionality.coldOutcomes(
+        new Map([
+            ["today-assignment", { definition: h.defs.get("today-assignment")! }],
+            ["sticky-assignment", { definition: h.defs.get("sticky-assignment")! }],
+        ]),
+        { workspaceId: 1 },
+    );
+    assert.equal(
+        (day1Outcomes.get("today-assignment") as { detail: { exhausted: boolean } }).detail.exhausted,
+        false,
+        "active same-day VALUE=DATE obligation is not exhausted while open on its scheduled day",
+    );
+
+    // Filter matrix on `matchesListFilter` (`status` and `exhausted` partition).
+    const sampleItems = [
+        { alias: "open-item", origin: "workspace" as const, state: "active" as const, detail: { status: "open", exhausted: false } },
+        { alias: "done-item", origin: "workspace" as const, state: "active" as const, detail: { status: "done", exhausted: true } },
+        { alias: "failed-item", origin: "workspace" as const, state: "unavailable" as const, problem: manualProb },
+        { alias: "disabled-item", origin: "workspace" as const, state: "disabled" as const },
+    ];
+    assert.deepEqual(
+        sampleItems.filter((item) => h.mod.functionality.matchesListFilter(item, { status: "fail" })).map((i) => i.alias),
+        ["failed-item"],
+    );
+    assert.deepEqual(
+        sampleItems.filter((item) => h.mod.functionality.matchesListFilter(item, { status: "open" })).map((i) => i.alias),
+        ["open-item"],
+    );
+    const exTrue = sampleItems.filter((item) => h.mod.functionality.matchesListFilter(item, { exhausted: true }));
+    const exFalse = sampleItems.filter((item) => h.mod.functionality.matchesListFilter(item, { exhausted: false }));
+    assert.equal(exTrue.length + exFalse.length, sampleItems.length, "boolean exhausted filter partitions all definitions");
+    assert.deepEqual(exTrue.map((i) => i.alias), ["done-item"]);
+
+    // 3. Ephemeral scripted `+5s` retires immediately on 200 completion, while `origin === "host"` never auto-retires.
+    const hostEntries = await h.mod.functionality.available();
+    const hostOnce = hostEntries.find((e) => e.alias === "hostonce")!;
+    assert.ok(hostOnce);
+    h.defs.set("hostonce", hostOnce.definition);
+    await h.upsert("ephemeral-script", {
+        rule: "+5s",
+        ephemeral: true,
+        run: [{ server: "plurnk", tool: "note", arguments: { text: "one-shot" } }],
+    });
+    // Sync with `hostonce` marked as host origin.
+    const prepWithHost = await h.mod.functionality.prepare({
+        workspaceId: 1,
+        signal: new AbortController().signal,
+        enabled: new Map(
+            [...h.defs.entries()].map(([k, v]) => [k, { definition: v, ...(k === "hostonce" ? { origin: "host" as const } : {}) }]),
+        ),
+        previous: null,
+        failure: "reject",
+        progress: () => undefined,
+        admissions: [],
+        retain: () => () => {},
+    });
+    prepWithHost.publish();
+    await prepWithHost.commit();
+
+    h.notifications.length = 0;
+    await h.time.advance(DAY1_08 + 5 * SECOND);
+    await flush();
+
+    assert.equal(h.defs.has("ephemeral-script"), false, "ephemeral one-shot script removed after 200 fire");
+    assert.equal(h.entryStore.has("1:@plurnk/plurnk-schedule:occurrence:ephemeral-script"), false, "occurrence ledger row deleted");
+    assert.equal(h.defs.has("hostonce"), true, "host-origin ephemeral schedule is exempt from auto-removal");
+    const scriptEvents = h.notifications
+        .filter((n) => n.event === "schedule/changed" && (n.data as ScheduleChangedNotification).alias === "ephemeral-script")
+        .map((n) => (n.data as ScheduleChangedNotification).event);
+    assert.deepEqual(scriptEvents, ["triggered", "status", "removed"]);
+
+    // 4. Ephemeral agentic `prompt` waits for `loop/terminated`: preserves `status === "fail"` on loop error, retires on loop 200.
+    await h.upsert("ephemeral-fail-prompt", {
+        rule: "+10s",
+        ephemeral: true,
+        target: "session://ops",
+        prompt: "Will fail.",
+    });
+    await h.upsert("ephemeral-ok-prompt", {
+        rule: "+10s",
+        ephemeral: true,
+        target: "session://ops",
+        prompt: "Will succeed.",
+    });
+    const loopsBefore = h.loopRuns.length;
+    await h.time.advance(DAY1_08 + 15 * SECOND);
+    await flush();
+    assert.equal(h.loopRuns.length, loopsBefore + 2);
+    assert.equal(h.defs.has("ephemeral-fail-prompt"), true, "still present while loop is in flight");
+    assert.equal(h.defs.has("ephemeral-ok-prompt"), true, "still present while loop is in flight");
+
+    const emptyUsage = {
+        accounting: { requests: [], usage: null, knownUsage: null, costUsd: null, knownCostUsd: null },
+        curationWeight: null,
+        curationBudget: null,
+        contextTokens: null,
+        contextCapacity: null,
+        meta: {},
+    };
+    const failLoop = h.loopRuns.find((l) => l.source === "schedule://ephemeral-fail-prompt")!;
+    const okLoop = h.loopRuns.find((l) => l.source === "schedule://ephemeral-ok-prompt")!;
+    h.emitEvent(1, "loop/terminated", {
+        sessionId: 1,
+        loopId: failLoop.loopId,
+        loopSeq: 1,
+        turnIds: [1],
+        attributions: [],
+        terminatedAt: h.time.now,
+        usage: emptyUsage,
+        hitMaxTurns: false,
+        result: {
+            status: 500,
+            problem: {
+                type: "https://problems.plurnk.xyz/engine/loop-failed",
+                title: "Loop failed",
+                status: 500,
+                detail: "Loop failed.",
+            },
+        },
+    });
+    await flush();
+    assert.equal(h.defs.has("ephemeral-fail-prompt"), true, "failed ephemeral schedule is retained for diagnostics");
+    assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "ephemeral-fail-prompt")?.status, "fail");
+
+    h.emitEvent(1, "loop/terminated", {
+        sessionId: 1,
+        loopId: okLoop.loopId,
+        loopSeq: 2,
+        turnIds: [2],
+        attributions: [],
+        terminatedAt: h.time.now,
+        usage: emptyUsage,
+        hitMaxTurns: false,
+        result: { status: 200 },
+    });
+    await flush();
+    assert.equal(h.defs.has("ephemeral-ok-prompt"), false, "200 loop termination retires exhausted ephemeral prompt schedule");
+
+    // 5. Ephemeral `COUNT=2` recurring rule survives occurrence 1 and retires after occurrence 2 settles.
+    await h.upsert("ephemeral-twice", {
+        rule: "DTSTART;TZID=UTC:20261221T080100\nRRULE:FREQ=MINUTELY;COUNT=2",
+        ephemeral: true,
+        run: [{ server: "plurnk", tool: "note", arguments: { text: "count2" } }],
+    });
+    await h.time.advance(Date.UTC(2026, 11, 21, 8, 1, 0));
+    await flush();
+    assert.equal(h.defs.has("ephemeral-twice"), true, "retained after 1st of 2 occurrences");
+    await h.time.advance(Date.UTC(2026, 11, 21, 8, 2, 0));
+    await flush();
+    assert.equal(h.defs.has("ephemeral-twice"), false, "retired after final 2nd occurrence settles");
+
+    // 6. Ephemeral `rule: "once"` runs `on.done` hook before retiring, and `VALUE=DATE` retains completed checkmark until midnight!
+    await h.upsert("ephemeral-once-hook", {
+        rule: "once",
+        title: "One-off chore",
+        ephemeral: true,
+        on: {
+            done: {
+                run: [{ server: "plurnk", tool: "note", arguments: { text: "celebrate" } }],
+            },
+        },
+    });
+    const dispatchesBeforeHook = h.dispatches.length;
+    await h.invokeAction("workspace.schedule.status", { alias: "ephemeral-once-hook", status: "done" }, { scope: "workspace", workspaceId: 1 });
+    await flush();
+    assert.equal(h.dispatches.length, dispatchesBeforeHook + 1, "on.done hook executed before retirement");
+    assert.equal(h.defs.has("ephemeral-once-hook"), false, "ephemeral once task retired after on.done hook");
+
+    await h.upsert("ephemeral-today-done", {
+        rule: "2026-12-21",
+        title: "Math Quiz",
+        ephemeral: true,
+    });
+    await h.upsert("ephemeral-today-uncompleted", {
+        rule: "2026-12-21",
+        title: "Optional Bonus",
+        ephemeral: true,
+    });
+    await h.invokeAction("workspace.schedule.status", { alias: "ephemeral-today-done", status: "done" }, { scope: "workspace", workspaceId: 1 });
+    await flush();
+    assert.equal(h.defs.has("ephemeral-today-done"), true, "completed VALUE=DATE task stays on Today's board until midnight");
+    const sameDayDetail = (
+        (await h.mod.functionality.coldOutcomes(
+            new Map([["ephemeral-today-done", { definition: h.defs.get("ephemeral-today-done")! }]]),
+            { workspaceId: 1 },
+        )).get("ephemeral-today-done") as { detail: { status: string; exhausted: boolean; ephemeral?: boolean } }
+    ).detail;
+    assert.deepEqual(
+        { status: sameDayDetail.status, exhausted: sameDayDetail.exhausted, ephemeral: sameDayDetail.ephemeral },
+        { status: "done", exhausted: true, ephemeral: true },
+    );
+
+    // Advance to 2026-12-22T00:00:00Z (midnight!): both completed and uncompleted non-sticky ephemeral single-day items retire,
+    // while non-ephemeral `today-assignment` expires to `exhausted: true` and `sticky-assignment` remains `exhausted: false`!
+    await h.time.advance(Date.UTC(2026, 11, 22, 0, 0, 0));
+    await flush();
+    assert.equal(h.defs.has("ephemeral-today-done"), false, "completed ephemeral VALUE=DATE task retired at midnight");
+    assert.equal(h.defs.has("ephemeral-today-uncompleted"), false, "expired non-sticky ephemeral VALUE=DATE task retired at midnight");
+
+    const day2Outcomes = await h.mod.functionality.coldOutcomes(
+        new Map([
+            ["today-assignment", { definition: h.defs.get("today-assignment")! }],
+            ["sticky-assignment", { definition: h.defs.get("sticky-assignment")! }],
+        ]),
+        { workspaceId: 1 },
+    );
+    assert.equal((day2Outcomes.get("today-assignment") as { detail: { exhausted: boolean } }).detail.exhausted, true);
+    assert.equal((day2Outcomes.get("sticky-assignment") as { detail: { exhausted: boolean } }).detail.exhausted, false);
 });

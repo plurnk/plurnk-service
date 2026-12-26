@@ -9,6 +9,7 @@ import {
     extractExteriorActorId,
     isRecord,
     type JsonSchema,
+    type ScheduleTaskFields as SharedScheduleTaskFields,
     type ScheduledToolCall,
 } from "@plurnk/plurnk-contracts";
 
@@ -71,17 +72,7 @@ export const extractHookToolCalls = (
     return scripts;
 };
 
-export interface ScheduleTaskFields {
-    readonly rule: string;
-    readonly title?: string;
-    readonly description?: string;
-    readonly owner?: string;
-    readonly assignee?: string;
-    readonly sticky?: boolean;
-    readonly catchup?: boolean;
-    readonly on?: ScheduleTriggerSpec;
-    readonly [extension: `${string}:${string}`]: unknown;
-}
+export type ScheduleTaskFields = SharedScheduleTaskFields<ScheduleTriggerSpec>;
 
 export interface PromptScheduleDefinition extends ScheduleTaskFields {
     readonly target: string;
@@ -189,6 +180,11 @@ const CATCHUP_SCHEMA: JsonSchema = Object.freeze({
     description: "Whether an occurrence missed while the daemon was offline fires once on wake (defaults to true for one-shot and daily/slower rules).",
 });
 
+const EPHEMERAL_SCHEMA: JsonSchema = Object.freeze({
+    type: "boolean",
+    description: "Whether to automatically remove this non-host schedule once it is permanently exhausted and settled done (retaining completed VALUE=DATE items until end-of-day midnight); defaults to false and is forbidden with rule 'manual'.",
+});
+
 const TRIGGER_STRING_SCHEMA: JsonSchema = Object.freeze({
     type: "string",
     minLength: 1,
@@ -218,6 +214,7 @@ const CORE_TASK_PROPERTIES: Readonly<Record<string, JsonSchema>> = Object.freeze
     assignee: PRINCIPAL_SCHEMA,
     sticky: STICKY_SCHEMA,
     catchup: CATCHUP_SCHEMA,
+    ephemeral: EPHEMERAL_SCHEMA,
     on: ON_SCHEMA,
 });
 
@@ -432,6 +429,16 @@ export const readDefinition = (value: unknown): ScheduleDefinition => {
                 keyword: "dependentSchemas",
                 keywordLocation: "#/$defs/declarativeSchedule/dependentSchemas/persona",
                 error: "Declarative obligations only admit 'persona' when 'owner' is a session://<name> target.",
+            },
+        ]);
+    }
+    if (normalized.ephemeral === true && normalized.rule === "manual") {
+        throw new DefinitionError([
+            {
+                instanceLocation: "#/ephemeral",
+                keyword: "dependentSchemas",
+                keywordLocation: "#/properties/ephemeral",
+                error: "Ephemeral retirement cannot be combined with reusable rule 'manual'.",
             },
         ]);
     }

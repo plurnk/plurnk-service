@@ -228,14 +228,15 @@ const usesExclusiveWorkspaceGate = (adapter: HostFunctionalityAdapter): boolean 
     adapter.workspaceGate !== "none";
 
 const filterAndPageList = (
-    family: string,
+    adapter: Pick<HostFunctionalityAdapter, "family" | "matchesListFilter">,
     projections: readonly FunctionalityDefinitionState[],
-    query: FunctionalityListQuery,
+    query: FunctionalityListQuery & Readonly<Record<string, unknown>>,
 ): FunctionalityListResult => {
     const term = query.query?.trim().toLowerCase() ?? "";
     const filtered = projections.filter((item) => {
         if (query.state !== undefined && item.state !== query.state) return false;
         if (query.origin !== undefined && item.origin !== query.origin) return false;
+        if (adapter.matchesListFilter !== undefined && !adapter.matchesListFilter(item, query)) return false;
         if (term.length > 0 && !definitionHaystack(item).includes(term)) return false;
         return true;
     });
@@ -246,7 +247,7 @@ const filterAndPageList = (
         : filtered.slice(offset, offset + query.limit);
     const nextOffset = offset + definitions.length < total ? offset + definitions.length : undefined;
     return Validator.assertFunctionalityListResult({
-        family,
+        family: adapter.family,
         definitions,
         offset,
         total,
@@ -412,10 +413,17 @@ export default class Functionality {
                     ...addressing.add,
                     properties: { ...(isRecord(addressing.add.properties) ? addressing.add.properties : {}), ...clientExtraProps },
                 });
+        const listInput: JsonSchema = adapter.listProperties === undefined
+            ? LIST_QUERY_INPUT
+            : Object.freeze({
+                type: "object",
+                additionalProperties: false,
+                properties: { ...listQuerySchema.properties, ...adapter.listProperties },
+            });
         const selectInput = scopedInput(addressing?.select ?? ALIAS_INPUT);
         // {§functionality-replacement} A family without discovery has no discover verb.
         const schemas: Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>> = Object.freeze({
-            list: scopedInput(LIST_QUERY_INPUT),
+            list: scopedInput(listInput),
             ...(discovery === undefined ? {} : { discover: scopedInput(discoverInput(discovery)) }),
             add: addInput,
             ...(addressing === undefined ? { replace: addInput } : {}),
@@ -440,7 +448,7 @@ export default class Functionality {
                 : addressing.add;
         const serviceSelectInput: JsonSchema = addressing?.select ?? ALIAS_INPUT;
         const serviceSchemas: Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>> = Object.freeze({
-            list: LIST_QUERY_INPUT,
+            list: listInput,
             ...(discovery === undefined ? {} : { discover: discoverInput(discovery) }),
             add: serviceAddInput,
             ...(addressing === undefined ? { replace: serviceAddInput } : {}),
@@ -1031,7 +1039,7 @@ export default class Functionality {
     async #list(
         adapter: HostFunctionalityAdapter,
         identity: WorkspaceScopedIdentity,
-        query: FunctionalityListQuery = {},
+        query: FunctionalityListQuery & Readonly<Record<string, unknown>> = {},
     ): Promise<FunctionalityListResult> {
         const family = this.#families.get(this.#key(identity.workspaceId, adapter.family));
         const state = family?.state ?? await this.#loadState(adapter, identity.workspaceId);
@@ -1072,7 +1080,7 @@ export default class Functionality {
                 ...(coldDetail === undefined ? {} : { detail: coldDetail }),
             });
         });
-        return filterAndPageList(adapter.family, projections, query);
+        return filterAndPageList(adapter, projections, query);
     }
 
     static #formatSchemaDiagnostic(
@@ -1135,7 +1143,7 @@ export default class Functionality {
             const projections = [...effective.values()].map((definition) =>
                 FunctionalityState.projection(definition, { state: "dormant" }),
             );
-            return { status: 200, body: filterAndPageList(adapter.family, projections, input) };
+            return { status: 200, body: filterAndPageList(adapter, projections, input) };
         }
         if (this.#host.replaceServiceModuleState === undefined) {
             throw new Error(`Service-scoped ${adapter.family} persistence is unavailable in this coordinator host.`);
@@ -1215,7 +1223,7 @@ export default class Functionality {
             prepared.publish();
             await prepared.commit();
             const projections = [...effective.values()].map((definition) => FunctionalityState.projection(definition, prepared.outcomes.get(definition.alias)));
-            return { status: 200, body: filterAndPageList(adapter.family, projections, listQuery) };
+            return { status: 200, body: filterAndPageList(adapter, projections, listQuery) };
         }
         const transition = await FunctionalityState.transition(adapter, verb, input, identity, caller, state, effective);
         const nextState: FamilyState = { version: STATE_VERSION, definitions: transition.definitions };

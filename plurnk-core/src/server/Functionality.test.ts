@@ -2446,4 +2446,124 @@ test("{§functionality-model-projection} {§reno} FunctionalityManager resolves 
         },
     });
 });
+
+test("{§functionality-coordinator} {§functionality-adapter} {§functionality-model-projection} adapter listProperties and matchesListFilter filter schedule list before pagination while preserving alias status updates (#1805)", async () => {
+    const actions = new Map<string, ModuleActionRegistration>();
+    const invokedStatusUpdates: Array<Readonly<Record<string, unknown>>> = [];
+    let provider!: WorkspaceCapabilityProvider;
+    const store = new Map<string, unknown>();
+
+    const coord = new Functionality({
+        signal: new AbortController().signal,
+        registerModuleAction: (reg) => { actions.set(reg.name, reg); },
+        invokeModuleAction: async (name, params) => {
+            if (name === "workspace.schedule.status") {
+                invokedStatusUpdates.push(params);
+                return { alias: params.alias, status: params.status };
+            }
+            const found = actions.get(name);
+            if (found === undefined) throw new Error(`missing action ${name}`);
+            return found.handler(params, { scope: "workspace", workspaceId: 1 });
+        },
+        resolveSessionAuthority: async () => ({ sessionName: "main", isAdmin: true }),
+        registerWorkspaceCapabilityProvider: (_owner, p) => { provider = p; },
+        readWorkspaceModuleState: async (_ws, owner) => store.get(owner) ?? null,
+        replaceWorkspaceCapabilities: async (rep, opts) => {
+            opts?.publish?.();
+            store.set(rep.namespaceOwner, rep.state);
+        },
+        readSessionModuleState: async () => null,
+        replaceSessionModuleState: async () => {},
+        withWorkspaceGate: async (_ws, _owner, _gate, run) => run(),
+        atWorkspaceBoundary: async (_ws, run) => run(),
+        retainWorkspace: () => () => {},
+        preparationChanged: () => {},
+    });
+
+    const items: Record<string, { status: string; exhausted: boolean }> = {
+        a: { status: "open", exhausted: false },
+        b: { status: "done", exhausted: true },
+        c: { status: "open", exhausted: true },
+        d: { status: "review", exhausted: false },
+    };
+
+    coord.register({
+        family: "schedule",
+        namespaceOwner: "test:schedule-list-filters",
+        scopes: ["workspace"],
+        workspaceGate: "none",
+        summary: "Schedule test family.",
+        definitionSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: { rule: { type: "string" } },
+        },
+        listProperties: {
+            status: { type: "string", enum: ["open", "review", "done", "fail"] },
+            exhausted: { type: "boolean" },
+        },
+        matchesListFilter: (item, query) => {
+            const det = item.detail;
+            const itemStatus = det !== undefined && "status" in det ? det.status : undefined;
+            const itemExhausted = det !== undefined && "exhausted" in det ? Boolean(det.exhausted) : false;
+            if (typeof query.status === "string" && itemStatus !== query.status) return false;
+            if (typeof query.exhausted === "boolean" && itemExhausted !== query.exhausted) return false;
+            return true;
+        },
+        available: async () =>
+            Object.keys(items).map((alias) => ({
+                alias,
+                enabled: true,
+                origin: "workspace" as const,
+                definition: { rule: "once" },
+            })),
+        admit: async (input) => {
+            const rec = input as { alias: string; rule?: string };
+            return { alias: rec.alias, definition: { rule: rec.rule ?? "once" } };
+        },
+        prepare: async ({ enabled }) => ({
+            documents: [],
+            outcomes: new Map(
+                [...enabled.keys()].map((alias) => [alias, { state: "active" as const, detail: items[alias] }]),
+            ),
+            snapshot: {},
+            publish: () => undefined,
+            commit: async () => {},
+            abort: async () => {},
+        }),
+        teardown: async () => {},
+    });
+    await provider.activate({ workspaceId: 1, retain: () => () => {} });
+
+    // 1. Client action `workspace.schedule.list` filters before pagination (`total` reflects filtered items).
+    const filteredAction = (await actions.get("workspace.schedule.list")!.handler(
+        { status: "open", exhausted: false, limit: 1 },
+        { scope: "workspace", workspaceId: 1 },
+    )) as { total: number; definitions: Array<{ alias: string }> };
+    assert.equal(filteredAction.total, 1);
+    assert.deepEqual(filteredAction.definitions.map((d) => d.alias), ["a"]);
+
+    // 2. Model `plurnk.schedule({ status: "open", exhausted: false })` routes to `list` (`effect: "read"`), whereas `{ alias, status }` routes to `workspace.schedule.status` (`effect: "host"`).
+    const manager = new FunctionalityManager({
+        coordinator: coord,
+        workspaceId: 1,
+        sessionId: 7,
+        writer: "model",
+        entries: () => coord.familyEntries(1),
+    });
+    assert.equal(manager.effectForInvocation("schedule", JSON.stringify({ status: "open" }), 1), "read");
+    assert.equal(manager.effectForInvocation("schedule", JSON.stringify({ exhausted: false }), 1), "read");
+    assert.equal(manager.effectForInvocation("schedule", JSON.stringify({ alias: "a", status: "done" }), 1), "host");
+
+    const listCall = args("schedule", JSON.stringify({ exhausted: false }), "plurnk");
+    const listRes = await manager.run(listCall.args);
+    assert.equal(listRes.status, 200);
+    assert.equal(invokedStatusUpdates.length, 0, "status/exhausted without alias never invokes workspace.schedule.status");
+    const parsedList = JSON.parse(listCall.written.join("")) as { total: number; definitions: Array<{ alias: string }> };
+    assert.deepEqual(parsedList.definitions.map((d) => d.alias), ["a", "d"]);
+
+    const statusRes = await manager.run(args("schedule", JSON.stringify({ alias: "a", status: "done" }), "plurnk").args);
+    assert.equal(statusRes.status, 200);
+    assert.deepEqual(invokedStatusUpdates, [{ alias: "a", status: "done" }]);
+});
 });
