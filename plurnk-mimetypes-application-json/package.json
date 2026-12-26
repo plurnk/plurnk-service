@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-mimetypes-application-json",
-    "version": "14.3.0",
+    "version": "14.4.0",
     "description": "application/json and application/jsonc mimetype handler for plurnk-service.",
     "keywords": [
         "plurnk",
