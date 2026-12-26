@@ -572,7 +572,7 @@ test("{§db-migrations}: opening a database newer than the build names both vers
         new SqlRiteSync({ path: dbPath, dir: newer }).close();
     });
     assert.equal(result.code, 1, `the launcher fails closed (stderr: ${result.stderr})`);
-    assert.match(result.stderr, /database schema \(version 99\) is newer than this build \(schema version 42\)/, "both schema versions read are named");
+    assert.match(result.stderr, /database schema \(version 99\) is newer than this build \(schema version 43\)/, "both schema versions read are named");
 });
 
 test("{§db-migrations}: opening a pre-floor database names both versions read and non-destructive remediation", async () => {
@@ -710,7 +710,7 @@ const baselineTriggers = async (): Promise<Array<{ name: string; when: string; w
     const chapters = (await readdir(dir)).filter((name) => name.endsWith(".sql")).toSorted();
     assert.deepEqual(
         chapters,
-        ["041_baseline.sql", "042_aoe_tenancy_and_module_entries.sql"],
+        ["041_baseline.sql", "042_aoe_tenancy_and_module_entries.sql", "043_content_addressed_assistant_replay.sql"],
         "migrations start at the 13.0.0 baseline (041) followed by consecutive chapters",
     );
     // {§db-migrations}: a chapter that rebuilds a table redeclares that table's guards, so the
@@ -803,7 +803,7 @@ describe("schema-query-plans", () => {
 
 const PROJECT_ROOT = resolve(import.meta.dirname, "../..");
 // Workload-scaled tables; retention does not make a full scan a bounded lookup.
-const GROWING = new Set(["workspaces", "model_routes", "log_entry_rows", "entries", "entry_channel_rows", "entry_channel_segments", "contents", "subscriptions", "sessions", "loops", "turns", "symbol_defs", "symbol_refs", "derivations", "ambient_events", "provider_requests", "inference_calls", "model_calls", "turn_attempts", "log_entry_projections", "loop_notices", "native_contents", "proposal_decisions", "client_interactions", "turn_source_rows", "turn_sections", "turn_section_items"]);
+const GROWING = new Set(["workspaces", "model_routes", "log_entry_rows", "entries", "entry_channel_rows", "entry_channel_segments", "contents", "subscriptions", "sessions", "loops", "turns", "symbol_defs", "symbol_refs", "derivations", "ambient_events", "provider_requests", "inference_calls", "model_calls", "turn_attempts", "log_entry_projections", "loop_notices", "native_contents", "proposal_decisions", "client_interactions", "turn_source_rows", "turn_sections", "turn_section_items", "turn_assistant_replays"]);
 // Statements that read a whole table on purpose (forensic digest, startup recovery, whole-workspace listings).
 // A retention collector considers every row of its table by definition ({§content-store}).
 // A write through a content-interning view ({§content-store}) plans as a SEARCH of its rows plus a

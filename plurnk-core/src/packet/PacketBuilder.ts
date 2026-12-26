@@ -609,8 +609,15 @@ export default class PacketBuilder {
             .reduce((sum, { content }) => sum + weighContent(content), 0);
         const weight = renderWeight + attachmentsWeight;
         const curationWeight = Math.max(0, weight - floorWeight);
-        const retainedReplayEntries = [...assistantReplay.entries()].filter(([sectionName]) =>
-            sections.some((section) => section.name === sectionName));
+        const targetReplay = provider.replayIdentity;
+        const retainedReplayEntries = [...assistantReplay.entries()].filter(
+            ([sectionName, entry]) =>
+                sections.some((section) => section.name === sectionName)
+                && (targetReplay === undefined
+                    || (entry.api === targetReplay.api
+                        && entry.provider === targetReplay.provider
+                        && entry.model === targetReplay.model)),
+        );
         // {§log-wire-format}: all text is already in the ordered messages.
         const packet: RequestPacket = {
             weight,

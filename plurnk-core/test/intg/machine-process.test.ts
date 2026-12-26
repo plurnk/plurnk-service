@@ -1096,14 +1096,14 @@ test("{§db-migrations}: a database from before the 13.0.0 support floor or from
             new RegExp(`database schema \\(version ${version}\\) precedes the 13\\.0\\.0 support floor \\(schema version 41\\); point PLURNK_SERVICE_DB_PATH at a new file or move the database`),
         );
     }
-    for (const futureVersion of [43, 99]) {
+    for (const futureVersion of [44, 99]) {
         const newerPath = await baseline(t, V13_0_0_BASELINE);
         const raw = new DatabaseSync(newerPath);
         try { raw.exec(`PRAGMA user_version = ${futureVersion};`); }
         finally { raw.close(); }
         await assert.rejects(
             () => openMigrated(newerPath),
-            new RegExp(`database schema \\(version ${futureVersion}\\) is newer than this build \\(schema version 42\\); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file`),
+            new RegExp(`database schema \\(version ${futureVersion}\\) is newer than this build \\(schema version 43\\); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file`),
         );
     }
 });
@@ -1111,7 +1111,7 @@ test("{§db-migrations}: a database from before the 13.0.0 support floor or from
 test("{§db-migrations}: versions are consecutive from the 13.0.0 baseline and a fresh database lands on the last", async () => {
     const versions = SqlRiteCore.loadChunks({ dir: MIGRATIONS_DIR }).MIGRATE.map(({ version }) => version);
     assert.deepEqual(versions, versions.map((_, index) => index + V13_0_0_BASELINE.version), "versions are numbered consecutively from the 13.0.0 baseline with no gaps");
-    assert.equal(versions.at(-1), 42, "the latest chapter version is present");
+    assert.equal(versions.at(-1), 43, "the latest chapter version is present");
     const db = await openMigrated();
     try {
         const row = await db.test_schema_version.get<{ v: number }>({});
@@ -1144,11 +1144,14 @@ test("{§db-migrations}: tagged 13.0.0 (v41) keeps its released shape and a boot
                 (1, 1, 1, 200, 'hello', -1, '{"status":200}');
             INSERT INTO contents (id, hash, content) VALUES (1, '${itemHash}', '${itemText}');
             INSERT INTO turns (id, loop_id, sequence, producer, kind, status, packet, model) VALUES
-                (1, 1, 1, 'model', 'inference', 200, '{"weight":4,"attributions":[],"assistant":{"content":"","ops":[],"reasoning":null},"assistantRaw":null}', 'mock');
+                (1, 1, 1, 'model', 'inference', 200, '{"weight":4,"attributions":[],"assistant":{"content":"","ops":[],"reasoning":null},"assistantRaw":null}', 'mock'),
+                (2, 1, 2, 'model', 'inference', 200, '{"weight":4,"attributions":[],"assistantReplay":{"emission-history/1/1":{"api":"google-generative-ai","provider":"google","model":"gemini-3-pro","toolCallSignatures":{"call_1_1_0":"sig-v13-upgrade"}}},"assistant":{"content":"","ops":[],"reasoning":null},"assistantRaw":null}', 'mock');
             INSERT INTO turn_sections (turn_id, position, name, slot, header, weight) VALUES
-                (1, 0, 'log', 'user', 'Log', 4);
+                (1, 0, 'log', 'user', 'Log', 4),
+                (2, 0, 'log', 'user', 'Log', 4);
             INSERT INTO turn_section_items (turn_id, section, position, content_id) VALUES
-                (1, 0, 0, 1);
+                (1, 0, 0, 1),
+                (2, 0, 0, 1);
         `);
     } finally {
         before.close();
@@ -1164,7 +1167,13 @@ test("{§db-migrations}: tagged 13.0.0 (v41) keeps its released shape and a boot
 
     const after = new DatabaseSync(path, { readOnly: true });
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 42);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 43);
+        const inlineLeft = (after.prepare("SELECT COUNT(*) AS n FROM turns WHERE packet IS NOT NULL AND json_type(packet, '$.assistantReplay') IS NOT NULL").get() as { n: number }).n;
+        assert.equal(inlineLeft, 0, "migration 043 strips inline assistantReplay from turns.packet");
+        const replayRows = (after.prepare("SELECT COUNT(*) AS total, COUNT(DISTINCT content_id) AS distinctContents FROM turn_assistant_replays").get() as { total: number; distinctContents: number });
+        assert.deepEqual({ ...replayRows }, { total: 2, distinctContents: 1 }, "source turn and forked turn share one deduplicated content_id in turn_assistant_replays");
+        const rehydrated = after.prepare("SELECT json_extract(packet, '$.assistantReplay.\"emission-history/1/1\".toolCallSignatures.call_1_1_0') AS sig FROM turn_packets WHERE sequence = 2 ORDER BY id").all() as Array<{ sig: string }>;
+        assert.deepEqual(rehydrated.map((r) => r.sig), ["sig-v13-upgrade", "sig-v13-upgrade"], "turn_packets rehydrates assistantReplay across source and forked turns");
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         assert.deepEqual(after.prepare("PRAGMA integrity_check").all().map((r) => ({ ...r })), [{ integrity_check: "ok" }]);
     } finally {

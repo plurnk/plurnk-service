@@ -1,4 +1,4 @@
-import type { AttributionHeaderField, Provider, ProviderRequestAccounting, ProviderRequestCapacity, ProviderResponse, ChatMessage, PromptTokenMeasurement, InputModality, Effort, InferenceLaneAcquireOptions, InferenceLaneLease } from "./types.ts";
+import type { AttributionHeaderField, Provider, ProviderReplayIdentity, ProviderRequestAccounting, ProviderRequestCapacity, ProviderResponse, ChatMessage, PromptTokenMeasurement, InputModality, Effort, InferenceLaneAcquireOptions, InferenceLaneLease } from "./types.ts";
 import { ProviderError, type ProviderErrorKind } from "./errors.ts";
 import { emitWarningOnce } from "./warnings.ts";
 import { assertPromptTokenMeasurement } from "./promptTokens.ts";
@@ -78,6 +78,18 @@ export default class Pool implements Provider {
     // --- Provider surface: interchangeable backends collapse to one honest face ---
 
     get model(): string { return this.#backends[0].model; }
+    get replayIdentity(): ProviderReplayIdentity | undefined {
+        const first = this.#backends[0].replayIdentity;
+        if (first === undefined) return undefined;
+        return this.#backends.every(
+            (b) =>
+                b.replayIdentity?.api === first.api &&
+                b.replayIdentity?.provider === first.provider &&
+                b.replayIdentity?.model === first.model,
+        )
+            ? first
+            : undefined;
+    }
     get contextWindow(): number | null { return this.#floor.contextWindow; }
     // {§provider-interface} — a pool accepts a modality only when every backend does.
     get inputModalities(): ReadonlySet<InputModality> {

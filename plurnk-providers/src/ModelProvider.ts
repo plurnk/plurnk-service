@@ -19,6 +19,7 @@ import type {
     ProviderCostNormalizer,
     ProviderGenerateArgs,
     ProviderModel,
+    ProviderReplayIdentity,
     ProviderRequestAccounting,
     ProviderRequestCapacity,
     ProviderRequestSettlement,
@@ -517,6 +518,20 @@ export default class ModelProvider implements Provider {
         });
     }
     get model(): string { return this.#model; }
+    get replayIdentity(): ProviderReplayIdentity {
+        if (this.#providerModel !== undefined) {
+            return {
+                api: this.#providerModel.api,
+                provider: this.#providerModel.provider,
+                model: this.#providerModel.id,
+            };
+        }
+        return {
+            api: "openai-completions",
+            provider: this.#source.replace(/^provider:/, ""),
+            model: this.#model,
+        };
+    }
     get temperature(): number | null { return this.#samplingDefaults.temperature ?? null; }
     get seed(): number | undefined { return this.#samplingDefaults.seed; }
     // Backend's self-reported served id; undefined when unprobed/unknown.
