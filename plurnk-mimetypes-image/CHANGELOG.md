@@ -1,5 +1,9 @@
 # @plurnk/plurnk-mimetypes-image
 
+## 14.4.0
+
+No changes in this release.
+
 ## 14.3.0
 
 ### Minor Changes

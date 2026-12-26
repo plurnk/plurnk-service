@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-mimetypes",
-    "version": "14.3.0",
+    "version": "14.4.0",
     "description": "Framework + detection service for the @plurnk/plurnk-mimetypes-* handler packages.",
     "keywords": [
         "plurnk",
@@ -112,8 +112,8 @@
         "@types/picomatch": "^4.0.3"
     },
     "dependencies": {
-        "@plurnk/plurnk-contracts": "^14.3.0",
-        "@plurnk/plurnk-meta": "^14.3.0",
+        "@plurnk/plurnk-contracts": "^14.4.0",
+        "@plurnk/plurnk-meta": "^14.4.0",
         "@xmldom/xmldom": "^0.9.12",
         "antlr4ng": "^3.1.0",
         "json-p3": "^3.1.0",

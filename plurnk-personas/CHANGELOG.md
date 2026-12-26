@@ -1,5 +1,12 @@
 # @plurnk/plurnk-personas
 
+## 14.4.0
+
+### Patch Changes
+
+- @plurnk/plurnk-agent-skills@14.4.0
+  - @plurnk/plurnk-meta@14.4.0
+
 ## 14.3.0
 
 ### Patch Changes

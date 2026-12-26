@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-digest",
-    "version": "14.3.0",
+    "version": "14.4.0",
     "description": "Forensic reports, snapshots and model interviews for Plurnk evidence",
     "keywords": [
         "plurnk",
@@ -47,9 +47,9 @@
     },
     "dependencies": {
         "@opentelemetry/api": "^1.10.0",
-        "@plurnk/plurnk-contracts": "^14.3.0",
-        "@plurnk/plurnk-meta": "^14.3.0",
-        "@plurnk/plurnk-providers": "^14.3.0",
+        "@plurnk/plurnk-contracts": "^14.4.0",
+        "@plurnk/plurnk-meta": "^14.4.0",
+        "@plurnk/plurnk-providers": "^14.4.0",
         "@possumtech/sqlrite": "^7.0.0"
     },
     "publishConfig": {

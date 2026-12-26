@@ -1,5 +1,28 @@
 # @plurnk/plurnk-contracts
 
+## 14.4.0
+
+### Minor Changes
+
+- 5108631: Add `entries:read` / `entries:write` Extended Storage capability scopes separate
+  from host-disk `files:*`, reserve `<projectRoot>/.agents/**`, `.git/**`, and
+  `AGENTS*.md` mutations to `acp`, support per-workspace monotonic
+  `PLURNK_SERVICE_ROOTS` ceilings, wire `PLURNK_ACTORS_POLICY` through
+  `ModuleSetupSeam.readWorkspaceConfigKey` with `client.actors.setPolicy`, and
+  enforce fail-closed session capability confinement on `PlurnkActorSession`
+  (`delegateActor: true`) (#1799, #1803).
+
+### Patch Changes
+
+- d67ddc6: Canonicalize named Functionality RENO reflection to `"alias"`, normalize
+  `plurnk.<family>` `action` envelopes, `plurnk.schedule` one-shot `on.due` /
+  temporal / `self` / title-slug forms, whitespace-padded model-tier option keys,
+  and repeated or mid-pattern PCRE `(?ims)` regex modifiers, anchor model-turn
+  schedule first-arming cursors to turn initiation (`initiatedAt`), ignore
+  `yield_time_ms` on standalone executors, and strip vacuous `reply: false` /
+  `wake: true` on model-tier `send` to explicit `message://` and `acp://` targets
+  (#1804).
+
 ## 14.3.0
 
 ### Minor Changes

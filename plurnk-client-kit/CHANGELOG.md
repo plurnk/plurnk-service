@@ -1,5 +1,13 @@
 # @plurnk/plurnk-client-kit
 
+## 14.4.0
+
+### Patch Changes
+
+- Updated dependencies [5108631]
+- Updated dependencies [d67ddc6]
+  - @plurnk/plurnk-contracts@14.4.0
+
 ## 14.3.0
 
 ### Minor Changes

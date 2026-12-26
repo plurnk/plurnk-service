@@ -1,5 +1,9 @@
 # @plurnk/plurnk-mimetypes-application-json
 
+## 14.4.0
+
+No changes in this release.
+
 ## 14.3.0
 
 No changes in this release.

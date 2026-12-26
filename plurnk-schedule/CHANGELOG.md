@@ -1,5 +1,19 @@
 # @plurnk/plurnk-schedule
 
+## 14.4.0
+
+### Patch Changes
+
+- d67ddc6: Canonicalize named Functionality RENO reflection to `"alias"`, normalize
+  `plurnk.<family>` `action` envelopes, `plurnk.schedule` one-shot `on.due` /
+  temporal / `self` / title-slug forms, whitespace-padded model-tier option keys,
+  and repeated or mid-pattern PCRE `(?ims)` regex modifiers, anchor model-turn
+  schedule first-arming cursors to turn initiation (`initiatedAt`), ignore
+  `yield_time_ms` on standalone executors, and strip vacuous `reply: false` /
+  `wake: true` on model-tier `send` to explicit `message://` and `acp://` targets
+  (#1804).
+- @plurnk/plurnk-meta@14.4.0
+
 ## 14.3.0
 
 ### Minor Changes
