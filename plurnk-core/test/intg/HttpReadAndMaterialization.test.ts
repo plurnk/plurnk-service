@@ -2,7 +2,9 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import Engine from "../../src/loop/Engine.ts";
 import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
-import Http from "@plurnk/plurnk-schemes-http";
+import Http, { Ws } from "@plurnk/plurnk-schemes-http";
+import { createHash } from "node:crypto";
+import type { Duplex } from "node:stream";
 import { type UrlPath, type ReadStatement, type SendStatement } from "@plurnk/plurnk-contracts";
 import { type Db } from "../../src/sql/Db.ts";
 import { openMigrated, insertWorkspace, insertSession, insertLoop, insertTurn } from "./_db.ts";
@@ -11,9 +13,19 @@ import { Mimetypes } from "@plurnk/plurnk-mimetypes";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { fixtureExecutors } from "./_mock.ts";
 import { requestUrl } from "../../../scripts/lib/test-fetch.ts";
-import { createServer } from "node:http";
+import { createServer, type IncomingHttpHeaders, type ServerResponse } from "node:http";
 import { once } from "node:events";
 
+
+const readContent = async (
+    db: Db, ids: { workspaceId: number; sessionId: number; loopId: number; turnId: number }, sequence: number,
+): Promise<{ content: string | null; status: number }> => {
+    const row = await db.log_read_by_coordinate.get<{ rx: string }>({
+        session_id: ids.sessionId, loop_seq: 1, turn_seq: 1, sequence,
+    });
+    if (row === undefined) throw new Error(`no stored result for sequence ${sequence}`);
+    return JSON.parse(row.rx) as { content: string | null; status: number };
+};
 
 describe("http-read-scope", () => {
 // {§scheme-surface}
@@ -64,16 +76,6 @@ const setup = async () => {
     schemes.register("https", new Http());
     const engine = new Engine({ db, schemes, mimetypes });
     return { db, engine, mimetypes, ids: { workspaceId, sessionId, loopId, turnId } };
-};
-
-const readContent = async (
-    db: Db, ids: { workspaceId: number; sessionId: number; loopId: number; turnId: number }, sequence: number,
-): Promise<{ content: string | null; status: number }> => {
-    const row = await db.log_read_by_coordinate.get<{ rx: string }>({
-        session_id: ids.sessionId, loop_seq: 1, turn_seq: 1, sequence,
-    });
-    if (row === undefined) throw new Error(`no stored result for sequence ${sequence}`);
-    return JSON.parse(row.rx) as { content: string | null; status: number };
 };
 
 const windowOf = (source: string, first: number, last: number): string =>
@@ -1141,6 +1143,253 @@ test("{§revalidation} #288: a 304 that cannot identify the stored representatio
         globalThis.fetch = originalFetch;
         if (originalTtl === undefined) delete process.env.PLURNK_SCHEMES_HTTP_TTL_MS;
         else process.env.PLURNK_SCHEMES_HTTP_TTL_MS = originalTtl;
+        await db.close();
+    }
+});
+
+test("{§scheme-surface} {§scheme-address} {§http-lifecycle} {§revalidation} {§ws-lifecycle}: Core Engine integrates live GET/POST JSONL SSE tailing & JSONPath FIND, HTTP PATCH, and authenticated WebSocket handshakes (#1809)", async () => {
+    const mimetypes = new Mimetypes();
+    await mimetypes.ready();
+    const db = await openMigrated();
+
+    const workspaceId = await insertWorkspace(db, `web-universal-${crypto.randomUUID()}`);
+    const sessionId = await insertSession(db, workspaceId);
+    const loopId = await insertLoop(db, sessionId, 1, "universal-web");
+    const turnId = await insertTurn(db, loopId, 1, 102);
+
+    const schemes = new SchemeRegistry();
+    const http = new Http();
+    const ws = new Ws();
+    schemes.register("https", http);
+    schemes.register("wss", ws);
+    const engine = new Engine({ db, schemes, mimetypes });
+
+    const state: {
+        getSseRes: ServerResponse | null;
+        postSseRes: ServerResponse | null;
+        patchObserved: { method: string; body: string; headers: IncomingHttpHeaders } | null;
+        wsObservedHeaders: IncomingHttpHeaders | null;
+        wsSocket: Duplex | null;
+    } = {
+        getSseRes: null,
+        postSseRes: null,
+        patchObserved: null,
+        wsObservedHeaders: null,
+        wsSocket: null,
+    };
+
+    const sendWsTextFrame = (sock: Duplex, text: string): void => {
+        const payload = Buffer.from(text, "utf8");
+        assert.ok(payload.length < 126);
+        sock.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]));
+    };
+
+    const server = createServer(async (req, res) => {
+        if (req.url === "/llms.txt") {
+            res.writeHead(404).end();
+            return;
+        }
+        if (req.url === "/events" && req.method === "GET") {
+            state.getSseRes = res;
+            res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" });
+            res.write(": connected\n\n");
+            res.write("event: status\nid: s1\ndata: booting\n\n");
+            res.write('event: tick\nid: s2\ndata: line-a\ndata: line-b\n\n');
+            return;
+        }
+        if (req.url === "/rpc" && req.method === "POST") {
+            state.postSseRes = res;
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write('event: delta\nid: d1\ndata: {"token":"hello"}\n\n');
+            res.write('event: done\nid: d2\ndata: [DONE]\n\n');
+            return;
+        }
+        if (req.url === "/items/42" && req.method === "PATCH") {
+            let body = "";
+            for await (const chunk of req) body += String(chunk);
+            state.patchObserved = { method: req.method, body, headers: req.headers };
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ patched: true, received: JSON.parse(body) }));
+            return;
+        }
+        if (req.url === "/items/42" && req.method === "GET") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ fetchedViaGet: true, current: JSON.parse(state.patchObserved?.body ?? "{}") }));
+            return;
+        }
+        res.writeHead(404).end();
+    });
+
+    server.on("upgrade", (req, socket) => {
+        state.wsObservedHeaders = req.headers;
+        state.wsSocket = socket;
+        const key = req.headers["sec-websocket-key"] ?? "";
+        const accept = createHash("sha1")
+            .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+            .digest("base64");
+        const proto = (req.headers["sec-websocket-protocol"] ?? "").split(",")[0]?.trim() ?? "";
+        socket.write(
+            `HTTP/1.1 101 Switching Protocols\r\n`
+            + `Upgrade: websocket\r\n`
+            + `Connection: Upgrade\r\n`
+            + `Sec-WebSocket-Accept: ${accept}\r\n`
+            + (proto !== "" ? `Sec-WebSocket-Protocol: ${proto}\r\n` : "")
+            + `\r\n`,
+        );
+        socket.on("data", (buf: Buffer) => {
+            if (buf.length > 0 && (buf[0] & 0x0f) === 0x08) {
+                socket.end(Buffer.from([0x88, 0x02, 0x03, 0xe8]));
+            }
+        });
+        sendWsTextFrame(socket, "welcome-authenticated\n");
+    });
+
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const addr = server.address();
+    assert.ok(addr !== null && typeof addr !== "string");
+    const baseHttp = `http://127.0.0.1:${addr.port}`;
+    const baseWs = `ws://127.0.0.1:${addr.port}`;
+
+    const priorHostEffect = process.env.PLURNK_SERVICE_EFFECT_HOST;
+    process.env.PLURNK_SERVICE_EFFECT_HOST = "accept";
+
+    let sequence = 0;
+    const ids = { workspaceId, sessionId, loopId, turnId };
+    const run = async (source: string): Promise<{ content: string | null; status: number }> => {
+        const parsed = PlurnkParser.parseStatements(source, { executors: fixtureExecutors(source) });
+        assert.equal(parsed.items.length, 1);
+        const item = parsed.items[0];
+        assert.ok(item?.kind === "statement");
+        const dispatched = await engine.dispatch({ statement: item.statement, ...ids, sequence: ++sequence, origin: "model" });
+        if (dispatched.status < 400 && dispatched.status !== 304 && dispatched.status !== 204) {
+            return readContent(db, ids, sequence);
+        }
+        return {
+            status: dispatched.status,
+            content: typeof dispatched.content === "string" ? dispatched.content : null,
+        };
+    };
+
+    try {
+        // 1. Live GET SSE: returns 102, supports mid-stream tail READ (-1,-1) and JSONPath FIND while open!
+        const getUrl = `${baseHttp}/events`;
+        const openedGet = await run(`await plurnk.read(${JSON.stringify({ path: getUrl })});`);
+        assert.equal(openedGet.status, 102);
+
+        // Wait briefly for the first two SSE frames to flush into SQLite segments while socket remains open.
+        for (let i = 0; i < 40; i += 1) {
+            const probe = await run(`await plurnk.read(${JSON.stringify({ path: getUrl, range: "-1,-1" })});`);
+            if (probe.status === 200 && (probe.content ?? "").includes('"id":"s2"')) break;
+            await new Promise((r) => setTimeout(r, 15));
+        }
+        const tailedGet = await run(`await plurnk.read(${JSON.stringify({ path: getUrl, range: "-1,-1" })});`);
+        assert.equal(tailedGet.status, 200);
+        assert.equal(tailedGet.content?.trim(), '{"event":"tick","id":"s2","data":"line-a\\nline-b"}');
+
+        const jsonpathGet = await run(`await plurnk.find(${JSON.stringify({ path: getUrl, pattern: '$[?(@.event == "tick")].id' })});`);
+        assert.equal(jsonpathGet.status, 200);
+        const matches = JSON.parse(jsonpathGet.content ?? "[]") as Array<{ region: string }>;
+        assert.equal(matches.length, 1);
+        const matchedId = await run(`await plurnk.read(${JSON.stringify({ path: getUrl, range: matches[0].region.slice(1, -1) })});`);
+        assert.equal(matchedId.content, '"s2"');
+
+        // Kill the open GET SSE stream cleanly.
+        const killedGet = await run(`await plurnk.kill(${JSON.stringify({ path: getUrl })});`);
+        assert.equal(killedGet.status, 200);
+
+        // 2. Live POST SSE via `send`: streams JSONL events and allows mid-stream JSONPath FIND while open!
+        const postUrl = `${baseHttp}/rpc`;
+        const openedPost = await run(`await plurnk.send(${JSON.stringify({
+            target: postUrl,
+            text: '{"prompt":"hi"}',
+            headers: { "Content-Type": "application/json" },
+        })});`);
+        assert.equal(openedPost.status, 102);
+        for (let i = 0; i < 40; i += 1) {
+            const probe = await run(`await plurnk.read(${JSON.stringify({ path: postUrl })});`);
+            if (probe.status === 200 && (probe.content ?? "").includes('"id":"d2"')) break;
+            await new Promise((r) => setTimeout(r, 15));
+        }
+        const postEvents = await run(`await plurnk.read(${JSON.stringify({ path: postUrl, range: "1,-1" })});`);
+        assert.equal(postEvents.status, 200);
+        assert.deepEqual(
+            (postEvents.content ?? "").trim().split("\n"),
+            [
+                '{"event":"delta","id":"d1","data":"{\\"token\\":\\"hello\\"}"}',
+                '{"event":"done","id":"d2","data":"[DONE]"}',
+            ],
+        );
+        const postFind = await run(`await plurnk.find(${JSON.stringify({ path: postUrl, pattern: '$[?(@.event == "delta")].data' })});`);
+        assert.equal(postFind.status, 200);
+        const postMatches = JSON.parse(postFind.content ?? "[]") as Array<{ region: string }>;
+        assert.equal(postMatches.length, 1);
+        await run(`await plurnk.kill(${JSON.stringify({ path: postUrl })});`);
+
+        // 3. HTTP PATCH via `edit` + `headers: { ":method": "PATCH" }` (with `:method` stripped before wire transmission).
+        const patchUrl = `${baseHttp}/items/42`;
+        const patched = await run(`await plurnk.edit(${JSON.stringify({
+            path: patchUrl,
+            text: '{"title":"after-patch"}',
+            headers: { ":method": "PATCH", "Content-Type": "application/json", "X-Trace": "t1" },
+        })});`);
+        assert.equal(patched.status, 102);
+        assert.equal(state.patchObserved?.method, "PATCH");
+        assert.equal(state.patchObserved?.body, '{"title":"after-patch"}');
+        assert.equal(state.patchObserved?.headers["x-trace"], "t1");
+        assert.equal(state.patchObserved?.headers[":method"], undefined);
+        const patchHandlerCtx = await makeHandlerCtx(
+            makeSchemeCtx({ db, workspaceId, sessionId, loopId, turnId, mimetypes }),
+            { ...Http.manifest, name: "http" },
+            `127.0.0.1:${addr.port}`,
+        );
+        const storedPatch = (await patchHandlerCtx.entries.read("/items/42")).entry;
+        assert.ok(storedPatch);
+        assert.deepEqual(JSON.parse(storedPatch.channels.body.content), {
+            patched: true,
+            received: { title: "after-patch" },
+        });
+        assert.match(storedPatch.channels.header.content, /^x-plurnk-request-method: PATCH$/m);
+
+        const getAfterPatch = await run(`await plurnk.read(${JSON.stringify({ path: patchUrl })});`);
+        assert.equal(getAfterPatch.status, 200);
+        assert.deepEqual(JSON.parse(getAfterPatch.content ?? "{}"), {
+            fetchedViaGet: true,
+            current: { title: "after-patch" },
+        });
+
+        // 4. Authenticated WebSocket opening handshake (`ws://` `read` with `headers`).
+        const wsUrl = `${baseWs}/socket`;
+        const openedWs = await run(`await plurnk.read(${JSON.stringify({
+            path: wsUrl,
+            headers: { Authorization: "Bearer live-ws-token", "Sec-WebSocket-Protocol": "plurnk.v1" },
+        })});`);
+        assert.equal(openedWs.status, 102);
+        assert.equal(state.wsObservedHeaders?.authorization, "Bearer live-ws-token");
+        assert.equal(state.wsObservedHeaders?.["sec-websocket-protocol"], "plurnk.v1");
+        assert.match(state.wsObservedHeaders?.["user-agent"] ?? "", /^Plurnk\//u);
+
+        for (let i = 0; i < 40; i += 1) {
+            const probe = await run(`await plurnk.read(${JSON.stringify({ path: wsUrl })});`);
+            if (probe.status === 200 && (probe.content ?? "").includes("welcome-authenticated")) break;
+            await new Promise((r) => setTimeout(r, 15));
+        }
+        const wsMessages = await run(`await plurnk.read(${JSON.stringify({ path: wsUrl })});`);
+        assert.equal(wsMessages.status, 200);
+        assert.match(wsMessages.content ?? "", /welcome-authenticated/u);
+        assert.equal((await run(`await plurnk.kill(${JSON.stringify({ path: wsUrl })});`)).status, 200);
+    } finally {
+        if (priorHostEffect === undefined) delete process.env.PLURNK_SERVICE_EFFECT_HOST;
+        else process.env.PLURNK_SERVICE_EFFECT_HOST = priorHostEffect;
+        await run(`await plurnk.kill(${JSON.stringify({ path: `${baseHttp}/events` })});`).catch(() => undefined);
+        await run(`await plurnk.kill(${JSON.stringify({ path: `${baseHttp}/rpc` })});`).catch(() => undefined);
+        ws.close();
+        state.getSseRes?.end();
+        state.postSseRes?.end();
+        state.wsSocket?.destroy();
+        server.closeAllConnections();
+        await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+        await new Promise((r) => setTimeout(r, 20));
         await db.close();
     }
 });

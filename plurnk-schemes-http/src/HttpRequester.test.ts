@@ -403,3 +403,140 @@ test("{§http-lifecycle} SEND: an HTML response streams body text as text/html",
     const body = inspect().chunks.filter((c) => c.channel === "body").map((c) => c.chunk).join("");
     assert.equal(body, "<html>body</html>");
 });
+
+test("{§http-manifest} {§http-status} HTTP PATCH via headers[':method'] proposes PATCH, strips :method from wire headers, marks failures non-retryable, and rejects unsupported :method values", async () => {
+    const target = urlTarget("https://api.example.com/items/42", "/items/42");
+    for (const [label, run] of [
+        ["edit", (http: Http, ctx: SchemeCtx, headers: Record<string, string>) => http.edit(editStmt(target, '{"name":"patched"}', null, headers), ctx)],
+        ["send", (http: Http, ctx: SchemeCtx, headers: Record<string, string>) => http.send(sendStmt(target, '{"name":"patched"}', headers), ctx)],
+    ] as const) {
+        const { ctx, inspect } = makeCtx();
+        const http = new Http();
+        const headers = {
+            ":method": "patch",
+            "Content-Type": "application/merge-patch+json",
+            Authorization: "Bearer patch-token",
+        };
+        let seenMethod = "";
+        let seenWireHeaders: Array<[string, string]> = [];
+        await withFetch(async (_url, init) => {
+            seenMethod = init?.method ?? "";
+            seenWireHeaders = [...new Headers(init?.headers).entries()];
+            return new Response('{"ok":true}', { status: 200, headers: { "content-type": "application/json" } });
+        }, async () => {
+            const proposal = await run(http, ctx, headers);
+            assert.equal(proposal.status, 202, `${label} PATCH proposes`);
+            const prop = proposal as ProposalResult;
+            assert.equal(prop.body, "PATCH https://api.example.com/items/42");
+            assert.equal((prop.attrs as { method?: string }).method, "PATCH");
+            assert.doesNotMatch(JSON.stringify(prop.attrs), /patch-token/u);
+            const settled = await http.applyResolution({ attrs: prop.attrs ?? {}, headers }, ctx);
+            assert.equal(settled.status, 102);
+        });
+        assert.equal(seenMethod, "PATCH", `${label} sent wire PATCH`);
+        assert.equal(seenWireHeaders.some(([k]) => k.startsWith(":")), false, ":method never hits the wire");
+        assert.equal(new Headers(seenWireHeaders).get("content-type"), "application/merge-patch+json");
+        assert.equal(new Headers(seenWireHeaders).get("authorization"), "Bearer patch-token");
+        const headerEvidence = inspect().chunks.find((c) => c.channel === "header")?.chunk ?? "";
+        assert.match(headerEvidence, /^x-plurnk-request-method: PATCH$/m);
+    }
+
+    // Uncertain PATCH transport failure is non-retryable (PATCH is not idempotent per RFC 5789).
+    const { ctx: failCtx } = makeCtx();
+    await withFetch(async () => { throw new Error("reset mid-patch"); }, async () => {
+        const failed = await httpEdit(editStmt(target, '{"op":"add"}', null, { ":method": "PATCH" }), failCtx);
+        assert.equal(failed.status, 502);
+        assert.equal(failed.problem?.retryable, false);
+    });
+
+    // Unsupported :method values and CRLF/secret header values fail 400 without reflecting secret strings.
+    const { ctx: badCtx } = makeCtx();
+    const http = new Http();
+    const invalidMethodCases = [
+        await http.edit(editStmt(target, "x", null, { ":method": "DELETE" }), badCtx),
+        await http.send(sendStmt(target, "x", { ":method": "PUT" }), badCtx),
+        await prepareRepresentation(http, readStmt(target, null, { ":method": "POST" }), badCtx),
+        await http.kill(killStmt(target, null, { remote: true, headers: { ":method": "PATCH" } }), badCtx),
+        await http.edit(editStmt(target, "x", null, { ":method": "Bearer s3cr3t-leak" }), badCtx),
+    ];
+    for (const res of invalidMethodCases) {
+        assert.equal(res.status, 400);
+        assert.equal(res.problem?.type, "https://problems.plurnk.xyz/scheme/http/method-not-supported");
+        assert.doesNotMatch(JSON.stringify(res), /s3cr3t-leak/u);
+    }
+    const crlfHeader = await http.edit(
+        editStmt(target, "x", null, { Authorization: "Bearer secret\r\nX-Injected: 1" }),
+        badCtx,
+    );
+    assert.equal(crlfHeader.status, 400);
+    assert.equal(crlfHeader.problem?.type, "https://problems.plurnk.xyz/scheme/http/invalid-header-value");
+    assert.doesNotMatch(JSON.stringify(crlfHeader), /secret|X-Injected/u);
+});
+
+test("{§http-lifecycle} {§revalidation} POST and PATCH text/event-stream responses stream application/jsonl SSE records, return 102 while open, release concurrency slots, and support live READ reuse", async () => {
+    const priorConcurrent = process.env.PLURNK_SCHEMES_HTTP_MAX_CONCURRENT;
+    process.env.PLURNK_SCHEMES_HTTP_MAX_CONCURRENT = "1";
+    try {
+        const encoder = new TextEncoder();
+        let controller!: ReadableStreamDefaultController<Uint8Array>;
+        const sseStream = new ReadableStream<Uint8Array>({
+            start(c) { controller = c; },
+        });
+        const http = new Http();
+        const streamTarget = urlTarget("https://api.example.com/v1/chat", "/v1/chat");
+        const sideTarget = urlTarget("https://api.example.com/v1/ping", "/v1/ping");
+        const { ctx, inspect, awaitClosed } = makeCtx();
+        let streamFetchCount = 0;
+
+        await withFetch(async (input) => {
+            const url = requestUrl(input);
+            if (url.endsWith("/v1/chat")) {
+                streamFetchCount += 1;
+                return new Response(sseStream, {
+                    status: 200,
+                    statusText: "OK",
+                    headers: { "content-type": "text/event-stream; charset=utf-8" },
+                });
+            }
+            return new Response("pong", { status: 200, headers: { "content-type": "text/plain" } });
+        }, async () => {
+            // 1. POST SSE returns 102 immediately while sseStream is still open!
+            const started = await sendSettled(
+                http,
+                sendStmt(streamTarget, '{"stream":true}', { "Content-Type": "application/json" }),
+                ctx,
+            );
+            assert.equal(started.status, 102);
+            assert.equal(inspect().closed, null, "POST SSE remains open after applyResolution returns 102");
+
+            // 2. Finite concurrency slot (MAX_CONCURRENT=1) was released on header arrival, so a concurrent POST succeeds!
+            const { ctx: sideCtx } = makeCtx();
+            const sideRes = await sendSettled(http, sendStmt(sideTarget, "ping"), sideCtx);
+            assert.equal(sideRes.status, 102);
+
+            // 3. Stream events with event, id, and multi-line data into body as application/jsonl.
+            controller.enqueue(encoder.encode(": heartbeat\n\nevent: delta\nid: c1\ndata: line1\ndata: line2\n\n"));
+            await new Promise((r) => setTimeout(r, 15));
+
+            // 4. Subsequent GET/READ against the live POST-opened SSE entry reuses the active stream in place (200)!
+            const liveRead = await prepareRepresentation(http, readStmt(streamTarget, { marks: [-1, -1] }), ctx);
+            assert.equal(liveRead.status, 200);
+            assert.equal(streamFetchCount, 1, "live READ did not launch a colliding GET");
+
+            controller.close();
+            const closed = await awaitClosed();
+            assert.equal(closed.result.status, 200);
+            assert.equal(closed.summary, "SSE stream; 1 events");
+        });
+
+        const bodyChunks = inspect().chunks.filter((c) => c.channel === "body" && c.chunk.length > 0);
+        assert.deepEqual(bodyChunks, [{
+            channel: "body",
+            chunk: '{"event":"delta","id":"c1","data":"line1\\nline2"}\n',
+            mimetype: "application/jsonl",
+        }]);
+    } finally {
+        if (priorConcurrent === undefined) delete process.env.PLURNK_SCHEMES_HTTP_MAX_CONCURRENT;
+        else process.env.PLURNK_SCHEMES_HTTP_MAX_CONCURRENT = priorConcurrent;
+    }
+});

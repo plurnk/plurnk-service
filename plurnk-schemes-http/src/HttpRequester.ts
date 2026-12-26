@@ -11,8 +11,12 @@ import { ResponseTooLargeError, limitResponseBytes, outboundFetch } from "@plurn
 import Guard, { GuardBlockedError, HostPolicy } from "./Guard.ts";
 import {
     BODY,
+    EVENT_STREAM_MIMETYPE,
+    HEADER,
     LiveAcquisitions,
+    OUTBOUND_METHODS,
     errorDetail,
+    headersFingerprint,
     httpAddress,
     httpBad,
     httpCancelled,
@@ -24,12 +28,13 @@ import {
     httpPassthrough,
     httpPublicOnly,
     httpResponseTooLarge,
-    parseRequestHeaders,
+    parseHttpRequestHeaders,
     requirePositiveIntegerEnv,
     responseHeader,
     responseMimetype,
     responseTextDecoder,
     seedEntry,
+    settleEventStream,
     webUserAgent,
     writeProjectionIdentity,
 } from "./HttpShared.ts";
@@ -61,8 +66,13 @@ export default class HttpRequester {
         if (!(address instanceof NetworkAddress)) return address;
         const { url } = address;
         const { pathname } = address;
-        const headers = parseRequestHeaders(requestHeadersMap);
-        if (!Array.isArray(headers)) return headers;
+        const parsedHeaders = parseHttpRequestHeaders(requestHeadersMap, {
+            defaultMethod: method,
+            allowedMethods: OUTBOUND_METHODS,
+            operationLabel: method.toLowerCase(),
+        });
+        if (!parsedHeaders.ok) return parsedHeaders.result;
+        const headers = parsedHeaders.headers;
         const publishedChannel = target.fragment ?? this.#manifest.defaultChannel;
         if (!Object.hasOwn(this.#manifest.channels, publishedChannel)) {
             const availableChannels = Object.keys(this.#manifest.channels);
@@ -80,14 +90,19 @@ export default class HttpRequester {
         }
 
         // Local AbortController: the subscription handle and a KILL of the address both abort it ({§revalidation}).
+        const liveKey = LiveAcquisitions.key(ctx.workspaceId, url);
         const local = new AbortController();
-        const release = this.#live.track(LiveAcquisitions.key(ctx.workspaceId, url), local);
+        const release = this.#live.track(liveKey, local);
+        let retainedStream = false;
         const handle: SubscriptionHandle = { cancel: () => local.abort() };
 
         // {§http-lifecycle} open() binds an existing entry, so the handler seeds
         // its manifest-owned channel shape before subscribing.
         const written = await ctx.entries.write(pathname, seedEntry());
-        if (Results.isErrorStatus(written.status)) return httpPassthrough(written);
+        if (Results.isErrorStatus(written.status)) {
+            release();
+            return httpPassthrough(written);
+        }
 
         // open() returns the session+teardown-composed signal — fires on loop.cancel
         // OR our local teardown. Wire it so either path aborts acquisition.
@@ -99,8 +114,15 @@ export default class HttpRequester {
         const publicOnly = httpPublicOnly();
         const httpsOnly = httpHttpsOnly();
         const fetchTimeoutMs = requirePositiveIntegerEnv("PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS");
-        const timeoutSignal = AbortSignal.timeout(fetchTimeoutMs);
-        const requestSignal = AbortSignal.any([local.signal, timeoutSignal]);
+        const timeoutController = new AbortController();
+        const timeoutTimer = setTimeout(() => {
+            timeoutController.abort(new DOMException(`The operation timed out after ${fetchTimeoutMs}ms`, "TimeoutError"));
+        }, fetchTimeoutMs);
+        timeoutTimer.unref();
+        const disarmTimeout = (): void => {
+            clearTimeout(timeoutTimer);
+        };
+        const requestSignal = AbortSignal.any([local.signal, timeoutController.signal]);
         const effectiveHeaders = headers.some(([k]) => k.toLowerCase() === "user-agent")
             ? headers
             : [["User-Agent", webUserAgent()] as [string, string], ...headers];
@@ -131,16 +153,42 @@ export default class HttpRequester {
                 await subscription.close(denied, denied.problem?.detail);
                 return denied;
             }
-            response = limitResponseBytes(response, httpMaxResponseBytes(), url);
 
             const contentType = response.headers.get("content-type");
             const responseMime = responseMimetype(contentType);
+            if (responseMime !== "text/event-stream") {
+                response = limitResponseBytes(response, httpMaxResponseBytes(), url);
+            }
 
             // {§http-lifecycle} — completed binary input uses ordinary entry byte storage;
             // text responses retain their incremental subscription path.
             const header = responseHeader(method, response.status, response.statusText, [...response.headers], headers);
-            await subscription.notifyChunk("header", header, "text/plain");
+            await subscription.notifyChunk(HEADER, header, "text/plain");
             const bodyMime = responseMime;
+            if (bodyMime === "text/event-stream") {
+                disarmTimeout();
+                releaseSlot?.();
+                releaseSlot = null;
+                await subscription.notifyChunk(BODY, "", EVENT_STREAM_MIMETYPE);
+                if (response.body === null) {
+                    await subscription.close({ status: 200 }, "SSE stream; 0 events");
+                    return { shape: "passthrough", status: 102 };
+                }
+                const releaseStream = this.#live.trackStream(liveKey, local, headersFingerprint(headers));
+                release();
+                retainedStream = true;
+                void settleEventStream(subscription, response, {
+                    url,
+                    method,
+                    signal: local.signal,
+                }).catch((error: unknown) => {
+                    console.error("HTTP SSE terminal cleanup failed", { method, url, error });
+                }).finally(() => {
+                    subscription.removeEventListener("abort", onAbort);
+                    releaseStream();
+                });
+                return { shape: "passthrough", status: 102 };
+            }
             if (response.body === null) {
                 await subscription.close({ status: 200 }, `HTTP ${response.status}; empty body`);
                 return { shape: "passthrough", status: 102 };
@@ -240,15 +288,18 @@ export default class HttpRequester {
                     target: url,
                     method,
                     stage: "acquisition",
-                    retryable: method !== "POST",
+                    retryable: method !== "POST" && method !== "PATCH",
                 },
             );
             await subscription.close(result, reason);
             return result;
         } finally {
-            releaseSlot?.();
-            release();
-            subscription.removeEventListener("abort", onAbort);
+            if (!retainedStream) {
+                disarmTimeout();
+                releaseSlot?.();
+                release();
+                subscription.removeEventListener("abort", onAbort);
+            }
         }
     }
 }

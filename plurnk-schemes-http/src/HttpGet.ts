@@ -24,6 +24,7 @@ import {
     BODY,
     HEADER,
     LiveAcquisitions,
+    headersFingerprint,
     httpAddress,
     httpBad,
     httpCancelled,
@@ -32,12 +33,14 @@ import {
     httpPassthrough,
     httpPublicOnly,
     httpResponseTooLarge,
-    parseRequestHeaders,
+    parseHttpRequestHeaders,
     requireFlagEnv,
-    seedEntry,
+    seedEventStreamEntry,
     settleEventStream,
 } from "./HttpShared.ts";
 import WebFetcher, { WebMaterializationError, type WebFetchResult } from "./WebFetcher.ts";
+
+const GET_METHODS: ReadonlySet<string> = new Set(["GET"]);
 
 const LLMS_TEXT_ATTEMPT_TTL_MS = 3_600_000;
 const LLMS_TEXT_ATTEMPT_LIMIT = 256;
@@ -64,8 +67,14 @@ export default class HttpGet {
         const address = httpAddress(target);
         if (!(address instanceof NetworkAddress)) return address;
         const { url } = address;
-        const requestHeaders = parseRequestHeaders(headers);
-        if (!Array.isArray(requestHeaders)) return requestHeaders;
+        const parsedHeaders = parseHttpRequestHeaders(headers, {
+            defaultMethod: "GET",
+            allowedMethods: GET_METHODS,
+            operationLabel: "read",
+        });
+        if (!parsedHeaders.ok) return parsedHeaders.result;
+        const requestHeaders = parsedHeaders.headers;
+        const requestedFingerprint = headersFingerprint(requestHeaders);
         let cached: StoredEntryData | undefined;
         const conditional: Array<[string, string]> = [];
         const prior = await ctx.entries.read(pathname);
@@ -74,6 +83,24 @@ export default class HttpGet {
         }
         const priorBody = prior.entry?.channels[BODY];
         const priorHeader = prior.entry?.channels[HEADER];
+        const liveKey = LiveAcquisitions.key(ctx.workspaceId, url);
+        const activeStream = this.#live.activeStream(liveKey);
+        if (activeStream !== undefined && prior.entry !== null && priorBody?.state === "active") {
+            if (requestHeaders.length === 0 || requestedFingerprint === activeStream.headersFingerprint) {
+                return { status: 200 };
+            }
+            return httpBad(
+                409,
+                "http",
+                "active-stream-conflict",
+                `An active event stream is already open for ${url} with different request headers; kill it before reconnecting.`,
+                {
+                    target: url,
+                    stage: "acquisition",
+                    retryable: false,
+                },
+            );
+        }
         if (prior.entry !== null && requestMethod(priorHeader?.content ?? "") === undefined) {
             return { status: 200 };
         }
@@ -96,9 +123,9 @@ export default class HttpGet {
         }
 
         // {§revalidation} — a KILL of the address aborts this acquisition through the tracked controller.
-        const liveKey = LiveAcquisitions.key(ctx.workspaceId, url);
         const local = new AbortController();
         const release = this.#live.track(liveKey, local);
+        let retainedStream = false;
         const signal = LiveAcquisitions.composed(ctx.signal, local.signal);
         const publicOnly = httpPublicOnly();
         try {
@@ -204,7 +231,16 @@ export default class HttpGet {
             if (fetched.mimetype === "text/event-stream"
                 && fetched.response?.body !== null
                 && fetched.response?.body !== undefined) {
-                return this.#openEventStream(address, fetched, ctx);
+                const opened = await this.#openEventStream(
+                    address,
+                    fetched,
+                    ctx,
+                    local,
+                    release,
+                    requestedFingerprint,
+                );
+                if (opened.status === 102) retainedStream = true;
+                return opened;
             }
 
             const materialized = await WebFetcher.materialize(fetched, ctx.projection, signal);
@@ -228,7 +264,7 @@ export default class HttpGet {
             }
             throw error;
         } finally {
-            release();
+            if (!retainedStream) release();
         }
     }
 
@@ -236,23 +272,36 @@ export default class HttpGet {
         address: NetworkAddress,
         fetched: WebFetchResult,
         ctx: SchemeCtx,
+        local: AbortController,
+        releaseAcquisition: () => void,
+        headersFp: string,
     ): Promise<PassthroughResult> {
         const response = fetched.response;
         if (response?.body === null || response?.body === undefined) {
             throw new Error("SSE preparation lost its response body.");
         }
-        const local = new AbortController();
+        const abortStream = () => {
+            local.abort();
+        };
         const handle: SubscriptionHandle = {
-            cancel: async () => {
+            cancel: () => {
                 local.abort();
-                await response.body?.cancel().catch(() => {});
             },
         };
+        const written = await ctx.entries.write(address.pathname, seedEventStreamEntry());
+        if (Results.isErrorStatus(written.status)) {
+            await response.body.cancel().catch(() => {});
+            return httpPassthrough(written);
+        }
         // {§revalidation} — the open stream stays cancellable by a KILL of its address until it settles.
-        const releaseStream = this.#live.track(LiveAcquisitions.key(ctx.workspaceId, address.url), local);
-        const written = await ctx.entries.write(address.pathname, seedEntry());
-        if (Results.isErrorStatus(written.status)) return httpPassthrough(written);
+        const releaseStream = this.#live.trackStream(
+            LiveAcquisitions.key(ctx.workspaceId, address.url),
+            local,
+            headersFp,
+        );
+        releaseAcquisition();
         const subscription = await ctx.subscriptions.open(address.pathname, handle);
+        subscription.addEventListener("abort", abortStream, { once: true });
         if (fetched.header !== undefined) {
             await subscription.notifyChunk(HEADER, fetched.header, "text/plain");
         }
@@ -262,7 +311,10 @@ export default class HttpGet {
             signal: local.signal,
         }).catch((error: unknown) => {
             console.error("HTTP SSE terminal cleanup failed", { url: address.url, error });
-        }).finally(() => releaseStream());
+        }).finally(() => {
+            subscription.removeEventListener("abort", abortStream);
+            releaseStream();
+        });
         return { shape: "passthrough", status: 102 };
     }
 
