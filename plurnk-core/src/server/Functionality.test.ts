@@ -2344,4 +2344,106 @@ test("{§functionality-coordinator} monotonic disable matrix across all 6 (scope
     const clientReenabled = await handle.invoke("enable", { alias: "target" }, identityFor("workspace", "client"), "operation");
     assert.equal(clientReenabled.status, 200);
 });
+
+test("{§functionality-model-projection} {§reno} FunctionalityManager resolves schedule 'self' principals, omitted prompt target, action envelopes, and one-shot temporal fields for invoking model sessions (#1804)", async () => {
+    const admitted: Array<{ alias: string; definition: Record<string, unknown> }> = [];
+    let provider!: WorkspaceCapabilityProvider;
+    const scheduleSchema: JsonSchema = {
+        type: "object",
+        additionalProperties: false,
+        required: ["target", "prompt"],
+        properties: {
+            rule: { type: "string" },
+            title: { type: "string" },
+            owner: { type: "string" },
+            assignee: { type: "string" },
+            target: { type: "string" },
+            prompt: { type: "string" },
+        },
+    };
+    const coord = new Functionality({
+        signal: new AbortController().signal,
+        registerModuleAction: () => {},
+        registerWorkspaceCapabilityProvider: (_owner, p) => { provider = p; },
+        readWorkspaceModuleState: async () => null,
+        replaceWorkspaceCapabilities: async (_rep, opts) => { opts?.publish?.(); },
+        readSessionModuleState: async () => null,
+        replaceSessionModuleState: async () => {},
+        withWorkspaceGate: (_ws, _owner, _mode, run) => run(),
+        atWorkspaceBoundary: (_ws, run) => run(),
+        retainWorkspace: () => () => {},
+        preparationChanged: () => {},
+        resolveSessionAuthority: async (_workspaceId, sessionId) =>
+            sessionId === 7 ? { sessionName: "main", isAdmin: true, scheduleAccess: "write" } : null,
+    });
+    coord.register({
+        family: "schedule",
+        namespaceOwner: "@plurnk/plurnk-schedule",
+        workspaceGate: "none",
+        summary: "Schedule obligations",
+        definitionSchema: scheduleSchema,
+        discovery: { inputs: ["rule"], emptyListsAll: true },
+        discover: async () => ({ candidates: [] }),
+        available: async () => [],
+        admit: async (input) => {
+            const { alias, ...definition } = input as { alias: string } & Record<string, unknown>;
+            admitted.push({ alias, definition });
+            return { alias, definition };
+        },
+        prepare: async ({ enabled }) => ({
+            documents: [],
+            outcomes: new Map([...enabled.keys()].map((a) => [a, { state: "active" as const }])),
+            snapshot: {},
+            publish: () => undefined,
+            commit: async () => {},
+            abort: async () => {},
+        }),
+        teardown: async () => {},
+    });
+    await provider.activate({ workspaceId: 1, retain: () => () => {} });
+
+    const manager = new FunctionalityManager({
+        coordinator: coord,
+        workspaceId: 1,
+        sessionId: 7,
+        writer: "model",
+        entries: () => coord.familyEntries(1),
+    });
+
+    assert.equal(manager.effectForInvocation("schedule", JSON.stringify({ action: "list" }), 1), "read");
+    assert.equal(manager.effectForInvocation("schedule", JSON.stringify({ action: "time" }), 1), "read");
+    assert.equal(
+        manager.effectForInvocation(
+            "schedule",
+            JSON.stringify({ action: "add", title: "Probe Ack", prompt: "schedule-probe-ack", on: { due: { seconds: 8 } } }),
+            1,
+        ),
+        "host",
+    );
+
+    const res = await manager.run(
+        args(
+            "schedule",
+            JSON.stringify({
+                action: "add",
+                title: "Probe Ack",
+                owner: "self",
+                prompt: "Reminder: schedule-probe-ack",
+                on: { due: { seconds: 8 } },
+            }),
+            "plurnk",
+        ).args,
+    );
+    assert.equal(res.status, 201);
+    assert.deepEqual(admitted.at(-1), {
+        alias: "probe-ack",
+        definition: {
+            title: "Probe Ack",
+            owner: "session://main",
+            target: "session://main",
+            prompt: "Reminder: schedule-probe-ack",
+            rule: "+8s",
+        },
+    });
+});
 });

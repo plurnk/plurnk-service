@@ -93,7 +93,7 @@ describe("StatementLowering and ExpressionSerializer", () => {
             schema: { type: "object" },
         });
         const personasExec = stmts[17] as ExecStatement;
-        assert.deepEqual(JSON.parse(personasExec.body ?? "{}"), { name: "reviewer", body: "Be strict." });
+        assert.deepEqual(JSON.parse(personasExec.body ?? "{}"), { alias: "reviewer", body: "Be strict." });
         const skillsExec = stmts[19] as ExecStatement;
         assert.deepEqual(JSON.parse(skillsExec.body ?? "{}"), { source: "./skills" });
         const envSlice = stmts[21] as ExecStatement;

@@ -529,6 +529,11 @@ export default class Functionality {
         return this.#adapters.get(family)?.policy?.();
     }
 
+    async resolveCallingSessionName(workspaceId: number, sessionId: number): Promise<string | null> {
+        const authority = await this.#host.resolveSessionAuthority?.(workspaceId, sessionId);
+        return authority?.sessionName ?? null;
+    }
+
     // Republish a family's unchanged state for one workspace — a live catalog
     // change, not a lifecycle mutation. Serialized like every publication.
     // `gate: "none"` publishes inside the caller's own held turn (turn admission

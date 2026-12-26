@@ -33,7 +33,7 @@ describe("PlurnkParser MCP IR and statements", () => {
             { server: "plurnk", tool: "done", arguments: { text: "Fixed and verified." } },
             { server: "plurnk", tool: "fail", arguments: { text: "Blocked on upstream." } },
             { server: "plurnk", tool: "sh", arguments: { text: "pytest -q" }, aside: "run tests" },
-            { server: "plurnk", tool: "env", arguments: { name: "FOO" } },
+            { server: "plurnk", tool: "env", arguments: { alias: "FOO" } },
             { server: "gitea", tool: "list_issues", arguments: { owner: "plurnk", repo: "plurnk-service", state: "open" }, aside: "check board" },
         ];
 
@@ -1248,7 +1248,7 @@ describe("PlurnkParser MCP IR and statements", () => {
             },
         }));
         assert.deepEqual(PlurnkParser.toMcpCall(obligation).arguments, {
-            name: "daily-math",
+            alias: "daily-math",
             rule: "2026-12-21",
             title: "Math Chapter 4",
             description: "Complete problems 1-10",
@@ -1268,11 +1268,167 @@ describe("PlurnkParser MCP IR and statements", () => {
             },
         }));
         assert.deepEqual(PlurnkParser.toMcpCall(submitted).arguments, {
-            name: "daily-math",
+            alias: "daily-math",
             status: "review",
         });
 
         const strictStmt = singleStatement(PlurnkParser.parseStatements('plurnk.schedule({ alias: "daily-math", status: "submitted" })'));
         assert.equal(PlurnkParser.toMcpCall(strictStmt).arguments.status, "submitted");
+        assert.equal(PlurnkParser.toMcpCall(strictStmt).arguments.alias, "daily-math");
+    });
+
+    test("{§reno} {§parser-lowering}: normalizes model-tier plurnk.<family> action envelopes, schedule one-shot temporal reflexes, yield_time_ms on sh, and vacuous reply:false on message/acp send (#1804)", () => {
+        // 1. Schedule one-shot temporal & action reflexes (on.due string / { at } / { seconds }, bare session, owner->target fallback, title slug)
+        const scheduleMatrix: ReadonlyArray<{
+            readonly input: Record<string, unknown>;
+            readonly expected: Record<string, unknown>;
+        }> = [
+            {
+                input: {
+                    name: "schedule-probe-ack",
+                    title: "schedule-probe-ack",
+                    owner: "session://main",
+                    on: { due: "2026-12-26T08:43:50Z" },
+                    prompt: "Reminder: schedule-probe-ack",
+                },
+                expected: {
+                    alias: "schedule-probe-ack",
+                    title: "schedule-probe-ack",
+                    owner: "session://main",
+                    rule: "2026-12-26T08:43:50Z",
+                    prompt: "Reminder: schedule-probe-ack",
+                    target: "session://main",
+                },
+            },
+            {
+                input: {
+                    action: "add",
+                    title: "schedule-probe-ack",
+                    prompt: "Reminder: schedule-probe-ack",
+                    target: "main",
+                    owner: "main",
+                    on: { due: { at: "2026-12-26T08:43:58Z" } },
+                },
+                expected: {
+                    alias: "schedule-probe-ack",
+                    title: "schedule-probe-ack",
+                    prompt: "Reminder: schedule-probe-ack",
+                    target: "session://main",
+                    owner: "session://main",
+                    rule: "2026-12-26T08:43:58Z",
+                },
+            },
+            {
+                input: {
+                    action: "add",
+                    name: "probe-ack-reminder",
+                    title: "schedule-probe-ack",
+                    prompt: "Reminder: schedule-probe-ack",
+                    owner: "self",
+                    target: "session://main",
+                    on: { due: { seconds: 8 } },
+                    catchup: false,
+                },
+                expected: {
+                    alias: "probe-ack-reminder",
+                    title: "schedule-probe-ack",
+                    prompt: "Reminder: schedule-probe-ack",
+                    owner: "session://main",
+                    target: "session://main",
+                    rule: "+8s",
+                    catchup: false,
+                },
+            },
+            {
+                // Valid ScheduleHookAction on.due ({ target, prompt }) is preserved untouched
+                input: {
+                    alias: "homework",
+                    rule: "2026-12-26",
+                    title: "Homework",
+                    on: { due: { target: "coach", prompt: "Check overdue homework." } },
+                },
+                expected: {
+                    alias: "homework",
+                    rule: "2026-12-26",
+                    title: "Homework",
+                    on: { due: { target: "session://coach", prompt: "Check overdue homework." } },
+                },
+            },
+            {
+                input: { action: "time" },
+                expected: { discover: true },
+            },
+            {
+                input: { action: "remove", name: "old-job" },
+                expected: { alias: "old-job", remove: true },
+            },
+        ];
+        for (const { input, expected } of scheduleMatrix) {
+            const stmt = singleStatement(PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: { server: "plurnk", tool: "schedule", arguments: input },
+            }));
+            assert.deepEqual(PlurnkParser.toMcpCall(stmt).arguments, expected);
+        }
+
+        // 2. yield_time_ms / yieldTimeMs ignored on model-tier sh, refused on statements tier
+        const shStmt = singleStatement(PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "sh",
+                aside: "run go test",
+                arguments: { text: "go test ./...", yield_time_ms: 15000, yieldTimeMs: 15000 },
+            },
+        }));
+        assert.deepEqual(PlurnkParser.toMcpCall(shStmt), {
+            server: "plurnk",
+            tool: "sh",
+            aside: "run go test",
+            arguments: { text: "go test ./..." },
+        });
+        const strictSh = PlurnkParser.parseStatements('plurnk.sh({ text: "go test ./...", yield_time_ms: 15000 })');
+        assert.equal(strictSh.items[0]?.kind, "error");
+
+        // 3. Vacuous reply:false and wake:true stripped on model-tier send to message:// and acp://, while reply:true / wake:false and targetless/entry targets stay preserved for runtime validation
+        for (const target of ["message://main/00", "acp://alice"]) {
+            const msgSend = singleStatement(PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "send",
+                    aside: "progress update",
+                    arguments: { target, reply: false, wake: true, text: "Status update" },
+                },
+            }));
+            assert.deepEqual(PlurnkParser.toMcpCall(msgSend).arguments, {
+                target,
+                text: "Status update",
+            });
+
+            const obligatingMsgSend = singleStatement(PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "send",
+                    arguments: { target, reply: true, wake: false, text: "Incompatible" },
+                },
+            }));
+            assert.deepEqual(PlurnkParser.toMcpCall(obligatingMsgSend).arguments, {
+                target,
+                reply: true,
+                wake: false,
+                text: "Incompatible",
+            });
+        }
+        const entrySend = singleStatement(PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "send",
+                arguments: { target: "workspace:///doc.txt", reply: false, text: "Entry" },
+            },
+        }));
+        assert.equal(PlurnkParser.toMcpCall(entrySend).arguments.reply, false);
     });
 });

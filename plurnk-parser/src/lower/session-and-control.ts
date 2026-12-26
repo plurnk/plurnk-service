@@ -303,6 +303,25 @@ const resolveReplyTargets = (
 const isMessageReplyScheme = (scheme: string): boolean =>
     scheme === "message" || scheme === "acp" || scheme === "schedule";
 
+const normalizeModelNonSessionSendDelivery = (
+    tier: LoweringContext["tier"],
+    targets: readonly ParsedPath[],
+    deliveryFields: ReturnType<typeof toSendDeliveryOptions>,
+): ReturnType<typeof toSendDeliveryOptions> => {
+    if (
+        tier !== "model"
+        || targets.length === 0
+        || !targets.every((t) => t.kind === "url" && (t.scheme === "message" || t.scheme === "acp"))
+    ) {
+        return deliveryFields;
+    }
+    return {
+        ...(deliveryFields.reply === true ? { reply: true } : {}),
+        ...(deliveryFields.wake === false ? { wake: false } : {}),
+        ...(deliveryFields.outputSchema === undefined ? {} : { outputSchema: deliveryFields.outputSchema }),
+    };
+};
+
 export const buildSend = (ctx: LoweringContext, args: readonly unknown[]): SendStatement | SendStatement[] => {
     const pos = ctx.position();
     const defaultAside = ctx.defaultAside();
@@ -326,7 +345,7 @@ export const buildSend = (ctx: LoweringContext, args: readonly unknown[]): SendS
             ctx.checkKeys(second, SEND_KEYS, "plurnk.send", recovery, pos);
             aside = ctx.resolveAside(second);
             actor = toActor(second.actor, pos);
-            deliveryFields = toSendDeliveryOptions(second, pos);
+            deliveryFields = normalizeModelNonSessionSendDelivery(ctx.tier, targets, toSendDeliveryOptions(second, pos));
             headers = toHeaders(second.headers, pos, ctx.tier === "model");
             attachments = toAttachments(second.attachments, pos);
             const rawText = second.text ?? second.content ?? second.body ?? second.message;
@@ -386,7 +405,7 @@ export const buildSend = (ctx: LoweringContext, args: readonly unknown[]): SendS
         const aside = ctx.resolveAside(first);
         const actor = toActor(first.actor, pos);
         const actorField = actor === undefined ? {} : { actor };
-        const deliveryFields = toSendDeliveryOptions(first, pos);
+        const deliveryFields = normalizeModelNonSessionSendDelivery(ctx.tier, targets, toSendDeliveryOptions(first, pos));
         const headers = toHeaders(first.headers, pos, ctx.tier === "model");
         const attachments = toAttachments(first.attachments, pos);
         const rawText = first.text ?? first.content ?? first.body ?? first.message;
