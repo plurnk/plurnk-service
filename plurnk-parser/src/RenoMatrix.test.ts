@@ -1271,4 +1271,89 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
             assert.match(strictRes.items[0].error.message, /Unknown option `target `/u);
         }
     });
+
+    test("{§reno} {§slot-order}: model-tier HTTP method: 'PATCH' lowers to headers[':method'] while strict statements tier requires canonical headers", () => {
+        for (const tool of ["edit", "send"] as const) {
+            const stmt = singleStatement(
+                PlurnkParser.lowerMcpCall({
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool,
+                        aside: "patch remote item",
+                        arguments: {
+                            ...(tool === "edit"
+                                ? { path: "https://api.example.com/items/42" }
+                                : { target: "https://api.example.com/items/42" }),
+                            method: "patch",
+                            headers: { "Content-Type": "application/json" },
+                            text: '{"name":"updated"}',
+                        },
+                    },
+                }),
+            );
+            assert.deepEqual(PlurnkParser.toMcpCall(stmt), {
+                server: "plurnk",
+                tool,
+                aside: "patch remote item",
+                arguments: {
+                    ...(tool === "edit"
+                        ? { path: "https://api.example.com/items/42" }
+                        : { target: "https://api.example.com/items/42" }),
+                    headers: {
+                        "Content-Type": "application/json",
+                        ":method": "PATCH",
+                    },
+                    text: '{"name":"updated"}',
+                },
+            });
+        }
+
+        // Vacuous matching default HTTP methods on model tier are stripped without emitting redundant :method headers.
+        const vacuousPut = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "edit",
+                    arguments: { path: "https://api.example.com/items/42", method: "PUT", text: "{}" },
+                },
+            }),
+        );
+        assert.equal(vacuousPut.op === "edit" ? vacuousPut.headers : "wrong", null);
+
+        // Cross-verb method collision or non-HTTP target is refused on model tier.
+        for (const badArgs of [
+            { path: "https://api.example.com/items/42", method: "DELETE", text: "{}" },
+            { path: "src/local.ts", method: "PATCH", range: "1,1", text: "// x" },
+        ]) {
+            const refused = PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: { server: "plurnk", tool: "edit", arguments: badArgs },
+            });
+            assert.equal(refused.items[0]?.kind, "error");
+        }
+
+        // Strict statements tier rejects `method` option while admitting canonical `headers: { ":method": "PATCH" }`.
+        const strictRefused = PlurnkParser.parseStatements(
+            'plurnk.edit({"path":"https://api.example.com/items/42","method":"PATCH","text":"{}"})',
+        );
+        assert.equal(strictRefused.items[0]?.kind, "error");
+
+        const strictCanonical = singleStatement(
+            PlurnkParser.parseStatements(
+                'plurnk.edit({"path":"https://api.example.com/items/42","headers":{":method":"PATCH"},"text":"{}"})',
+            ),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(strictCanonical), {
+            server: "plurnk",
+            tool: "edit",
+            aside: "",
+            arguments: {
+                path: "https://api.example.com/items/42",
+                headers: { ":method": "PATCH" },
+                text: "{}",
+            },
+        });
+    });
 });

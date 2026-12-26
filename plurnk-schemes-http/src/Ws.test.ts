@@ -1088,3 +1088,99 @@ test("{§http-manifest} a socket that closed while the proposal was open refuses
     assert.match(applied.problem?.type ?? "", /\/scheme\/wss\/(no-open-socket|socket-not-open)$/u);
     assert.deepEqual(sock.sent, [], "nothing is written to a connection that is gone");
 });
+
+test("{§ws-lifecycle} READ accepts opening-handshake headers, reuses active sockets on omitted or matching headers, refuses conflicting headers with 409, and rejects invalid or post-handshake headers with 400", async () => {
+    const sockets = [fakeSocket(), fakeSocket()];
+    const observedConnects: Array<{ url: string; headers: ReadonlyArray<readonly [string, string]> }> = [];
+    const ws = new Ws((url, headers = []) => {
+        const sock = sockets[observedConnects.length];
+        observedConnects.push({ url, headers });
+        return sock;
+    });
+    const target = wss(PUB, "/feed");
+    const firstCtx = makeCtx();
+    const openHeaders = {
+        Authorization: "Bearer ws-secret-token",
+        "Sec-WebSocket-Protocol": "graphql-transport-ws",
+    };
+    const opening = prepareRepresentation(
+        ws,
+        { ...readStmt(target), headers: openHeaders },
+        firstCtx.ctx,
+    );
+    await flush();
+    sockets[0].emit("open");
+    assert.equal((await opening).status, 102);
+    assert.deepEqual(observedConnects, [{
+        url: PUB,
+        headers: [
+            ["Authorization", "Bearer ws-secret-token"],
+            ["Sec-WebSocket-Protocol", "graphql-transport-ws"],
+        ],
+    }]);
+
+    // 1. Subsequent READ with omitted headers reuses the active connection without reconnecting.
+    const secondCtx = makeCtx();
+    const reusedOmitted = await prepareRepresentation(ws, readStmt(target), secondCtx.ctx);
+    assert.equal(reusedOmitted.status, 200);
+    assert.equal(reusedOmitted.connectionState, "open");
+    assert.equal(observedConnects.length, 1);
+
+    // 2. Subsequent READ with matching normalized headers (reordered, case-insensitive name) also reuses in place.
+    const reusedMatching = await prepareRepresentation(
+        ws,
+        {
+            ...readStmt(target),
+            headers: {
+                "sec-websocket-protocol": "graphql-transport-ws",
+                authorization: "Bearer ws-secret-token",
+            },
+        },
+        secondCtx.ctx,
+    );
+    assert.equal(reusedMatching.status, 200);
+    assert.equal(observedConnects.length, 1);
+
+    // 3. Subsequent READ with conflicting headers fails 409 without leaking secret values or closing the live socket.
+    const conflict = await prepareRepresentation(
+        ws,
+        { ...readStmt(target), headers: { Authorization: "Bearer other-secret-token" } },
+        secondCtx.ctx,
+    );
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.problem?.type, "https://problems.plurnk.xyz/scheme/wss/active-socket-conflict");
+    assert.doesNotMatch(JSON.stringify(conflict), /ws-secret-token|other-secret-token/u);
+    assert.equal(observedConnects.length, 1);
+
+    // 4. EDIT, SEND, and KILL continue to reject request headers with 400 options-unsupported.
+    for (const postOpen of [
+        await ws.editBatch([{ ...editStmt(target, "hi"), headers: { Authorization: "Bearer x" } }], firstCtx.ctx),
+        await ws.send({ ...sendStmt(target, "hi"), headers: { Authorization: "Bearer x" } }, firstCtx.ctx),
+        await ws.kill({ ...killStmt(target), headers: { Authorization: "Bearer x" } }, firstCtx.ctx),
+    ]) {
+        assert.equal(postOpen.status, 400);
+        assert.equal(postOpen.problem?.type, "https://problems.plurnk.xyz/scheme/wss/options-unsupported");
+    }
+
+    sockets[0].close(1000);
+    await firstCtx.awaitClosed();
+
+    // 5. Invalid header names, transport-managed RFC 6455 headers, and CRLF values fail 400 before claiming ownership.
+    for (const [badHeaders, expectedType] of [
+        [{ "Bad Header": "Bearer hidden-secret" }, "invalid-header-name"],
+        [{ ":method": "GET" }, "invalid-header-name"],
+        [{ Upgrade: "h2c" }, "invalid-header-name"],
+        [{ "Sec-WebSocket-Key": "custom" }, "invalid-header-name"],
+        [{ Authorization: "Bearer hidden-secret\r\nX-Inject: 1" }, "invalid-header-value"],
+    ] as const) {
+        const res = await prepareRepresentation(
+            ws,
+            { ...readStmt(target), headers: badHeaders },
+            makeCtx().ctx,
+        );
+        assert.equal(res.status, 400);
+        assert.equal(res.problem?.type, `https://problems.plurnk.xyz/scheme/wss/${expectedType}`);
+        assert.doesNotMatch(JSON.stringify(res), /hidden-secret|X-Inject/u);
+    }
+    assert.equal(observedConnects.length, 1, "rejected handshakes never invoke socket construction");
+});

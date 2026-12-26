@@ -446,8 +446,17 @@ export default class WebFetcher implements WebMaterializer {
         ));
 
         const fetchTimeout = requirePositiveIntegerEnv("PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS");
-        const timeout = AbortSignal.timeout(fetchTimeout);
-        const signal = opts?.signal === undefined ? timeout : AbortSignal.any([opts.signal, timeout]);
+        const timeoutController = new AbortController();
+        const timeoutTimer = setTimeout(() => {
+            timeoutController.abort(new DOMException(`The operation timed out after ${fetchTimeout}ms`, "TimeoutError"));
+        }, fetchTimeout);
+        timeoutTimer.unref();
+        const disarmTimeout = (): void => {
+            clearTimeout(timeoutTimer);
+        };
+        const signal = opts?.signal === undefined
+            ? timeoutController.signal
+            : AbortSignal.any([opts.signal, timeoutController.signal]);
         const guarded = opts?.guarded !== false;
         const httpsOnly = httpHttpsOnly();
         const request = async (requestUrl: string, headers: ReadonlyArray<readonly [string, string]>): Promise<Response> =>
@@ -461,9 +470,14 @@ export default class WebFetcher implements WebMaterializer {
                 });
 
         let releaseSlot: (() => void) | null = null;
+        const finishAcquisition = (): void => {
+            disarmTimeout();
+            releaseSlot?.();
+        };
         try {
             releaseSlot = await httpOutboundGate.acquire(signal);
         } catch (cause) {
+            finishAcquisition();
             if (opts?.signal?.aborted === true) throw opts.signal.reason;
             return opts?.preserveUnavailable === true
                 ? WebFetcher.unavailable(url, cause)
@@ -474,7 +488,7 @@ export default class WebFetcher implements WebMaterializer {
         try {
             response = await request(target, transportHeaders);
         } catch (cause) {
-            releaseSlot();
+            finishAcquisition();
             if (opts?.signal?.aborted === true) throw opts.signal.reason;
             if (cause instanceof GuardBlockedError) {
                 if (opts?.throwOnGuardBlocked === true) throw cause;
@@ -487,13 +501,13 @@ export default class WebFetcher implements WebMaterializer {
 
         if (response.url !== "" && !HostPolicy.permits(response.url)) {
             await response.body?.cancel();
-            releaseSlot();
+            finishAcquisition();
             if (opts?.throwOnGuardBlocked === true) throw new GuardBlockedError(response.url);
             return null;
         }
         if (opts?.acceptHttpErrors !== true && !response.ok) {
             await response.body?.cancel();
-            releaseSlot();
+            finishAcquisition();
             return null;
         }
         const mimetype = responseMimetype(response.headers.get("content-type"));
@@ -513,7 +527,7 @@ export default class WebFetcher implements WebMaterializer {
             requestHeaders,
         };
         const unavailableAfterResponse = (cause: unknown): WebFetchResult | null => {
-            releaseSlot?.();
+            finishAcquisition();
             if (opts?.signal?.aborted === true) throw opts.signal.reason;
             if (cause instanceof ResponseTooLargeError) {
                 if (opts?.acceptHttpErrors === true) throw cause;
@@ -540,7 +554,7 @@ export default class WebFetcher implements WebMaterializer {
             } catch (cause) {
                 return unavailableAfterResponse(cause);
             }
-            releaseSlot();
+            finishAcquisition();
         }
 
         if (MimetypeClassifier.isHtml(mimetype)) {
@@ -548,14 +562,14 @@ export default class WebFetcher implements WebMaterializer {
         }
         if (mimetype === "text/markdown") return { ...common, body: pageBody! };
         if (response.body === null) {
-            releaseSlot();
+            finishAcquisition();
             return { ...common, body: "" };
         }
         if (mimetype === "text/event-stream") {
-            releaseSlot();
+            finishAcquisition();
         }
         const responseBody = response.body;
-        const releaseOnFinish = releaseSlot;
+        const releaseOnFinish = finishAcquisition;
         const guardedChunks = async function* (): AsyncGenerator<Uint8Array, void, undefined> {
             try {
                 for await (const chunk of responseBody as AsyncIterable<Uint8Array>) {

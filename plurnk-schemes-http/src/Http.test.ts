@@ -898,18 +898,19 @@ test("{§revalidation} READ: an undeclared body retains application/octet-stream
 
 // ── server-sent events {§revalidation} ─────────────────────────────────────────────
 const sseBody = (chunks: Array<{ channel: string; chunk: string }>) =>
-    chunks.filter((c) => c.channel === "body").map((c) => c.chunk);
+    chunks.filter((c) => c.channel === "body" && c.chunk.length > 0).map((c) => c.chunk);
 
-test("{§http-lifecycle} READ SSE: each event's data becomes one body chunk, framing stripped", async () => {
+test("{§http-lifecycle} READ SSE: each event becomes one application/jsonl record line", async () => {
     const { ctx, inspect, awaitClosed } = makeCtx();
     await withFetch(mockFetch(200, "OK", ["data: hello\n\n", "data: world\n\n"], { "content-type": "text/event-stream" }), async () => {
         const r = await prepareRepresentation(new Http(), readStmt(urlTarget("http://example.com/sse", "/sse")), ctx);
         assert.equal(r.status, 102);
         await awaitClosed();
     });
-    const { chunks, closed } = inspect();
-    assert.deepEqual(sseBody(chunks), ["hello\n", "world\n"]);
-    assert.ok(chunks.every((c) => c.channel !== "body" || c.mimetype === "text/plain"));
+    const { chunks, closed, wrote } = inspect();
+    assert.equal(wrote?.entry.channels.body?.mimetype, "application/jsonl");
+    assert.deepEqual(sseBody(chunks), ['{"data":"hello"}\n', '{"data":"world"}\n']);
+    assert.ok(chunks.every((c) => c.channel !== "body" || c.mimetype === "application/jsonl"));
     assert.ok(chunks.some((c) => c.channel === "header" && c.chunk.startsWith("HTTP 200 OK")));
     assert.equal(closed?.summary, "SSE stream; 2 events");
 });
@@ -940,28 +941,35 @@ test("{§http-lifecycle} READ SSE: returns 102 after acquisition while the origi
         await awaitClosed();
     });
 
-    assert.deepEqual(sseBody(inspect().chunks), ["after return\n"]);
+    assert.deepEqual(sseBody(inspect().chunks), ['{"data":"after return"}\n']);
     assert.equal(inspect().closed?.result.status, 200);
 });
 
-test("{§http-lifecycle} READ SSE: multi-line data joins with \\n into a single event", async () => {
+test("{§http-lifecycle} READ SSE: multi-line data joins with \\n into a single single-line JSONL event", async () => {
     const { ctx, inspect, awaitClosed } = makeCtx();
     await withFetch(mockFetch(200, "OK", ["data: a\ndata: b\n\n"], { "content-type": "text/event-stream; charset=utf-8" }), async () => {
         await prepareRepresentation(new Http(), readStmt(urlTarget("http://example.com/sse", "/sse")), ctx);
         await awaitClosed();
     });
-    assert.deepEqual(sseBody(inspect().chunks), ["a\nb\n"]);
+    assert.deepEqual(sseBody(inspect().chunks), ['{"data":"a\\nb"}\n']);
 });
 
-test("{§http-lifecycle} READ SSE: comment and metadata-only frames drop; only data dispatches", async () => {
+test("{§http-lifecycle} READ SSE: comment frames drop while event, id, and data preserve full W3C semantics", async () => {
     const { ctx, inspect, awaitClosed } = makeCtx();
-    await withFetch(mockFetch(200, "OK", [": keep-alive\n\n", "event: greet\nid: 7\ndata: payload\n\n"], { "content-type": "text/event-stream" }), async () => {
+    await withFetch(mockFetch(200, "OK", [
+        ": keep-alive\n\n",
+        "event: greet\nid: 7\ndata: payload\n\n",
+        "id:\ndata: reset-id\n\n",
+    ], { "content-type": "text/event-stream" }), async () => {
         await prepareRepresentation(new Http(), readStmt(urlTarget("http://example.com/sse", "/sse")), ctx);
         await awaitClosed();
     });
     const { chunks, closed } = inspect();
-    assert.deepEqual(sseBody(chunks), ["payload\n"]);
-    assert.equal(closed?.summary, "SSE stream; 1 events");
+    assert.deepEqual(sseBody(chunks), [
+        '{"event":"greet","id":"7","data":"payload"}\n',
+        '{"id":"","data":"reset-id"}\n',
+    ]);
+    assert.equal(closed?.summary, "SSE stream; 2 events");
 });
 
 test("{§http-lifecycle} READ SSE: an event split across network chunks reassembles", async () => {
@@ -970,7 +978,7 @@ test("{§http-lifecycle} READ SSE: an event split across network chunks reassemb
         await prepareRepresentation(new Http(), readStmt(urlTarget("http://example.com/sse", "/sse")), ctx);
         await awaitClosed();
     });
-    assert.deepEqual(sseBody(inspect().chunks), ["partial\n"]);
+    assert.deepEqual(sseBody(inspect().chunks), ['{"data":"partial"}\n']);
 });
 
 test("{§http-lifecycle} READ SSE: CRLF-framed events parse (\\r normalized)", async () => {
@@ -979,7 +987,87 @@ test("{§http-lifecycle} READ SSE: CRLF-framed events parse (\\r normalized)", a
         await prepareRepresentation(new Http(), readStmt(urlTarget("http://example.com/sse", "/sse")), ctx);
         await awaitClosed();
     });
-    assert.deepEqual(sseBody(inspect().chunks), ["crlf\n"]);
+    assert.deepEqual(sseBody(inspect().chunks), ['{"data":"crlf"}\n']);
+});
+
+test("{§revalidation} {§http-lifecycle} READ/FIND SSE: live 102 stream supports in-place inspection, rejects conflicting headers with 409, survives past fetch timeout, and cancels immediately on kill", async () => {
+    const priorTimeout = process.env.PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS;
+    process.env.PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS = "35";
+    try {
+        const encoder = new TextEncoder();
+        let controller!: ReadableStreamDefaultController<Uint8Array>;
+        let cancelledAtSource = false;
+        const body = new ReadableStream<Uint8Array>({
+            start(c) { controller = c; },
+            cancel() { cancelledAtSource = true; },
+        });
+        let fetchCalls = 0;
+        const http = new Http();
+        const target = urlTarget("https://example.com/live-sse", "/live-sse");
+        const { ctx, inspect, awaitClosed } = makeCtx();
+
+        await withFetch(async () => {
+            fetchCalls += 1;
+            return new Response(body, {
+                status: 200,
+                headers: { "content-type": "text/event-stream" },
+            });
+        }, async () => {
+            const initial = await prepareRepresentation(
+                http,
+                readStmt(target, null, { Authorization: "Bearer stream-secret" }),
+                ctx,
+            );
+            assert.equal(initial.status, 102);
+            assert.equal(fetchCalls, 1);
+
+            controller.enqueue(encoder.encode("event: tick\nid: 1\ndata: first\n\n"));
+            // Wait well past PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS (35ms) to prove open SSE streams disarm the initial timeout.
+            await new Promise((r) => setTimeout(r, 70));
+            controller.enqueue(encoder.encode("event: tick\nid: 2\ndata: second\n\n"));
+            await flush();
+
+            // 1. Mid-stream READ with omitted headers inspects in place (200) without reconnecting.
+            const midReadOmitted = await prepareRepresentation(http, readStmt(target, { marks: [-1, -1] }), ctx);
+            assert.equal(midReadOmitted.status, 200);
+            assert.equal(fetchCalls, 1);
+
+            // 2. Mid-stream FIND with matching headers (case-insensitive name) also inspects in place (200).
+            const midFindMatching = await prepareExactFind(
+                http,
+                findStmt(target, null, { authorization: "Bearer stream-secret" }),
+                ctx,
+            );
+            assert.equal(midFindMatching.status, 200);
+            assert.equal(fetchCalls, 1);
+
+            // 3. Mid-stream READ with conflicting headers fails 409 without reflecting header secrets or disturbing the stream.
+            const conflict = await prepareRepresentation(
+                http,
+                readStmt(target, null, { Authorization: "Bearer different-secret" }),
+                ctx,
+            );
+            assert.equal(conflict.status, 409);
+            assert.equal(conflict.problem?.type, "https://problems.plurnk.xyz/scheme/http/active-stream-conflict");
+            assert.doesNotMatch(JSON.stringify(conflict), /stream-secret|different-secret/u);
+            assert.equal(fetchCalls, 1);
+
+            assert.deepEqual(sseBody(inspect().chunks), [
+                '{"event":"tick","id":"1","data":"first"}\n',
+                '{"event":"tick","id":"2","data":"second"}\n',
+            ]);
+
+            // 4. Local KILL aborts the silent SSE stream immediately and settles 499.
+            const killed = await http.kill(killStmt(target), ctx);
+            assert.equal(killed.status, 200);
+            const terminal = await awaitClosed();
+            assert.equal(terminal.result.status, 499);
+            assert.equal(cancelledAtSource, true);
+        });
+    } finally {
+        if (priorTimeout === undefined) delete process.env.PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS;
+        else process.env.PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS = priorTimeout;
+    }
 });
 
 test("{§http-lifecycle} READ SSE: an oversized incomplete event fails the remote stream", async () => {

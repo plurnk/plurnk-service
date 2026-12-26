@@ -32,8 +32,13 @@ import {
     httpBad,
     httpPassthrough,
     httpSchemesEnabled,
+    parseHttpRequestHeaders,
 } from "./HttpShared.ts";
 import WebFetcher from "./WebFetcher.ts";
+
+const EDIT_METHODS: ReadonlySet<string> = new Set(["PUT", "PATCH"]);
+const SEND_METHODS: ReadonlySet<string> = new Set(["POST", "PATCH"]);
+const DELETE_METHODS: ReadonlySet<string> = new Set(["DELETE"]);
 
 // The package-shipped model teaching is loaded verbatim and fails hard if absent.
 // The relative path is identical from src/ during development and dist/ after build.
@@ -132,14 +137,20 @@ export default class Http implements SchemeHandler {
                 400,
                 "http",
                 "line-edit-unsupported",
-                "HTTP edit replaces the whole remote resource and does not accept a line range.",
+                "HTTP edit replaces or patches the remote resource without a line range.",
                 {
                     stage: "mutation",
                     retryable: false,
                 },
             );
         }
-        return Http.#propose("PUT", statement.target, statement.body ?? "");
+        const parsedHeaders = parseHttpRequestHeaders(statement.headers, {
+            defaultMethod: "PUT",
+            allowedMethods: EDIT_METHODS,
+            operationLabel: "edit",
+        });
+        if (!parsedHeaders.ok) return parsedHeaders.result;
+        return Http.#propose(parsedHeaders.method, statement.target, statement.body ?? "");
     }
 
     async edit(statement: ResolvedEditStatement, ctx: SchemeCtx): Promise<PassthroughResult | ProposalResult> {
@@ -156,7 +167,15 @@ export default class Http implements SchemeHandler {
                 retryable: false,
             });
         }
-        if (statement.remote === true) return Http.#propose("DELETE", statement.target);
+        if (statement.remote === true) {
+            const parsedHeaders = parseHttpRequestHeaders(statement.headers, {
+                defaultMethod: "DELETE",
+                allowedMethods: DELETE_METHODS,
+                operationLabel: "remote kill",
+            });
+            if (!parsedHeaders.ok) return parsedHeaders.result;
+            return Http.#propose(parsedHeaders.method, statement.target);
+        }
         if (statement.headers !== null) {
             return httpBad(400, "http", "headers-unsupported", "Local HTTP kill does not accept request headers.", {
                 retryable: false,
@@ -192,7 +211,7 @@ export default class Http implements SchemeHandler {
         }
         const url = Validator.assertParsedPath(target);
         if (url.kind !== "url") throw new Error("An outbound HTTP proposal's target is a URL.");
-        // This scheme mints exactly three outbound methods; a settlement never widens that set.
+        // This scheme mints exactly four outbound methods; a settlement never widens that set.
         if (typeof method !== "string" || !OUTBOUND_METHODS.has(method)) {
             throw new Error(`An outbound HTTP proposal named a method this scheme never proposes: ${String(method)}.`);
         }
@@ -214,6 +233,12 @@ export default class Http implements SchemeHandler {
                 retryable: false,
             });
         }
-        return Http.#propose("POST", statement.target, statement.body?.raw ?? "");
+        const parsedHeaders = parseHttpRequestHeaders(statement.headers, {
+            defaultMethod: "POST",
+            allowedMethods: SEND_METHODS,
+            operationLabel: "send",
+        });
+        if (!parsedHeaders.ok) return parsedHeaders.result;
+        return Http.#propose(parsedHeaders.method, statement.target, statement.body?.raw ?? "");
     }
 }

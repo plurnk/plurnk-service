@@ -1,4 +1,5 @@
-import { createParser, type ParseError } from "eventsource-parser";
+import { createHash } from "node:crypto";
+import { createParser, type EventSourceMessage, type ParseError } from "eventsource-parser";
 import {
     ConfigurationError,
     ErrorDetail,
@@ -23,11 +24,16 @@ import { HostPolicy, HttpsOnlyBlockedError } from "./Guard.ts";
 
 export const BODY = "body";
 export const HEADER = "header";
+export const EVENT_STREAM_MIMETYPE = "application/jsonl";
 export const FETCHED_AT = "x-plurnk-fetched-at";
 export const REQUEST_METHOD = "x-plurnk-request-method";
 export const PROJECTION_ID_HEADER = "x-plurnk-projection-id";
 export const CACHE_VARIANT_HEADER = "x-plurnk-cache-variant";
-export const OUTBOUND_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "DELETE"]);
+export const OUTBOUND_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+const METHOD_PSEUDO_HEADER = ":method";
+const HEADER_TOKEN_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u;
+const HTTP_METHOD_TOKEN_RE = /^[A-Z]{1,16}$/u;
 
 export const HTTP_CHANNELS: Readonly<Record<string, string>> = {
     [BODY]: "application/octet-stream",
@@ -184,9 +190,12 @@ const ERROR_DETAIL_LIMIT = "PLURNK_SCHEMES_HTTP_ERROR_DETAIL_LIMIT";
 
 export const errorDetail = new ErrorDetail(ERROR_DETAIL_LIMIT);
 
-// {§revalidation} Addressed cancellation reaches every local acquisition of the resource.
+// {§revalidation} Addressed cancellation reaches every local acquisition of the resource,
+// and active retained SSE streams advertise their header fingerprint so in-place READ/FIND
+// can slice or query accumulated events without reconnecting or retaining cleartext secrets.
 export class LiveAcquisitions {
-    readonly #controllers = new Map<string, Set<AbortController>>();
+    readonly #controllers = new Map<string, Set<{ readonly controller: AbortController }>>();
+    readonly #streams = new Map<string, { readonly controller: AbortController; readonly headersFingerprint: string }>();
 
     static key(workspaceId: number, url: string): string {
         return `${workspaceId}:${url}`;
@@ -197,20 +206,38 @@ export class LiveAcquisitions {
     }
 
     track(key: string, controller: AbortController): () => void {
-        const controllers = this.#controllers.get(key) ?? new Set<AbortController>();
-        controllers.add(controller);
-        this.#controllers.set(key, controllers);
+        const entries = this.#controllers.get(key) ?? new Set<{ readonly controller: AbortController }>();
+        const token = { controller };
+        entries.add(token);
+        this.#controllers.set(key, entries);
         return () => {
-            controllers.delete(controller);
-            if (controllers.size === 0 && this.#controllers.get(key) === controllers) this.#controllers.delete(key);
+            entries.delete(token);
+            if (entries.size === 0 && this.#controllers.get(key) === entries) this.#controllers.delete(key);
         };
     }
 
+    trackStream(key: string, controller: AbortController, headersFingerprint = ""): () => void {
+        const releaseController = this.track(key, controller);
+        const record = { controller, headersFingerprint };
+        this.#streams.set(key, record);
+        return () => {
+            if (this.#streams.get(key) === record) this.#streams.delete(key);
+            releaseController();
+        };
+    }
+
+    activeStream(key: string): { readonly headersFingerprint: string } | undefined {
+        const current = this.#streams.get(key);
+        if (current === undefined || current.controller.signal.aborted) return undefined;
+        return { headersFingerprint: current.headersFingerprint };
+    }
+
     cancel(key: string): boolean {
-        const controllers = this.#controllers.get(key);
-        if (controllers === undefined) return false;
+        this.#streams.delete(key);
+        const entries = this.#controllers.get(key);
+        if (entries === undefined) return false;
         this.#controllers.delete(key);
-        for (const controller of controllers) controller.abort();
+        for (const { controller } of entries) controller.abort();
         return true;
     }
 }
@@ -383,20 +410,73 @@ export const httpAddress = (target: UrlPath): NetworkAddress | PassthroughResult
     return address;
 };
 
-export const parseRequestHeaders = (
+export const headersFingerprint = (
+    headers: ReadonlyArray<readonly [string, string]>,
+): string => {
+    if (headers.length === 0) return "";
+    const canonical = headers
+        .map(([name, value]) => [name.toLowerCase(), value] as const)
+        .toSorted(([aName, aVal], [bName, bVal]) => aName.localeCompare(bName) || aVal.localeCompare(bVal));
+    return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+};
+
+export type ParsedHttpRequestHeaders =
+    | { readonly ok: true; readonly method: string; readonly headers: Array<[string, string]> }
+    | { readonly ok: false; readonly result: PassthroughResult & ChannelProducerResult };
+
+export const parseHttpRequestHeaders = (
     headers: Readonly<Record<string, string>> | null,
-): Array<[string, string]> | (PassthroughResult & ChannelProducerResult) => {
+    options: {
+        readonly defaultMethod: string;
+        readonly allowedMethods: ReadonlySet<string>;
+        readonly operationLabel: string;
+    },
+): ParsedHttpRequestHeaders => {
     const out: Array<[string, string]> = [];
+    let method = options.defaultMethod;
     for (const [name, value] of Object.entries(headers ?? {})) {
-        if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u.test(name)) {
-            return httpBad(400, "http", "invalid-header-name", `HTTP header '${name}' is not a valid header name.`, { retryable: false });
+        if (typeof value !== "string" || /[\r\n\0]/u.test(value)) {
+            return {
+                ok: false,
+                result: httpBad(400, "http", "invalid-header-value", `HTTP header '${name}' contains an invalid header value.`, {
+                    stage: "target-validation",
+                    retryable: false,
+                }),
+            };
         }
-        if (typeof value !== "string") {
-            return httpBad(400, "http", "invalid-header-value", `HTTP header '${name}' requires a string value.`, { retryable: false });
+        if (name === METHOD_PSEUDO_HEADER) {
+            const requested = value.trim().toUpperCase();
+            if (!HTTP_METHOD_TOKEN_RE.test(requested) || !options.allowedMethods.has(requested)) {
+                const shown = HTTP_METHOD_TOKEN_RE.test(requested) ? `'${requested}'` : "an invalid HTTP method";
+                return {
+                    ok: false,
+                    result: httpBad(
+                        400,
+                        "http",
+                        "method-not-supported",
+                        `HTTP ${options.operationLabel} supports ${[...options.allowedMethods].join(" or ")}; got ${shown}.`,
+                        {
+                            stage: "target-validation",
+                            retryable: false,
+                        },
+                    ),
+                };
+            }
+            method = requested;
+            continue;
+        }
+        if (!HEADER_TOKEN_RE.test(name)) {
+            return {
+                ok: false,
+                result: httpBad(400, "http", "invalid-header-name", `HTTP header '${name}' is not a valid header name.`, {
+                    stage: "target-validation",
+                    retryable: false,
+                }),
+            };
         }
         out.push([name, value.trim()]);
     }
-    return out;
+    return { ok: true, method, headers: out };
 };
 
 export const seedEntry = (): EntryData => {
@@ -409,6 +489,13 @@ export const seedEntry = (): EntryData => {
     );
     return { channels };
 };
+
+export const seedEventStreamEntry = (): EntryData => ({
+    channels: {
+        [BODY]: { content: "", mimetype: EVENT_STREAM_MIMETYPE, state: "active" },
+        [HEADER]: { content: "", mimetype: "text/plain", state: "active" },
+    },
+});
 
 export const responseHeader = (
     method: string,
@@ -436,36 +523,68 @@ export const writeProjectionIdentity = async (
     );
 };
 
-const streamEvents = async (subscription: StreamSubscription, response: Response): Promise<number> => {
+const formatEventStreamRecord = ({ event, id, data }: EventSourceMessage): string => {
+    const record: { event?: string; id?: string; data: string } = {
+        ...(event !== undefined && event !== "" ? { event } : {}),
+        ...(id !== undefined ? { id } : {}),
+        data,
+    };
+    return `${JSON.stringify(record)}\n`;
+};
+
+const streamEvents = async (
+    subscription: StreamSubscription,
+    response: Response,
+    signal: AbortSignal,
+): Promise<number> => {
     if (response.body === null) return 0;
+    const reader = response.body.getReader();
+    const onAbort = () => {
+        void reader.cancel().catch(() => {});
+    };
+    if (signal.aborted) {
+        onAbort();
+        reader.releaseLock();
+        return 0;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
     const decoder = new TextDecoder();
-    const pending: string[] = [];
+    const pending: EventSourceMessage[] = [];
     let fatal: ParseError | null = null;
     let events = 0;
     const parser = createParser({
         maxBufferSize: requireNonNegativeIntegerEnv("PLURNK_SCHEMES_HTTP_SSE_MAX_BUFFER_CHARS"),
-        onEvent: ({ data }) => pending.push(data),
+        onEvent: (message) => pending.push(message),
         onError: (error) => {
             if (error.type === "max-buffer-size-exceeded") fatal = error;
         },
     });
     const publish = async () => {
-        for (const data of pending.splice(0)) {
+        for (const message of pending.splice(0)) {
             events += 1;
-            await subscription.notifyChunk(BODY, `${data}\n`, "text/plain");
+            await subscription.notifyChunk(BODY, formatEventStreamRecord(message), EVENT_STREAM_MIMETYPE);
         }
     };
-    for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
-        parser.feed(decoder.decode(chunk, { stream: true }));
-        if (fatal !== null) throw fatal;
-        await publish();
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            parser.feed(decoder.decode(value, { stream: true }));
+            if (fatal !== null) throw fatal;
+            await publish();
+        }
+        if (!signal.aborted) {
+            const tail = decoder.decode();
+            if (tail.length > 0) parser.feed(tail);
+            parser.reset({ consume: true });
+            if (fatal !== null) throw fatal;
+            await publish();
+        }
+        return events;
+    } finally {
+        signal.removeEventListener("abort", onAbort);
+        reader.releaseLock();
     }
-    const tail = decoder.decode();
-    if (tail.length > 0) parser.feed(tail);
-    parser.reset({ consume: true });
-    if (fatal !== null) throw fatal;
-    await publish();
-    return events;
 };
 
 export const settleEventStream = async (
@@ -474,7 +593,7 @@ export const settleEventStream = async (
     options: { url: string; method: string; signal: AbortSignal },
 ): Promise<void> => {
     try {
-        const events = await streamEvents(subscription, response);
+        const events = await streamEvents(subscription, response, options.signal);
         if (options.signal.aborted) {
             const result = httpCancelled(options.url, options.method);
             await subscription.close(result, result.problem?.detail);

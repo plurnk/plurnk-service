@@ -1,19 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { X509Certificate } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Duplex } from "node:stream";
 import tls from "node:tls";
 import { promisify } from "node:util";
 import {
     ResponseTooLargeError,
     limitResponseBytes,
     outboundFetch,
+    outboundWebSocket,
     shouldUseAmbientProxy,
     syncAmbientHttp,
 } from "./outbound-http.ts";
@@ -213,6 +215,63 @@ test("{§ambient-http-transport}: dial-time createPublicLookup blocks DNS-rebind
             await assert.rejects(bigWrapped.text(), ResponseTooLargeError);
         } finally {
             await new Promise<void>((resolve) => secretOrigin.close(() => resolve()));
+        }
+    });
+});
+
+test("{§ambient-http-transport}: outboundWebSocket forwards opening-handshake headers and merges duplicate fields", async () => {
+    await withCleanProxyEnv(async () => {
+        const state: {
+            observedHeaders: http.IncomingHttpHeaders | undefined;
+            upgradedSocket: Duplex | null;
+        } = {
+            observedHeaders: undefined,
+            upgradedSocket: null,
+        };
+        const wsServer = http.createServer();
+        wsServer.on("upgrade", (req, socket) => {
+            state.observedHeaders = req.headers;
+            state.upgradedSocket = socket;
+            const key = req.headers["sec-websocket-key"] ?? "";
+            const accept = createHash("sha1")
+                .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+                .digest("base64");
+            const selectedProto = (req.headers["sec-websocket-protocol"] ?? "").split(",")[0]?.trim() ?? "";
+            socket.write(
+                `HTTP/1.1 101 Switching Protocols\r\n`
+                + `Upgrade: websocket\r\n`
+                + `Connection: Upgrade\r\n`
+                + `Sec-WebSocket-Accept: ${accept}\r\n`
+                + (selectedProto !== "" ? `Sec-WebSocket-Protocol: ${selectedProto}\r\n` : "")
+                + `\r\n`,
+            );
+        });
+        await new Promise<void>((resolve) => wsServer.listen(0, "127.0.0.1", resolve));
+        const port = (wsServer.address() as net.AddressInfo).port;
+        let clientSocket: WebSocket | null = null;
+        try {
+            const opened = Promise.withResolvers<string>();
+            const socket = outboundWebSocket(`ws://127.0.0.1:${port}/stream`, {
+                headers: [
+                    ["Authorization", "Bearer ws-token"],
+                    ["Sec-WebSocket-Protocol", "plurnk.v1"],
+                    ["sec-websocket-protocol", "plurnk.v2"],
+                    ["X-Tenant", "alpha"],
+                ],
+            });
+            clientSocket = socket;
+            socket.addEventListener("open", () => opened.resolve(socket.protocol), { once: true });
+            socket.addEventListener("error", (ev) => opened.reject(new Error(`ws error: ${ev.type}`)), { once: true });
+            const negotiatedProtocol = await opened.promise;
+            assert.equal(negotiatedProtocol, "plurnk.v1");
+            assert.equal(state.observedHeaders?.authorization, "Bearer ws-token");
+            assert.equal(state.observedHeaders?.["x-tenant"], "alpha");
+            assert.equal(state.observedHeaders?.["sec-websocket-protocol"], "plurnk.v1, plurnk.v2");
+        } finally {
+            clientSocket?.close();
+            state.upgradedSocket?.destroy();
+            wsServer.closeAllConnections();
+            await new Promise<void>((resolve) => wsServer.close(() => resolve()));
         }
     });
 });

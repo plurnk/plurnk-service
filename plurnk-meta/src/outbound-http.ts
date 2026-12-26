@@ -178,14 +178,51 @@ export const outboundFetch = async (
     }
 };
 
+const isHeaderTupleList = (
+    headers: ReadonlyArray<readonly [string, string]> | Readonly<Record<string, string>>,
+): headers is ReadonlyArray<readonly [string, string]> => Array.isArray(headers);
+
+const normalizeWebSocketHeaders = (
+    headers: ReadonlyArray<readonly [string, string]> | Readonly<Record<string, string>>,
+): Record<string, string> => {
+    if (!isHeaderTupleList(headers)) return { ...headers };
+    const merged: Record<string, string> = {};
+    const canonicalKey = new Map<string, string>();
+    for (const [name, value] of headers) {
+        const lower = name.toLowerCase();
+        const existingKey = canonicalKey.get(lower);
+        if (existingKey === undefined) {
+            canonicalKey.set(lower, name);
+            merged[name] = value;
+        } else {
+            merged[existingKey] = `${merged[existingKey]}, ${value}`;
+        }
+    }
+    return merged;
+};
+
 export const outboundWebSocket = (
     url: string | URL,
-    options?: { readonly publicOnly?: boolean },
+    options?: {
+        readonly publicOnly?: boolean;
+        readonly headers?: ReadonlyArray<readonly [string, string]> | Readonly<Record<string, string>>;
+    },
 ): WebSocket => {
     syncAmbientHttp();
     const href = typeof url === "string" ? url : url.href;
-    if (options?.publicOnly === true && !shouldUseAmbientProxy(href)) {
-        const args: readonly unknown[] = [url, { dispatcher: getPublicOnlyAgent() }];
+    const usePublicAgent = options?.publicOnly === true && !shouldUseAmbientProxy(href);
+    const wsOptions: Record<string, unknown> = {};
+    if (usePublicAgent) {
+        wsOptions.dispatcher = getPublicOnlyAgent();
+    }
+    if (options?.headers !== undefined) {
+        const normalized = normalizeWebSocketHeaders(options.headers);
+        if (Object.keys(normalized).length > 0) {
+            wsOptions.headers = normalized;
+        }
+    }
+    if (Object.keys(wsOptions).length > 0) {
+        const args: readonly unknown[] = [url, wsOptions];
         const constructed: unknown = Reflect.construct(globalThis.WebSocket, args);
         if (!(constructed instanceof globalThis.WebSocket)) {
             throw new TypeError("WebSocket construction failed.");

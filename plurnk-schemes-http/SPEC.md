@@ -8,7 +8,7 @@ Owns the `http(s)://` request/response scheme (`Http`), the `ws(s)://` full-dupl
 
 | Channel | Seed type | Meaning |
 |---|---|---|
-| `body` (default) | `application/octet-stream` | Source text or original binary bytes; SSE `data` lines for a live response |
+| `body` (default) | `application/octet-stream` | Source text or original binary bytes; one compact `application/jsonl` `{ event?, id?, data }` record per W3C SSE event for a `text/event-stream` response |
 | `header` | `text/plain` | Origin status/headers, acquisition stamps, cache variant, and projection evidence |
 | `readable` | `text/markdown` | Optional derived text/facts from an installed mimetype projection ({§channel-selection}) |
 
@@ -16,15 +16,15 @@ Identity and transport URLs normalize through `NetworkAddress` ({§network-addre
 
 | Operation | Remote action | Contract |
 |---|---|---|
-| Exact `read` (`{ path: url, range? }`) | `GET` (unless a fresh cached `GET` is usable) | Scope-blind `prepareRepresentation`, then Core selects channel and scope |
-| Exact `find` (`{ path: url }`) | `GET` only when acquisition is required | Same preparation, then universal query, matcher, weighting, and pagination |
+| Exact `read` (`{ path: url, range?, headers? }`) | `GET` (unless an active SSE stream or fresh cached `GET` is usable) | Scope-blind `prepareRepresentation` (reusing an active `102` SSE stream in place when `headers` are omitted or match the opening headers; `409 active-stream-conflict` on conflicting `headers`), then Core selects channel and scope |
+| Exact `find` (`{ path: url, pattern?, headers? }`) | `GET` only when acquisition is required | Same preparation (including live in-place queries against an active `102` SSE stream), then universal query, matcher, weighting, and pagination |
 | Pattern `find` (`{ path: patternUrl }`) | None (`PathSyntax.hasGlob`, {§path-syntax}) | Query already-materialized web entries in the workspace without remote discovery |
-| `send` (`{ target: url, text }`) | `POST` | Proposes (`effect: "host"`, `202`); on apply, streams and persists response under `url` |
-| `edit` (`{ path: url, text }`) | `PUT` | Proposes (`effect: "host"`, `202`); replaces whole remote resource (line markers fail `400 line-edit-unsupported` with no `recovery`) |
-| `kill` (`{ path: url }`) | None | Cancels all live workspace acquisitions of `url` (owners settle `499`), else deletes local stored entry |
+| `send` (`{ target: url, text, headers? }`) | `POST` (or `PATCH` when `headers[":method"]` is `"PATCH"`) | Proposes (`effect: "host"`, `202`); strips `:method` before wire transmission; on apply, streams and persists response under `url` (including `102` `text/event-stream` SSE responses) |
+| `edit` (`{ path: url, text, headers? }`) | `PUT` (or `PATCH` when `headers[":method"]` is `"PATCH"`) | Proposes (`effect: "host"`, `202`); strips `:method` before wire transmission; replaces or patches remote resource (line markers fail `400 line-edit-unsupported` with no `recovery`) |
+| `kill` (`{ path: url }`) | None | Cancels all live workspace acquisitions and active SSE streams of `url` (owners settle `499`), else deletes local stored entry |
 | `kill` (`{ path: url, remote: true, headers? }`) | `DELETE` | Proposes (`effect: "host"`, `202`); `headers` supplies the request headers |
 
-- **Headers and proposals (`http-outbound-proposes`):** Request headers are passed in `headers: { "Key": "value" }` ({§slot-order}). `POST`, `PUT`, remote `DELETE`, and WebSocket `edit`/`send` frames declare `effect: "host"` and return `202` ({§proposal}), governed by `PLURNK_SERVICE_EFFECT_HOST`. `GET` and WebSocket `read` connection opens are observational and ungated; a WebSocket frame checks for an open socket both before proposing and again at `applyResolution`, and the resolver may replace the proposed body before it is sent.
+- **Headers, `:method`, and proposals (`http-outbound-proposes`):** Request headers are passed in `headers: { "Key": "value" }` ({§slot-order}); header names containing non-token characters (`:` outside `:method`) fail `400 invalid-header-name`, values containing `\r`, `\n`, or `\0` fail `400 invalid-header-value` without reflecting secret values, and `:method` outside the operation's admitted HTTP methods (`GET` on `read`/`find`, `PUT` or `PATCH` on `edit`, `POST` or `PATCH` on `send`, `DELETE` on remote `kill`) fails `400 method-not-supported`. `POST`, `PUT`, `PATCH`, remote `DELETE`, and WebSocket `edit`/`send` frames declare `effect: "host"` and return `202` ({§proposal}), governed by `PLURNK_SERVICE_EFFECT_HOST`. `GET` and WebSocket `read` connection opens are observational and ungated; a WebSocket frame checks for an open socket both before proposing and again at `applyResolution`, and the resolver may replace the proposed body before it is sent.
 
 ## §http-lifecycle Acquisition, decoding, and materialization
 
@@ -43,7 +43,7 @@ flowchart TD
 |---|---|---|---|
 | Negotiated origin `text/markdown` | Exact origin Markdown | None (single request; no `readable` needed) | Static representation |
 | HTML page production | Exact server HTML when origin supplied it | Installed HTML reader Markdown or independent `422 no-readable-projection` error in `readable`; `x-plurnk-projection-id` in `header` | Static representation; channels carry independent `producerResult`s |
-| `text/event-stream` (SSE) | One joined `data` value + `\n` per `text/plain` chunk | Initial response metadata in `header` | `102`; origin close settles subscription |
+| `text/event-stream` (SSE, any request method) | One compact lossless JSONL line (`application/jsonl`: `{ event?, id?, data }\n`) per dispatched W3C SSE event | Initial response metadata in `header` | `102`; fetch timeout disarmed & concurrency slot released once headers arrive; origin close settles subscription |
 | Empty response body | Present empty text `""` | Response and package metadata in `header` | Static representation (`READ` of `body` returns `204`) |
 | Origin HTTP `4xx`/`5xx` | Available origin text or bytes preserved | Origin-backed channels carry durable `http-response-status` Problem | Selected channel's durable outcome |
 | Configured textual / JSON type | Decoded using the WHATWG `TextDecoder` for the `Content-Type` `charset` parameter (replacement mode), falling back to UTF-8 when absent or unrecognized (streamed mutations use the same incremental `TextDecoder`; finite JSON formats via {§contract-representations}) | Response and package metadata in `header` (`charset` preserved as evidence) | Static representation |
@@ -77,11 +77,11 @@ flowchart TD
 | Binary input or finite response exceeds byte bound | `413 projection-input-limit` / `413 response-too-large` |
 | `KILL` of live acquisition / client-cancelled finite acquisition | `200` (owner settles `499`) / `499 cancelled` |
 | `SSE` after acquisition: normal / cancelled / parser or transfer failure | `102` initial; settles channel result, `499`, or `502` |
-| Multi-statement HTTP edit batch / invalid target, line edit, or userinfo | `409 non-atomic-edit-batch` / `400` |
+| Multi-statement HTTP edit batch / active stream or socket header conflict / invalid target, method, header, line edit, or userinfo | `409 non-atomic-edit-batch` / `409 active-stream-conflict` / `409 active-socket-conflict` / `400` |
 | Non-corresponding `304` or transport failure | `502 fetch-failed` (detail bounded by `PLURNK_SCHEMES_HTTP_ERROR_DETAIL_LIMIT`) |
 | Projection exception / uninterpreted `SEND` status | `500 projection-failed` / `501 send-status-unsupported` |
 
-- **Replay:** Failed `GET`, `PUT`, and `DELETE` acquisitions are retryable (idempotent); `POST` and post-open `SSE` stream failures are non-retryable.
+- **Replay:** Failed `GET`, `PUT`, and `DELETE` acquisitions are retryable (idempotent); `POST`, `PATCH`, and post-open `SSE` stream failures are non-retryable.
 
 ## §http-host-policy Host policy and URL guard
 
@@ -98,7 +98,7 @@ flowchart TD
 
 ## §revalidation Revalidation, target rewrite, and SSE
 
-- **GitHub raw rewrite (`host-rewrite`):** Acquisition `GET`s (direct `READ`, exact `FIND`, `WebFetcher`) rewrite `https://github.com/<owner>/<repo>/blob/<ref>/<path>` to `raw.githubusercontent.com` for byte transport while preserving the addressed GitHub URL as entry identity. `POST`, `PUT`, and `DELETE` are never retargeted.
+- **GitHub raw rewrite (`host-rewrite`):** Acquisition `GET`s (direct `READ`, exact `FIND`, `WebFetcher`) rewrite `https://github.com/<owner>/<repo>/blob/<ref>/<path>` to `raw.githubusercontent.com` for byte transport while preserving the addressed GitHub URL as entry identity. `POST`, `PUT`, `PATCH`, and `DELETE` are never retargeted.
 - **Cache variants and freshness (`PLURNK_SCHEMES_HTTP_TTL_MS`):** Acquired responses append authoritative `x-plurnk-request-method`, `x-plurnk-fetched-at`, `x-plurnk-cache-variant` (`default` when no explicit request headers and no `Vary`, else `bypass`), and `x-plurnk-projection-id`. Only terminal `default`-variant `GET` responses with successful `body` and `header`, current projection identity, and cacheable status/directives (excluding `no-store`, `private`, and `206`) are eligible for reuse:
 
 | Stored origin policy | Direct `READ` after acquisition | Exact `FIND` after acquisition |
@@ -117,7 +117,7 @@ flowchart TD
 | Present end-to-end origin fields vs absent origin fields | Present fields replace prior case-insensitive matches; absent origin fields are preserved (`Vary` on `304` downgrades variant to `bypass`). |
 | `Content-Type`, `Content-Encoding`, `Content-Range`, `Content-Length`, projection evidence | Preserved from the stored representation; package method, acquisition stamp, and cache variant are rebuilt authoritatively. |
 
-- **Server-sent events (`sse`):** Direct `GET` with `text/event-stream` persists `header`, returns `102`, and streams each event's joined `data` + `\n` into `body` (`text/plain`) via `eventsource-parser` and the retained `StreamSubscription` (no reconnect; buffer/transport failure settles `502`, cancellation settles `499`).
+- **Server-sent events (`sse`):** Any `GET`, `POST`, `PUT`, `PATCH`, or remote `DELETE` whose response carries `Content-Type: text/event-stream` persists `header`, disarms `PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS` and releases its finite `PLURNK_SCHEMES_HTTP_MAX_CONCURRENT` slot upon header arrival, transitions `body` immediately to `application/jsonl`, returns `102`, and appends one compact JSONL line (`{"event"?:"...","id"?:"...","data":"..."}\n`, omitting `event` when empty/absent and `id` when absent) per dispatched W3C SSE event via `eventsource-parser` and the retained `StreamSubscription` (no automatic reconnect; buffer/transport failure settles `502`, local `kill` or cancellation aborts the underlying stream immediately and settles `499`). While the SSE stream remains active on `(workspaceId, url)`, subsequent exact `read` and `find` operations with omitted or matching opening `headers` return `200` from `prepareRepresentation` so Core slices or queries accumulated `application/jsonl` records in place (`409 active-stream-conflict` on conflicting `headers`).
 
 ## §prefetch WebFetcher
 
@@ -146,11 +146,11 @@ stateDiagram-v2
     Settling --> Idle: drain accepted frame prefix, close transport & subscription, release claim
 ```
 
-`Ws` registers as `wss` (`ws` routes to it) with default `text/plain` channel `messages` and canonical `NetworkAddress` identity (no `headers`, `remote`, or `attachments` options; Node $\ge 26$):
+`Ws` registers as `wss` (`ws` routes to it) with default `text/plain` channel `messages` and canonical `NetworkAddress` identity (accepting validated opening-handshake `headers` on `read`/`find`, defaulting `User-Agent` to `PLURNK_SCHEMES_HTTP_USER_AGENT` when omitted, and rejecting `headers` on `edit`/`send`/`kill` along with `remote` and `attachments`; Node $\ge 26$):
 
 | Operation / event | Contract |
 |---|---|
-| `read` (`{ path: "ws(s)://..." }`) | Claims workspace/URL coordinate, seeds entry and `StreamSubscription`, opens native `WebSocket`, and returns `102` on `open`. Concurrent duplicate `read`s join the pending open and return `200` with connection state without opening a second socket. |
+| `read` (`{ path: "ws(s)://...", headers? }`) | Validates optional handshake `headers` (`400 invalid-header-name` on non-token or transport-managed RFC 6455 headers `connection`, `upgrade`, `sec-websocket-key`, `sec-websocket-version`, `sec-websocket-accept`; `400 invalid-header-value` on `\r`/`\n`/`\0`, without reflecting secret values), claims workspace/URL coordinate (storing only a SHA-256 header fingerprint, never cleartext secrets), seeds entry and `StreamSubscription`, opens native `WebSocket`, and returns `102` on `open`. Subsequent or concurrent `read`s/`find`s with omitted or matching `headers` join/reuse the connection without opening a second socket; conflicting explicit `headers` against a live owner fail `409 active-socket-conflict`. |
 | `edit` (`{ path: "ws(s)://...", text }`) / `send` (`{ target: "ws(s)://...", text }`) | Single-statement markerless `edit` and `send` (`200`) propose (`202`, `effect: "host"`) and send one text frame when the owner is `open` (`readyState === OPEN`). Absent/non-open owner fails `409` (`no-open-socket` / `socket-not-open` with no `recovery`); send throw fails `502` (`The WebSocket message could not be sent.`); line ranges and multi-statement batches fail `400`/`409`. |
 | `kill` (`{ path: "ws(s)://..." }`) | Closes/cancels the claimed owner (`404` when no live owner exists; close throw fails `502`: `The WebSocket connection could not be closed.`). |
 | Inbound frames & settlement | Text frames chain sequentially onto `messages` after `open`. A binary frame retains the text prefix, prunes later frames, closes with WebSocket code `4003`, and settles `415 binary-frame-unsupported`. First persistence failure prunes later frames and settles `500 message-persistence-failed`. Pre-open close settles `502 connection-failed`; post-open close drains accepted frames and settles `200` ({§execution-output-identity}, {§scheme-operation-dispatch}). |

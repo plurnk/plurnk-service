@@ -214,18 +214,25 @@ const NON_HTTP_HEADER_SELECTION_KEYS = [
 ] as const;
 
 const HEADER_CAPABLE_SCHEME_RE = /(?:^|[\s,|])(?:https?|wss?):\/\//iu;
+const HTTP_SCHEME_RE = /(?:^|[\s,|])https?:\/\//iu;
 
-const mentionsHeaderCapableScheme = (value: unknown): boolean => {
-    if (typeof value === "string") return HEADER_CAPABLE_SCHEME_RE.test(value.trim());
-    if (Array.isArray(value)) return value.some((entry) => mentionsHeaderCapableScheme(entry));
+const mentionsScheme = (value: unknown, pattern: RegExp): boolean => {
+    if (typeof value === "string") return pattern.test(value.trim());
+    if (Array.isArray(value)) return value.some((entry) => mentionsScheme(entry, pattern));
     if (isRecord(value)) {
-        return mentionsHeaderCapableScheme([
+        return mentionsScheme([
             value.path, value.paths, value.target, value.targets, value.uri, value.resource,
             value.file_path, value.filePath, value.filepath, value.file,
-        ]);
+        ], pattern);
     }
     return false;
 };
+
+const mentionsHeaderCapableScheme = (value: unknown): boolean =>
+    mentionsScheme(value, HEADER_CAPABLE_SCHEME_RE);
+
+const mentionsHttpScheme = (value: unknown): boolean =>
+    mentionsScheme(value, HTTP_SCHEME_RE);
 
 const hoistNonHttpHeaderSelections = (
     obj: Record<string, unknown>,
@@ -334,6 +341,33 @@ export const assertAllowedKeys = (
     }
     while (isRecord(obj.headers) && Object.keys(obj.headers).length === 1 && isRecord(obj.headers.headers)) {
         obj.headers = obj.headers.headers;
+    }
+    if (allowCommentaryKeys && typeof obj.method === "string") {
+        const hasHttpTarget = mentionsHttpScheme([
+            obj.path, obj.paths, obj.target, obj.targets, obj.uri, obj.resource,
+            obj.file_path, obj.filePath, obj.filepath, obj.file, obj.to, obj.id, obj.ids, obj.edits,
+        ]);
+        if (hasHttpTarget) {
+            const normalizedMethod = obj.method.trim().toUpperCase();
+            if (
+                normalizedMethod === "PATCH"
+                && (opLabel === "plurnk.edit" || opLabel === "plurnk.edit.edits" || opLabel === "plurnk.send")
+                && (obj.headers === undefined || obj.headers === null || isRecord(obj.headers))
+            ) {
+                const existingHeaders = isRecord(obj.headers) ? obj.headers : {};
+                obj.headers = Object.hasOwn(existingHeaders, ":method")
+                    ? existingHeaders
+                    : { ...existingHeaders, ":method": "PATCH" };
+                delete obj.method;
+            } else if (
+                (normalizedMethod === "PUT" && (opLabel === "plurnk.edit" || opLabel === "plurnk.edit.edits"))
+                || (normalizedMethod === "POST" && opLabel === "plurnk.send")
+                || (normalizedMethod === "GET" && (opLabel === "plurnk.read" || opLabel === "plurnk.find"))
+                || (normalizedMethod === "DELETE" && opLabel === "plurnk.kill" && obj.remote === true)
+            ) {
+                delete obj.method;
+            }
+        }
     }
     if (allowCommentaryKeys) {
         if (opLabel === "plurnk.move" || opLabel === "plurnk.copy") {

@@ -1030,11 +1030,11 @@ export default class ProposalLifecycle {
             // resources into channels it never declared.
             const manifest = this.#schemes.manifestAt(schemeName, authoredTarget, workspaceId);
             if (manifest === undefined) throw new Error(`scheme '${schemeName}' has no manifest`);
-            const authority = await this.#applyAuthority({ statement, schemeName, handler, manifest, authoredTarget, proposalTarget, applyCtx, resolution });
-            if (typeof authority !== "string") return authority;
+            const targetBinding = await this.#applyTargetBinding({ statement, schemeName, handler, manifest, authoredTarget, proposalTarget, applyCtx, resolution });
+            if ("resolution" in targetBinding) return targetBinding;
             const applyResult = Results.assert(await handler.applyResolution(
                 request,
-                new SchemeCtxImpl(applyCtx, schemeName, manifest, this.#liveSubscriptions, { authority }),
+                new SchemeCtxImpl(applyCtx, targetBinding.scheme, manifest, this.#liveSubscriptions, { authority: targetBinding.authority }),
             ));
             if (applyResult.status >= 400) {
                 return {
@@ -1105,10 +1105,11 @@ export default class ProposalLifecycle {
         };
     }
 
-    // The authority the application runs under: the proposal's recorded target, else the authored target's
-    // coordinate. A data scheme's entry target is bound again at application time, and a binding that fails or
+    // The scheme and authority the application runs under: the proposal's recorded target, else the authored target's
+    // coordinate ({§scheme-address}). A data scheme's entry target is bound again at application time so aliased
+    // schemes (http -> https, ws -> wss) preserve their addressed resource identity, and a binding that fails or
     // resolves to nothing is the settlement's failure.
-    async #applyAuthority(args: {
+    async #applyTargetBinding(args: {
         statement: PlurnkStatement;
         schemeName: string;
         handler: SchemeHandler;
@@ -1117,8 +1118,9 @@ export default class ProposalLifecycle {
         proposalTarget: OrchestrationProposalAttrs["proposalTarget"];
         applyCtx: PlurnkSchemeContext;
         resolution: AppliedProposalResolution;
-    }): Promise<string | ProposalSettlement> {
+    }): Promise<{ readonly scheme: string; readonly authority: string } | ProposalSettlement> {
         const { statement, schemeName, handler, manifest, authoredTarget, proposalTarget, applyCtx, resolution } = args;
+        let scheme = proposalTarget?.scheme ?? schemeName;
         let authority = proposalTarget === undefined
             ? authoredTarget === null
                 ? ""
@@ -1161,9 +1163,10 @@ export default class ProposalLifecycle {
                     applied,
                 };
             }
+            if (proposalTarget === undefined) scheme = binding.address.scheme;
             authority = binding.address.authority;
         }
-        return authority;
+        return { scheme, authority };
     }
 
     async applyResolution(logEntryId: number, settlement: ProposalSettlement): Promise<DispatchResult> {

@@ -32,12 +32,14 @@ import {
 } from "@plurnk/plurnk-meta";
 import { HostPolicy } from "./Guard.ts";
 import {
+    headersFingerprint,
     httpHttpsOnly,
     httpMaxConcurrent,
     httpMaxResponseBytes,
     httpPublicOnly,
     httpSchemesEnabled,
     requirePositiveIntegerEnv,
+    webUserAgent,
 } from "./HttpShared.ts";
 
 // The inbound-frame channel - every message the origin pushes streams here.
@@ -63,7 +65,7 @@ interface Socket {
     send(data: string): void;
     close(code?: number, reason?: string): void;
 }
-type SocketFactory = (url: string) => Socket;
+type SocketFactory = (url: string, headers?: ReadonlyArray<readonly [string, string]>) => Socket;
 
 type SocketOwnerState = "claimed" | "connecting" | "open" | "settling";
 interface SocketOwner {
@@ -72,10 +74,20 @@ interface SocketOwner {
     opened: boolean;
     killRequested: boolean;
     shutdownRequested: boolean;
+    readonly headersFingerprint: string;
     shutdown(): Promise<void>;
     readonly done: Promise<void>;
     readonly acquisition: Promise<RepresentationPreparationResult>;
 }
+
+const WS_HEADER_TOKEN_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u;
+const FORBIDDEN_WS_HANDSHAKE_HEADERS: ReadonlySet<string> = new Set([
+    "connection",
+    "sec-websocket-accept",
+    "sec-websocket-key",
+    "sec-websocket-version",
+    "upgrade",
+]);
 
 // An admitted frame target, or the refusal that stands in for one ({§http-manifest}).
 type OpenSocket = { ok: true; address: NetworkAddress; socket: Socket } | { ok: false; result: PassthroughResult };
@@ -88,8 +100,12 @@ const SOCKET_CLOSE_INTERNAL_ERROR = 4011;
 
 // Default: the runtime's global WebSocket (tests always inject, so this path is
 // runtime-only). Fail-hard if the runtime lacks it.
-const connectGlobal: SocketFactory = (url) =>
-    outboundWebSocket(url, { publicOnly: httpPublicOnly() });
+const connectGlobal: SocketFactory = (url, headers = []) => {
+    const effectiveHeaders: ReadonlyArray<readonly [string, string]> = headers.some(([k]) => k.toLowerCase() === "user-agent")
+        ? headers
+        : [["User-Agent", webUserAgent()], ...headers];
+    return outboundWebSocket(url, { publicOnly: httpPublicOnly(), headers: effectiveHeaders });
+};
 
 export default class Ws implements SchemeHandler {
     static manifest: SchemeManifest = {
@@ -125,13 +141,15 @@ export default class Ws implements SchemeHandler {
         request: RepresentationPreparationRequest,
         ctx: SchemeCtx,
     ): Promise<RepresentationPreparationResult> {
-        if (request.headers !== null) return Ws.#optionsUnsupported();
         if (request.target.kind !== "url") {
             return Ws.#bad(400, "bad-target", "read requires a ws(s):// URL target.", {
                 stage: "target-validation",
                 retryable: false,
             });
         }
+        const parsedHeaders = Ws.#parseHandshakeHeaders(request.headers);
+        if (!Array.isArray(parsedHeaders)) return parsedHeaders;
+        const requestedFingerprint = headersFingerprint(parsedHeaders);
         const address = Ws.#address(request.target);
         if (!(address instanceof NetworkAddress)) return address;
         const { url } = address;
@@ -146,6 +164,19 @@ export default class Ws implements SchemeHandler {
         const key = Ws.#key(ctx.workspaceId, address);
         const existing = this.#sockets.get(key);
         if (existing !== undefined) {
+            if (parsedHeaders.length > 0 && requestedFingerprint !== existing.headersFingerprint) {
+                return Ws.#bad(
+                    409,
+                    "active-socket-conflict",
+                    `A WebSocket connection is already open for ${url} with different handshake headers; kill it before reconnecting.`,
+                    {
+                        target: url,
+                        connectionState: existing.state,
+                        stage: "connection",
+                        retryable: false,
+                    },
+                );
+            }
             return existing.opened ? { status: 200, connectionState: existing.state } : existing.acquisition;
         }
         const maxConcurrent = httpMaxConcurrent();
@@ -170,6 +201,7 @@ export default class Ws implements SchemeHandler {
             opened: false,
             killRequested: false,
             shutdownRequested: false,
+            headersFingerprint: requestedFingerprint,
             async shutdown() {},
             done: done.promise,
             acquisition: shared.promise,
@@ -196,7 +228,7 @@ export default class Ws implements SchemeHandler {
 
                 let socket: Socket;
                 try {
-                    socket = this.#connect(url);
+                    socket = this.#connect(url, parsedHeaders);
                 } catch (err) {
                     console.error("WebSocket connection failed", { url, err });
                     const detail = `The WebSocket connection to ${url} failed.`;
@@ -774,8 +806,36 @@ export default class Ws implements SchemeHandler {
         });
     }
 
+    static #parseHandshakeHeaders(
+        headers: Readonly<Record<string, string>> | null,
+    ): Array<[string, string]> | (PassthroughResult & ChannelProducerResult) {
+        const out: Array<[string, string]> = [];
+        for (const [name, value] of Object.entries(headers ?? {})) {
+            if (!WS_HEADER_TOKEN_RE.test(name)) {
+                return Ws.#bad(400, "invalid-header-name", `WebSocket header '${name}' is not a valid header name.`, {
+                    stage: "target-validation",
+                    retryable: false,
+                });
+            }
+            if (FORBIDDEN_WS_HANDSHAKE_HEADERS.has(name.toLowerCase())) {
+                return Ws.#bad(400, "invalid-header-name", `WebSocket handshake header '${name}' is managed by the transport.`, {
+                    stage: "target-validation",
+                    retryable: false,
+                });
+            }
+            if (typeof value !== "string" || /[\r\n\0]/u.test(value)) {
+                return Ws.#bad(400, "invalid-header-value", `WebSocket header '${name}' contains an invalid header value.`, {
+                    stage: "target-validation",
+                    retryable: false,
+                });
+            }
+            out.push([name, value.trim()]);
+        }
+        return out;
+    }
+
     static #optionsUnsupported(): PassthroughResult & ChannelProducerResult {
-        return Ws.#bad(400, "options-unsupported", "WebSocket does not accept request headers, remote, or attachments.", {
+        return Ws.#bad(400, "options-unsupported", "WebSocket edit, send, and kill do not accept request headers, remote, or attachments.", {
             retryable: false,
         });
     }
