@@ -17,6 +17,7 @@ export type {
     ProviderModel,
     ProviderModelApi,
     ProviderOptions,
+    ProviderReplayIdentity,
     ProviderResponse,
 
     ProviderAccounting,

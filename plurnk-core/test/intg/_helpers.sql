@@ -934,3 +934,16 @@ END;
 UPDATE sessions
 SET capability_scope = $capability_scope
 WHERE id = $id;
+
+-- PREP: test_raw_turns_inline_replay_count
+SELECT COUNT(*) AS inline_count
+FROM turns
+WHERE loop_id = $loop_id
+  AND packet IS NOT NULL
+  AND json_type(packet, '$.assistantReplay') IS NOT NULL;
+
+-- PREP: test_turn_assistant_replays_stats
+SELECT COUNT(*) AS row_count, COUNT(DISTINCT tar.content_id) AS distinct_contents
+FROM turn_assistant_replays tar
+JOIN turns t ON t.id = tar.turn_id
+WHERE t.loop_id = $loop_id;

@@ -100,10 +100,13 @@ export interface AssistantThinkingBlock {
     readonly redacted?: boolean;
 }
 
-export interface AssistantMessageReplay {
+export interface ProviderReplayIdentity {
     readonly api: ProviderModelApi;
     readonly provider: string;
     readonly model: string;
+}
+
+export interface AssistantMessageReplay extends ProviderReplayIdentity {
     readonly thinking?: readonly AssistantThinkingBlock[];
     readonly textSignature?: string;
 }
@@ -432,6 +435,7 @@ export interface Provider {
     readonly inputCapacity: number | null;
     readonly inputWall: number | null;
     readonly model: string;
+    readonly replayIdentity?: ProviderReplayIdentity;
     readonly temperature?: number | null;
     readonly seed?: number;
     // Optional: the backend's self-reported served model id, from a

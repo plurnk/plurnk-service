@@ -129,6 +129,15 @@ BEGIN
     JOIN turns nt ON nt.loop_id = nl.id AND nt.sequence = ot.sequence
     WHERE ol.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id);
 
+    INSERT INTO turn_assistant_replays (turn_id, section_name, content_id)
+    SELECT nt.id, tar.section_name, tar.content_id
+    FROM turn_assistant_replays tar
+    JOIN turns ot ON ot.id = tar.turn_id
+    JOIN loops ol ON ol.id = ot.loop_id
+    JOIN loops nl ON nl.session_id = NEW.id AND nl.sequence = ol.sequence
+    JOIN turns nt ON nt.loop_id = nl.id AND nt.sequence = ot.sequence
+    WHERE ol.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id);
+
     INSERT INTO turn_source_rows (turn_id, kind, sequence, content_id, deep_hash, payloads_purged_at)
     SELECT nt.id, s.kind, s.sequence, s.content_id, s.deep_hash, s.payloads_purged_at
     FROM turn_source_rows s

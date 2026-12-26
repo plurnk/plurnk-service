@@ -16,7 +16,7 @@ Every `Provider` instance exposes:
 
 | Member | Contract |
 |---|---|
-| Physical & policy getters | `model`, `servedModel`, `contextWindow`, `maxInputTokens`, `maxOutputTokens`, `outputBudget`, `outputFloor`, `reasoningBudget`, `inputCapacity`, `inputWall`, `supportedEfforts`, `inputModalities` (`ReadonlySet<"image" \| "audio" \| "video" \| "pdf">`), `temperature`, `seed`, `requiresOutputBudget`, and `structuredOutput` |
+| Physical & policy getters | `model`, `servedModel`, `replayIdentity` (`{ api, provider, model }` when homogeneous), `contextWindow`, `maxInputTokens`, `maxOutputTokens`, `outputBudget`, `outputFloor`, `reasoningBudget`, `inputCapacity`, `inputWall`, `supportedEfforts`, `inputModalities` (`ReadonlySet<"image" \| "audio" \| "video" \| "pdf">`), `temperature`, `seed`, `requiresOutputBudget`, and `structuredOutput` |
 | `countPromptTokens(messages, signal?)` | Measures or estimates prompt token weight (`PromptTokenMeasurement`) |
 | `assessRequestCapacity(messages, maxOutputTokens?, signal?)` | Evaluates `inputCapacity`, `inputWall`, admission `decision` (`"admit" \| "defer" \| "reject"`), and flexed `responseMax` |
 | `generate(args)` | Requires non-empty `sessionId` (used for KV-cache affinity), optional `callKind` (`"emission"` or `"bare"`), optional `outputSchema` (JSON Schema 2020-12 object permitted solely when `callKind === "bare"`), `maxOutputTokens`, `sampling`, `observeRequest`, and `observeReasoning`. `"emission"` requests declare the universal `mcp` wire tool (`MCP_WIRE_TOOL` from `@plurnk/plurnk-contracts`, {§mcp-expressions}) and project structured `assistant` `toolCalls` and `tool` receipts across every protocol; `"bare"` calls omit all tool declarations |

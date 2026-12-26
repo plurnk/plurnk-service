@@ -1582,6 +1582,129 @@ test("{§emission-history} {§tokenomics}: Engine replays persisted provider tho
     assert.equal(packet.weight, PacketWire.packetToWireMessages(packet).reduce((sum, { content }) => sum + contentWeight(content), 0));
 });
 
+test("{§emission-history} {§packet} {§content-store}: assistantReplay deduplicates to O(N) in contents, omits foreign replay on cross-provider switches, recovers signatures on round-trip return, and reclaims on packet retirement (#1806)", async (t) => {
+    const db = await openMigrated();
+    t.after(() => db.close());
+    const workspaceId = await insertWorkspace(db, "sig-dedup-affinity");
+    const sessionId = await insertSession(db, workspaceId, null, "writer");
+    const loopId = await insertLoop(db, sessionId, 1, "Multi-turn cross-provider round-trip.");
+    const sig1 = Buffer.from("gemini-turn1-thought-signature-".repeat(200)).toString("base64");
+    const sig2 = Buffer.from("gemini-turn2-thought-signature-".repeat(200)).toString("base64");
+    const geminiIdentity = {
+        api: "google-generative-ai" as const,
+        provider: "google",
+        model: "gemini-3-pro",
+    };
+    const deepseekIdentity = {
+        api: "openai-completions" as const,
+        provider: "deepseek",
+        model: "deepseek-reasoner",
+    };
+    const makeGeminiTurn = (text: string, sig: string) => {
+        const callArgs = { server: "plurnk", tool: "note", aside: "step", arguments: { text } };
+        return {
+            assistant: {
+                content: "",
+                reasoning: `Thinking: ${text}`,
+                toolCalls: [
+                    { index: 0, id: "g_0", type: "function", name: "mcp", arguments: JSON.stringify(callArgs), thoughtSignature: sig },
+                ],
+            },
+            assistantRaw: {
+                content: "",
+                wire: {
+                    replay: {
+                        ...geminiIdentity,
+                        thinking: [{ thinking: `Thinking: ${text}` }],
+                    },
+                    toolCalls: [
+                        { index: 0, id: "g_0", type: "function", name: "mcp", arguments: JSON.stringify(callArgs), thoughtSignature: sig },
+                    ],
+                },
+            },
+        };
+    };
+
+    const engine = new Engine({ db, schemes: new SchemeRegistry() });
+
+    // Turn 1 (Gemini): emits sig1
+    const geminiTurn1 = new Mock({
+        contextWindow: 100_000,
+        replayIdentity: geminiIdentity,
+        responses: [makeGeminiTurn("step-1", sig1)],
+    });
+    await engine.runTurn({ workspaceId, sessionId, loopId, provider: geminiTurn1, messages: [] });
+
+    // Turn 2 (Gemini): receives sig1, emits sig2
+    await engine.injectIntoLoop(loopId, "Continue on Gemini.");
+    const geminiTurn2 = new Mock({
+        contextWindow: 100_000,
+        replayIdentity: geminiIdentity,
+        responses: [makeGeminiTurn("step-2", sig2)],
+    });
+    await engine.runTurn({ workspaceId, sessionId, loopId, provider: geminiTurn2, messages: [] });
+    const t2Assistants = geminiTurn2.received[0].filter((m) => m.role === "assistant");
+    assert.equal(t2Assistants.length, 1);
+    assert.equal(t2Assistants[0].toolCalls?.[0]?.thoughtSignature, sig1);
+
+    // Turn 3 (DeepSeek): foreign Gemini signatures MUST NOT be attached to DeepSeek's packet or stored in turn_assistant_replays!
+    await engine.injectIntoLoop(loopId, "Switch to DeepSeek.");
+    const deepseekTurn3 = new Mock({
+        contextWindow: 100_000,
+        replayIdentity: deepseekIdentity,
+        responses: [mcpMockTurn('await plurnk.note({"text":"step-3-deepseek"});')],
+    });
+    await engine.runTurn({ workspaceId, sessionId, loopId, provider: deepseekTurn3, messages: [] });
+    const t3Assistants = deepseekTurn3.received[0].filter((m) => m.role === "assistant");
+    assert.equal(t3Assistants.length, 2, "both prior tool-call turns still replay structurally on DeepSeek");
+    for (const msg of t3Assistants) {
+        assert.equal(msg.replay, undefined, "foreign Gemini replay block omitted on DeepSeek");
+        assert.equal(msg.toolCalls?.[0]?.thoughtSignature, undefined, "foreign Gemini thoughtSignature omitted on DeepSeek");
+    }
+
+    // Turn 4 (Return to Gemini!): recovers BOTH sig1 and sig2 from durable assistantRaw.wire!
+    await engine.injectIntoLoop(loopId, "Switch back to Gemini and finish.");
+    const geminiTurn4 = new Mock({
+        contextWindow: 100_000,
+        replayIdentity: geminiIdentity,
+        responses: [mcpMockTurn('await plurnk.done({"text":"Round-trip complete."});')],
+    });
+    await engine.runTurn({ workspaceId, sessionId, loopId, provider: geminiTurn4, messages: [] });
+    const t4Assistants = geminiTurn4.received[0].filter((m) => m.role === "assistant");
+    assert.equal(t4Assistants.length, 3);
+    assert.equal(t4Assistants[0].toolCalls?.[0]?.thoughtSignature, sig1, "Turn 1 Gemini signature recovered after DeepSeek turn");
+    assert.equal(t4Assistants[1].toolCalls?.[0]?.thoughtSignature, sig2, "Turn 2 Gemini signature recovered after DeepSeek turn");
+    assert.equal(t4Assistants[2].toolCalls?.[0]?.thoughtSignature, undefined, "Turn 3 DeepSeek turn has no Gemini signature");
+
+    // Verify O(N) SQLite deduplication: zero inline $.assistantReplay in raw turns.packet,
+    // 3 rows total in turn_assistant_replays (Turn 2 -> [sig1], Turn 3 -> [], Turn 4 -> [sig1, sig2]) backed by ONLY 2 distinct contents rows!
+    const inlineCheck = await db.test_raw_turns_inline_replay_count.get<{ inline_count: number }>({ loop_id: loopId });
+    assert.equal(inlineCheck?.inline_count, 0, "turns.packet stores zero inline assistantReplay JSON");
+    const replayStats = await db.test_turn_assistant_replays_stats.get<{ row_count: number; distinct_contents: number }>({ loop_id: loopId });
+    assert.deepEqual(
+        { ...replayStats },
+        { row_count: 3, distinct_contents: 2 },
+        "Turn 2 and Turn 4 share sig1's content_id (2 distinct contents total, 0 rows on DeepSeek Turn 3)",
+    );
+
+    // Verify turn_packets view rehydrates Valid StoredPacket across all 4 model turns
+    const viewPackets = await db.test_list_turns_in_loop.all<{ packet: string | null }>({ loop_id: loopId });
+    const parsedPackets = viewPackets.filter((r) => r.packet !== null).map((r) => StoredPacket.parse(r.packet));
+    assert.equal(parsedPackets.length, 4);
+    assert.equal(parsedPackets[0]?.assistantReplay, undefined);
+    assert.deepEqual(Object.keys(parsedPackets[1]?.assistantReplay ?? {}), ["emission-history/1/2/2"]);
+    assert.equal(parsedPackets[2]?.assistantReplay, undefined, "DeepSeek turn packet carries zero foreign assistantReplay");
+    assert.deepEqual(Object.keys(parsedPackets[3]?.assistantReplay ?? {}).toSorted(), [
+        "emission-history/1/2/2",
+        "emission-history/1/3/2",
+    ]);
+
+    // Retiring turn_sections clears turn_assistant_replays so retention_collect_contents reclaims the replay contents
+    await db.retention_retire_packets.run({ keep_turns: 0, keep_ms: -1, now_ms: Date.now(), workspace_id: workspaceId });
+    const afterRetire = await db.test_turn_assistant_replays_stats.get<{ row_count: number; distinct_contents: number }>({ loop_id: loopId });
+    assert.equal(afterRetire?.row_count, 0, "turn_sections_retire_replay deletes turn_assistant_replays when sections retire");
+});
+
 test("{§child-orientation}: Open Work projects homogeneous inbound messages and deduplicated child + correspondent sessions", async (t) => {
     const db = await openMigrated();
     t.after(() => db.close());

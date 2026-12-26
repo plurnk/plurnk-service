@@ -7,6 +7,9 @@ DROP TRIGGER IF EXISTS turn_sections_retire_replay;
 CREATE TRIGGER turn_sections_retire_replay
 AFTER DELETE ON turn_sections
 BEGIN
+    DELETE FROM turn_assistant_replays
+    WHERE turn_id = OLD.turn_id
+      AND NOT EXISTS (SELECT 1 FROM turn_sections ts WHERE ts.turn_id = OLD.turn_id);
     UPDATE turns
     SET packet = json_remove(packet, '$.assistantReplay')
     WHERE id = OLD.turn_id
@@ -137,6 +140,7 @@ DELETE FROM contents
 WHERE NOT EXISTS (SELECT 1 FROM entry_channel_rows r WHERE r.content_id = contents.id)
   AND NOT EXISTS (SELECT 1 FROM turn_source_rows s WHERE s.content_id = contents.id)
   AND NOT EXISTS (SELECT 1 FROM turn_section_items tsi WHERE tsi.content_id = contents.id)
+  AND NOT EXISTS (SELECT 1 FROM turn_assistant_replays tar WHERE tar.content_id = contents.id)
   AND NOT EXISTS (SELECT 1 FROM log_entry_rows le WHERE le.tx_content_id = contents.id)
   AND NOT EXISTS (SELECT 1 FROM log_entry_rows le WHERE le.rx_content_id = contents.id)
   AND NOT EXISTS (SELECT 1 FROM log_entry_rows le WHERE le.patch_content_id = contents.id)

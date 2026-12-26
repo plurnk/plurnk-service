@@ -198,7 +198,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                     insert_module_entry_probe: { run: (args: { entry_key: string; value: string }) => Promise<unknown> };
                 };
                 const versionRow = await probeDb.read_user_version.get<{ user_version: number }>();
-                assert.equal(versionRow?.user_version, 42);
+                assert.ok((versionRow?.user_version ?? 0) >= 42);
 
                 const sessRows = await probeDb.list_sessions_probe.all<{
                     id: number;

@@ -6,7 +6,7 @@
 // hatch — that's an intg-only convenience.
 
 import { chatMessageText } from "./types.ts";
-import type { AttributionHeaderField, InputModality, ChatMessage, FinishReason, InferenceLaneAcquireOptions, InferenceLaneLease, PromptTokenMeasurement, Provider, ProviderAssistant, ProviderCallAttribution, ProviderCallKind, ProviderCost, ProviderRequestAccounting, ProviderRequestCapacity, ProviderResponse, ProviderToolCall, ProviderUsage } from "./types.ts";
+import type { AttributionHeaderField, InputModality, ChatMessage, FinishReason, InferenceLaneAcquireOptions, InferenceLaneLease, PromptTokenMeasurement, Provider, ProviderAssistant, ProviderCallAttribution, ProviderCallKind, ProviderCost, ProviderReplayIdentity, ProviderRequestAccounting, ProviderRequestCapacity, ProviderResponse, ProviderToolCall, ProviderUsage } from "./types.ts";
 import type InferenceAdmission from "./InferenceAdmission.ts";
 import { resolveGenerationEnvelopeFromEnv } from "./env.ts";
 import { EFFORTS, Validator, type Effort } from "@plurnk/plurnk-contracts";
@@ -66,6 +66,7 @@ export default class Mock implements Provider {
     #temperature: number | null | undefined;
     #seed: number | undefined;
     readonly #structuredOutput: boolean | undefined;
+    readonly #replayIdentity: ProviderReplayIdentity | undefined;
     #queue: MockResponse[];
     readonly #inferenceAdmission: InferenceAdmission | undefined;
     readonly #laneBurstMs: number;
@@ -85,6 +86,7 @@ export default class Mock implements Provider {
         temperature,
         seed,
         structuredOutput,
+        replayIdentity,
         inferenceAdmission,
         laneBurstMs = 0,
         laneHandoffMs = 0,
@@ -97,6 +99,7 @@ export default class Mock implements Provider {
         temperature?: number | null;
         seed?: number;
         structuredOutput?: boolean;
+        replayIdentity?: ProviderReplayIdentity;
         inferenceAdmission?: InferenceAdmission;
         laneBurstMs?: number;
         laneHandoffMs?: number;
@@ -112,6 +115,7 @@ export default class Mock implements Provider {
         this.#temperature = temperature;
         this.#seed = seed;
         this.#structuredOutput = structuredOutput;
+        this.#replayIdentity = replayIdentity;
         this.#queue = [...responses];
         this.#inferenceAdmission = inferenceAdmission;
         this.#laneBurstMs = laneBurstMs;
@@ -143,6 +147,7 @@ export default class Mock implements Provider {
         });
     }
     get model(): string { return "mock"; }
+    get replayIdentity(): ProviderReplayIdentity | undefined { return this.#replayIdentity; }
     get temperature(): number | null | undefined { return this.#temperature; }
     get seed(): number | undefined { return this.#seed; }
     get structuredOutput(): boolean | undefined { return this.#structuredOutput; }
