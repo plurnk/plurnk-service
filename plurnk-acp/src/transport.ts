@@ -884,10 +884,15 @@ export const handleMessagesRoute = async (
     res: ServerResponse,
     workspaceId: number,
     sessionId: number,
+    canonicalSessionName: string,
     url: URL,
     isolatedActorId?: string,
 ): Promise<void> => {
-    const acpSessionId = url.searchParams.get("session") ?? `${workspaceId}#session1`;
+    const explicitSessionParam = url.searchParams.get("session");
+    const acpSessionId =
+        explicitSessionParam !== null && explicitSessionParam.trim().length > 0
+            ? explicitSessionParam.trim()
+            : `${workspaceId}#${canonicalSessionName}`;
     const projectionParam = url.searchParams.get("projection");
     if (projectionParam !== null && projectionParam !== "all" && projectionParam !== "messages") {
         writeHttpProblem(
@@ -1136,6 +1141,7 @@ export const handleMessagesRoute = async (
         acpSessionId,
         workspaceId,
         sessionId,
+        sessionName: canonicalSessionName,
         origin,
         supportsRewind: true,
         ...(reasoningMode !== undefined ? { reasoningMode } : {}),

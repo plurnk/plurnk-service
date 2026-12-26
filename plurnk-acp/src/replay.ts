@@ -370,7 +370,7 @@ export const replaySessionHistory = (
             if (row.op !== "send") continue;
             if (typeof row.source === "string" && row.source.length > 0) {
                 publishedSources.add(row.source);
-                const mid = extractMessageId(row.source, translator.acpSessionId);
+                const mid = extractMessageId(row.source);
                 if (mid !== null) publishedMessageIds.add(mid);
             }
         }
@@ -386,7 +386,7 @@ export const replaySessionHistory = (
             ) {
                 continue;
             }
-            const messageId = extractMessageId(msg.source ?? msg.path, translator.acpSessionId) ?? msg.path;
+            const messageId = extractMessageId(msg.source ?? msg.path) ?? msg.path;
             if (
                 (typeof msg.source === "string" && publishedSources.has(msg.source)) ||
                 publishedSources.has(msg.path) ||

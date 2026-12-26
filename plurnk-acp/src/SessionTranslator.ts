@@ -117,6 +117,7 @@ export default class SessionTranslator {
     get acpSessionId(): string { return this.#acpSessionId; }
     get workspaceId(): number { return this.#workspaceId; }
     get sessionId(): number { return this.#sessionId; }
+    get sessionName(): string { return this.#sessionName; }
     get origin(): string | undefined { return this.#origin; }
     get reasoningMode(): "inline" | "link" { return this.#reasoningMode; }
     get bodiesMode(): "inline" | "link" { return this.#bodiesMode; }
@@ -260,7 +261,7 @@ export default class SessionTranslator {
             });
         }
 
-        const isResponse = isResponseMessage(entry, parsedRx, attrs, text, this.#acpSessionId);
+        const isResponse = isResponseMessage(entry, parsedRx, attrs, text, sessionName);
         const repliedToSources =
             Array.isArray(entry.repliedToSources) && entry.repliedToSources.length > 0
                 ? entry.repliedToSources.filter((s): s is string => typeof s === "string" && s.length > 0)
@@ -268,7 +269,7 @@ export default class SessionTranslator {
         const repliedToMessageIds =
             repliedToSources !== undefined
                 ? repliedToSources
-                      .map((src) => extractMessageId(src, this.#acpSessionId))
+                      .map((src) => extractMessageId(src))
                       .filter((id): id is string => id !== null)
                 : undefined;
         const rawRepliedTo =
@@ -492,7 +493,7 @@ export default class SessionTranslator {
             if (attrs.event === true) {
                 return updates;
             }
-            const messageId = extractMessageId(entry.source, this.#acpSessionId) ?? coordinate;
+            const messageId = extractMessageId(entry.source) ?? coordinate;
             const userActor = extractActor(entry.source, attrsActor) ?? extractActor(address, attrsActor);
             updates.push({
                 sessionId: this.#acpSessionId,
