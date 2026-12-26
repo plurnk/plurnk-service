@@ -131,6 +131,36 @@ describe("MatcherSyntax and ScopeSyntax", () => {
         assert.equal(parseMatcher("@(alpha|beta)", "find").dialect, "glob");
         assert.equal(parseMatcher("def zeros|def ones", "edit").dialect, "glob");
 
+        // Repeated and mid-pattern PCRE inline modifiers: redundant groups covered by lifted flags strip cleanly,
+        // and scoped mid-pattern directives translate to ECMAScript `(?flags:...)`
+        assert.deepEqual(parseMatcher("/(?i).*recovery.*|(?i)site[^;]*/", "read"), {
+            dialect: "regex",
+            raw: "/(?i).*recovery.*|(?i)site[^;]*/",
+            pattern: ".*recovery.*|site[^;]*",
+            flags: "i",
+        });
+        assert.deepEqual(parseMatcher("/(?i).*recovery.*|(?i)site[^;]*", "read"), {
+            dialect: "regex",
+            raw: "/(?i).*recovery.*|(?i)site[^;]*",
+            pattern: ".*recovery.*|site[^;]*",
+            flags: "i",
+        });
+        const scopedBranch = parseMatcher("/exact|(?i)insensitive|tail/", "find");
+        assert.deepEqual(scopedBranch, {
+            dialect: "regex",
+            raw: "/exact|(?i)insensitive|tail/",
+            pattern: "exact|(?i:insensitive)|tail",
+            flags: "",
+        });
+        assert.equal(new RegExp(scopedBranch.pattern, scopedBranch.flags).test("INSENSITIVE"), true);
+        assert.equal(new RegExp(scopedBranch.pattern, scopedBranch.flags).test("EXACT"), false);
+        assert.deepEqual(parseMatcher("exact|(?i)insensitive", "find"), {
+            dialect: "regex",
+            raw: "exact|(?i)insensitive",
+            pattern: "exact|(?i:insensitive)",
+            flags: "",
+        });
+
         // Unslashed leading PCRE inline modifiers on `find`/`read` lift into flags and reflect as
         // canonical `/pattern/flags`, with or without alternation; other ops keep `glob` (#1784)
         assert.deepEqual(parseMatcher("(?i)agy", "find"), { dialect: "regex", raw: "(?i)agy", pattern: "agy", flags: "i" });

@@ -257,6 +257,36 @@ const hoistNonHttpHeaderSelections = (
     }
 };
 
+export const trimShallowRecordKeys = (obj: Readonly<Record<string, unknown>>): Record<string, unknown> => {
+    const keys = Object.keys(obj);
+    const hasWhitespaceKey = keys.some((k) => {
+        const trimmed = k.trim();
+        return trimmed.length > 0 && trimmed !== k;
+    });
+    if (!hasWhitespaceKey) return { ...obj };
+    const out: Record<string, unknown> = {};
+    for (const k of keys) {
+        const trimmed = k.trim();
+        const targetKey = trimmed.length > 0 && trimmed !== k && !Object.hasOwn(obj, trimmed) && !Object.hasOwn(out, trimmed)
+            ? trimmed
+            : k;
+        out[targetKey] = obj[k];
+    }
+    return out;
+};
+
+const trimRecordKeysInPlace = (obj: Record<string, unknown>): void => {
+    for (const k of Object.keys(obj)) {
+        const trimmed = k.trim();
+        if (trimmed.length > 0 && trimmed !== k) {
+            if (!Object.hasOwn(obj, trimmed)) {
+                obj[trimmed] = obj[k];
+            }
+            delete obj[k];
+        }
+    }
+};
+
 export const assertAllowedKeys = (
     obj: Record<string, unknown>,
     allowed: ReadonlySet<string>,
@@ -266,6 +296,9 @@ export const assertAllowedKeys = (
     allowCommentaryKeys = false,
     hasDefaultAside = false,
 ): void => {
+    if (allowCommentaryKeys) {
+        trimRecordKeysInPlace(obj);
+    }
     for (const wrapperKey of ["text", "params", "parameters", "arguments", "args", "input", "options", "properties"]) {
         if (!allowed.has(wrapperKey) && isRecord(obj[wrapperKey])) {
             const nested = obj[wrapperKey];
@@ -274,6 +307,9 @@ export const assertAllowedKeys = (
                 if (!(nk in obj)) obj[nk] = nv;
             }
         }
+    }
+    if (allowCommentaryKeys) {
+        trimRecordKeysInPlace(obj);
     }
     if (allowCommentaryKeys && obj.headers !== undefined) {
         if (

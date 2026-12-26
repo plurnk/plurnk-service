@@ -1238,4 +1238,37 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
             arguments: { path: "docs_peer:///resources" },
         });
     });
+
+    test("{§reno} {§slot-order}: whitespace-padded model-tier envelope and option keys normalize without mutating structured done.data payloads", () => {
+        const paddedDone = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    "server ": "plurnk",
+                    " tool": "done",
+                    "aside ": "reply to branch caller",
+                    " arguments ": {
+                        "target ": "message://audit-base/02",
+                        " data ": { " userKey ": "untouched" },
+                    },
+                },
+            }),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(paddedDone), {
+            server: "plurnk",
+            tool: "done",
+            aside: "reply to branch caller",
+            arguments: {
+                target: "message://audit-base/02",
+                data: { " userKey ": "untouched" },
+            },
+        });
+
+        const strictRes = PlurnkParser.parseStatements('plurnk.done({"target ":"message://audit-base/02","text":"strict"})');
+        assert.equal(strictRes.items.length, 1);
+        assert.equal(strictRes.items[0]?.kind, "error");
+        if (strictRes.items[0]?.kind === "error") {
+            assert.match(strictRes.items[0].error.message, /Unknown option `target `/u);
+        }
+    });
 });

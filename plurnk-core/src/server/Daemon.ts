@@ -418,10 +418,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 if (sess === null) return null;
                 const isAdmin = sess.origin === "_plurnk" || sess.scope === null || sess.scope.includes("acp");
                 const scheduleAccess = sess.origin === "_plurnk" ? "write" : sessionScheduleAccess(sess.scope);
+                const openTurn = await this.#db.turn_active_model_timestamp.get<{ timestamp: string }>({ session_id: sessionId });
+                const parsedTurnTs = openTurn !== undefined ? Date.parse(openTurn.timestamp) : Number.NaN;
+                const initiatedAt = Number.isFinite(parsedTurnTs) ? parsedTurnTs : undefined;
                 return {
                     sessionName: sess.name,
                     isAdmin,
                     scheduleAccess,
+                    ...(initiatedAt === undefined ? {} : { initiatedAt }),
                 };
             },
             registerWorkspaceCapabilityProvider: (owner, capabilities) =>
