@@ -106,6 +106,18 @@ WHERE loop_id = $loop_id
 ORDER BY id DESC
 LIMIT 1;
 
+-- PREP: turn_active_model_timestamp
+SELECT t.timestamp AS timestamp
+FROM turns t
+JOIN loops l ON l.id = t.loop_id
+WHERE l.session_id = $session_id
+  AND l.status = 102
+  AND t.producer = 'model'
+  AND t.kind = 'inference'
+  AND t.completed_at IS NULL
+ORDER BY t.id DESC
+LIMIT 1;
+
 -- PREP: turn_rehydrated_proposal
 SELECT le.id AS id,
        le.sequence AS sequence,

@@ -75,6 +75,7 @@ export interface FunctionalityHost {
         readonly sessionName: string;
         readonly isAdmin: boolean;
         readonly scheduleAccess?: "none" | "read" | "write";
+        readonly initiatedAt?: number;
     } | null>;
     registerWorkspaceCapabilityProvider(namespaceOwner: string, provider: WorkspaceCapabilityProvider): void;
     readWorkspaceModuleState(workspaceId: number, namespaceOwner: string): Promise<unknown>;
@@ -893,7 +894,11 @@ export default class Functionality {
         if (
             caller === "operation"
             && boundIdentity.sessionId !== undefined
-            && (boundIdentity.isAdmin === undefined || boundIdentity.scheduleAccess === undefined)
+            && (
+                boundIdentity.isAdmin === undefined
+                || boundIdentity.scheduleAccess === undefined
+                || (boundIdentity.initiatedAt === undefined && boundIdentity.writer !== "client")
+            )
             && this.#host.resolveSessionAuthority !== undefined
         ) {
             const authority = await this.#host.resolveSessionAuthority(boundIdentity.workspaceId, boundIdentity.sessionId);
@@ -904,6 +909,9 @@ export default class Functionality {
                     ...(boundIdentity.isAdmin === undefined ? { isAdmin: authority.isAdmin } : {}),
                     ...(authority.scheduleAccess !== undefined && boundIdentity.scheduleAccess === undefined
                         ? { scheduleAccess: authority.scheduleAccess }
+                        : {}),
+                    ...(authority.initiatedAt !== undefined && boundIdentity.initiatedAt === undefined && boundIdentity.writer !== "client"
+                        ? { initiatedAt: authority.initiatedAt }
                         : {}),
                 };
             }

@@ -151,7 +151,7 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
     readonly namespaceOwner = SCHEDULE_OWNER;
     readonly scopes = ["workspace"] as const;
     readonly workspaceGate = "none" as const;
-    readonly summary = "List or manage scheduled and unscheduled obligations and actions.";
+    readonly summary = 'List or manage scheduled and unscheduled obligations and actions (`rule`: "+30s", "0 9 * * *", ISO/RFC 5545, "once", "manual"; `discover: true` tells current time).';
     readonly definitionSchema: JsonSchema = DEFINITION_SCHEMA;
     readonly example = {
         alias: "daily",
@@ -484,7 +484,12 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         }
         const parsed = this.#read(definition.rule, zone, now);
         await this.#assertMutationConfinement(alias, parsed, identity.workspaceId, now);
-        return { alias, definition: { ...definition, rule: parsed.text }, preparation: now };
+        const cursorAt = typeof identity.initiatedAt === "number"
+            && Number.isFinite(identity.initiatedAt)
+            && identity.initiatedAt < now
+            ? identity.initiatedAt
+            : now;
+        return { alias, definition: { ...definition, rule: parsed.text }, preparation: cursorAt };
     }
 
     async assertOperationAllowed(

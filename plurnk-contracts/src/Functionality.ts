@@ -17,6 +17,7 @@ export interface FunctionalityCallerPrincipal {
     readonly isAdmin?: boolean;
     readonly scheduleAccess?: ScheduleAccessLevel;
     readonly writer?: "model" | "client" | "_plurnk";
+    readonly initiatedAt?: number;
 }
 
 export interface WorkspaceCapabilityIdentity {

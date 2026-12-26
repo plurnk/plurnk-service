@@ -16,6 +16,7 @@ import {
     PLURNK_RUNTIME_TOOLS,
     buildExecutorSpellings,
     resolveModelExternalExecutor,
+    trimShallowRecordKeys,
 } from "./OptionCoercion.ts";
 import {
     attemptVerbOf,
@@ -52,7 +53,10 @@ export const lowerToolCall = (
 ): ParseResult => {
     const dispatcher = createCallDispatcher(options, options.tier ?? "statements");
     const position: Position = options.position ?? { line: 1, column: 0 };
-    const callArgs = args === undefined ? [] : [args];
+    const normalizedArgs = options.tier === "model" && isRecord(args)
+        ? trimShallowRecordKeys(args)
+        : args;
+    const callArgs = normalizedArgs === undefined ? [] : [normalizedArgs];
     const callText = `${service}${propAccess(tool)}(${args === undefined ? "" : JSON.stringify(args)})`;
     const attempt: ParseAttempt = {
         verb: attemptVerbOf(callText),
@@ -234,14 +238,14 @@ export const lowerMcpCall = (
 ): ParseResult => {
     const position: Position = options.position ?? { line: 1, column: 0 };
     const attempt = wireAttemptOf(call);
-    let outer: unknown = call.arguments;
-    if (typeof outer === "string") {
-        const trimmed = outer.trim();
+    let rawOuter: unknown = call.arguments;
+    if (typeof rawOuter === "string") {
+        const trimmed = rawOuter.trim();
         if (trimmed.length === 0) {
-            outer = {};
+            rawOuter = {};
         } else {
             try {
-                outer = JSON.parse(trimmed);
+                rawOuter = JSON.parse(trimmed);
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
                 return {
@@ -281,8 +285,8 @@ export const lowerMcpCall = (
                 }],
             };
         }
-        const aside = isRecord(outer) && typeof outer.aside === "string" ? outer.aside : null;
-        let directArgs: unknown = outer ?? {};
+        const aside = isRecord(rawOuter) && typeof rawOuter.aside === "string" ? rawOuter.aside : null;
+        let directArgs: unknown = rawOuter ?? {};
         if (isRecord(directArgs) && Object.hasOwn(directArgs, "aside")) {
             const copy = { ...directArgs };
             delete copy.aside;
@@ -294,7 +298,7 @@ export const lowerMcpCall = (
                 item.kind === "statement" ? { ...item, statement: { ...item.statement, position } } : item),
         };
     }
-    if (!isRecord(outer)) {
+    if (!isRecord(rawOuter)) {
         return {
             items: [{
                 kind: "error",
@@ -311,6 +315,7 @@ export const lowerMcpCall = (
             }],
         };
     }
+    const outer = trimShallowRecordKeys(rawOuter);
     const rawServer = typeof outer.server === "string" ? outer.server : "";
     const rawToolCandidate = typeof outer.tool === "string"
         ? outer.tool

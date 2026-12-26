@@ -1355,3 +1355,86 @@ test("{§schedule-ledger} {§schedule-rule} coldOutcomes projects live window-ad
     assert.equal(coldChore.detail.lastDoneAt, "2026-12-21T09:00:00-05:00[America/New_York]");
     assert.equal(coldChore.detail.zone, "America/New_York");
 });
+
+test("{§schedule-delivery} {§schedule-rule} model-turn initiatedAt cursor fires one-shot timestamps crossed during inference while anchoring relative durations at admit time", async () => {
+    const time = new FakeTime();
+    const adapter = family(time);
+    const port = new FakePort();
+    adapter.scheduler.start(port);
+    try {
+        // Turn opened at NOW (12:30:15.250), model targeted 12:30:20Z, and streaming finished at 12:30:22.250.
+        const turnOpenedAt = NOW;
+        time.now = NOW + 7 * SECOND;
+        const isoAdmission = await adapter.admit(
+            {
+                alias: "crossed-during-turn",
+                rule: "2026-09-16T12:30:20Z",
+                target: "session://bot",
+                prompt: "schedule-probe-ack",
+            },
+            { workspaceId: 9, sessionId: 7, writer: "model", initiatedAt: turnOpenedAt },
+        );
+        const relAdmission = await adapter.admit(
+            {
+                alias: "relative-from-now",
+                rule: "+5s",
+                target: "session://bot",
+                prompt: "five-seconds-ahead",
+            },
+            { workspaceId: 9, sessionId: 7, writer: "model", initiatedAt: turnOpenedAt },
+        );
+        const ancientAdmission = await adapter.admit(
+            {
+                alias: "already-past-before-turn",
+                rule: "2026-09-16T12:30:10Z",
+                target: "session://bot",
+                prompt: "never-fires",
+            },
+            { workspaceId: 9, sessionId: 7, writer: "model", initiatedAt: turnOpenedAt },
+        );
+
+        const p1 = await adapter.prepare(
+            preparation(9, { "crossed-during-turn": isoAdmission.definition }, { admissions: [isoAdmission] }),
+        );
+        const crossedDetail = (p1.outcomes.get("crossed-during-turn") as { detail: { next: string | null; exhausted: boolean } }).detail;
+        assert.deepEqual([crossedDetail.next, crossedDetail.exhausted], ["2026-09-16T12:30:20+00:00[UTC]", false]);
+        p1.publish();
+        await p1.commit();
+        assert.deepEqual(adapter.scheduler.armed(9), ["crossed-during-turn"]);
+        assert.deepEqual(time.delays(), [0], "timestamp crossed during turn inference arms at delay 0");
+        await time.advance(time.now);
+        assert.equal(port.deliveries.length, 1);
+        assert.equal((port.deliveries[0] as { prompt: string }).prompt, "schedule-probe-ack");
+
+        const p2 = await adapter.prepare(
+            preparation(
+                9,
+                {
+                    "crossed-during-turn": isoAdmission.definition,
+                    "relative-from-now": relAdmission.definition,
+                },
+                { previous: p1.snapshot, admissions: [relAdmission] },
+            ),
+        );
+        const relDetail = (p2.outcomes.get("relative-from-now") as { detail: { next: string | null; exhausted: boolean } }).detail;
+        assert.deepEqual([relDetail.next, relDetail.exhausted], ["2026-09-16T12:30:27+00:00[UTC]", false], "relative +5s still anchors DTSTART from now");
+        p2.publish();
+        await p2.commit();
+
+        const p3 = await adapter.prepare(
+            preparation(
+                9,
+                {
+                    "crossed-during-turn": isoAdmission.definition,
+                    "relative-from-now": relAdmission.definition,
+                    "already-past-before-turn": ancientAdmission.definition,
+                },
+                { previous: p2.snapshot, admissions: [ancientAdmission] },
+            ),
+        );
+        const ancientDetail = (p3.outcomes.get("already-past-before-turn") as { detail: { next: string | null; exhausted: boolean } }).detail;
+        assert.deepEqual([ancientDetail.next, ancientDetail.exhausted], [null, true], "timestamp already past before turn start stays exhausted");
+    } finally {
+        await adapter.scheduler.close();
+    }
+});

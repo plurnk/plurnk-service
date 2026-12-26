@@ -95,13 +95,80 @@ const readGlobRegex = (inner: string, flags: string): { pattern: string; flags: 
     return { pattern, flags };
 };
 
-// {§parse-recovery} — a leading PCRE inline modifier such as `(?i)` is the pretrained
-// spelling of a flag; ECMAScript refuses the group, so it is lifted into the flags silently.
+// {§parse-recovery} — PCRE inline modifiers such as `(?i)` are the pretrained spelling of flags:
+// leading groups lift into `flags`, redundant groups already covered by `flags` are stripped, and
+// remaining bare mid-pattern `(?[ims]+)` directives translate to ECMAScript scoped `(?flags:...)` groups.
 const liftInlineFlags = (pattern: string, flags: string): { pattern: string; flags: string } => {
-    const inline = /^\(\?([ims]+)\)/u.exec(pattern);
-    if (inline === null) return { pattern, flags };
-    const lifted = Array.from(new Set(flags + inline[1])).join("");
-    return { pattern: pattern.slice(inline[0].length), flags: lifted };
+    let rest = pattern;
+    let lifted = flags;
+    while (true) {
+        const leading = /^\(\?([ims]+)\)/u.exec(rest);
+        if (leading === null) break;
+        lifted = Array.from(new Set(lifted + leading[1])).join("");
+        rest = rest.slice(leading[0].length);
+    }
+    if (!rest.includes("(?")) return { pattern: rest, flags: lifted };
+
+    const transformSegment = (seg: string, activeFlags: string): string => {
+        let out = "";
+        let inClass = false;
+        for (let i = 0; i < seg.length; i += 1) {
+            const ch = seg[i];
+            if (ch === "\\") {
+                out += i + 1 < seg.length ? ch + seg[i + 1] : ch;
+                i += 1;
+                continue;
+            }
+            if (ch === "[" && !inClass) {
+                inClass = true;
+                out += ch;
+                continue;
+            }
+            if (ch === "]" && inClass) {
+                inClass = false;
+                out += ch;
+                continue;
+            }
+            if (!inClass && ch === "(" && seg[i + 1] === "?") {
+                const mod = /^\(\?([ims]+)\)/u.exec(seg.slice(i));
+                if (mod !== null) {
+                    const missing = [...new Set(mod[1])].filter((f) => !activeFlags.includes(f)).join("");
+                    const afterMod = i + mod[0].length;
+                    if (missing.length === 0) {
+                        i = afterMod - 1;
+                        continue;
+                    }
+                    let j = afterMod;
+                    let subClass = false;
+                    let depth = 0;
+                    while (j < seg.length) {
+                        const c = seg[j];
+                        if (c === "\\") { j += 2; continue; }
+                        if (c === "[" && !subClass) { subClass = true; j += 1; continue; }
+                        if (c === "]" && subClass) { subClass = false; j += 1; continue; }
+                        if (!subClass) {
+                            if (c === "(") depth += 1;
+                            else if (c === ")") {
+                                if (depth === 0) break;
+                                depth -= 1;
+                            } else if (c === "|" && depth === 0) {
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    const inner = transformSegment(seg.slice(afterMod, j), activeFlags + missing);
+                    out += `(?${missing}:${inner})`;
+                    i = j - 1;
+                    continue;
+                }
+            }
+            out += ch;
+        }
+        return out;
+    };
+
+    return { pattern: transformSegment(rest, lifted), flags: lifted };
 };
 
 const stripLeadingTilde = (pattern: string): string => {
@@ -607,16 +674,16 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
         && !raw.includes("||")
         && /(?<=[A-Za-z0-9_.)\]\\])\|(?=[A-Za-z0-9_.([\\^])/u.test(raw)
     ) {
-        const normalized = normalizeRegexAnchors(raw);
+        const inline = liftInlineFlags(normalizeRegexAnchors(raw), "");
         try {
-            new RegExp(normalized);
-            return { dialect: "regex", raw, pattern: normalized, flags: "" };
+            new RegExp(inline.pattern, inline.flags);
+            return { dialect: "regex", raw, pattern: inline.pattern, flags: inline.flags };
         } catch {
-            const repaired = repairUnbalancedRegexDelimiters(normalized);
+            const repaired = repairUnbalancedRegexDelimiters(inline.pattern);
             if (repaired !== null) {
                 try {
-                    new RegExp(repaired);
-                    return { dialect: "regex", raw, pattern: repaired, flags: "" };
+                    new RegExp(repaired, inline.flags);
+                    return { dialect: "regex", raw, pattern: repaired, flags: inline.flags };
                 } catch { /* fall through */ }
             }
         }
