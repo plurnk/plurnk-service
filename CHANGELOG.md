@@ -8,6 +8,18 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.4.0 — 2026-12-26
+
+Features:
+
+- security: add entries scopes, control-plane file guards, and actor confinement (#1799)
+
+Fixes:
+
+- schedule: anchor model-turn arming cursor to turn open and extend RENO (#1804)
+- parser: canonicalize functionality alias reflection and schedule RENO (#1804)
+- security: clamp resume attenuate meet, live PERSONA.md scopes, and roots refresh (#1803)
+
 ## 14.3.0 — 2026-12-25
 
 Features:
