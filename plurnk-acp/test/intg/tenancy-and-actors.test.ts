@@ -1288,3 +1288,333 @@ test(
         }
     },
 );
+
+test(
+    "{§acp-actor-session} {§acp-actor-isolation} {§acp-daemon-client} {§persona-discovery} {§operator-config-workspace-settings}: session/resume monotonic attenuate meet on restart, live PERSONA.md scope/visibility re-clamp, and awaited PLURNK_SERVICE_ROOTS refresh (#1803)",
+    { timeout: 30_000 },
+    async (t) => {
+        await import(join(SERVICE, "test/setup.ts"));
+        const [
+            { mkdir, mkdtemp, rm, writeFile },
+            { tmpdir },
+            { default: Daemon },
+            { Mock },
+            { PlurnkAcpClient },
+        ] = await Promise.all([
+            import("node:fs/promises"),
+            import("node:os"),
+            import(join(SERVICE, "src/server/Daemon.ts")),
+            import("@plurnk/plurnk-providers"),
+            import("../../src/client.ts"),
+        ]);
+
+        const scratch = await mkdtemp(join(tmpdir(), "plurnk-acp-resume-meet-1803-"));
+        t.after(() => rm(scratch, { recursive: true, force: true }));
+        const projectRoot = join(scratch, "funishments-app");
+        await Promise.all([
+            mkdir(join(projectRoot, ".agents", "personas", "coach"), { recursive: true }),
+            mkdir(join(projectRoot, ".agents", "personas", "legacy"), { recursive: true }),
+            mkdir(join(projectRoot, ".agents", "skills", "app-skill"), { recursive: true }),
+        ]);
+        await Promise.all([
+            writeFile(
+                join(projectRoot, ".agents", "personas", "coach", "PERSONA.md"),
+                [
+                    "---",
+                    "name: coach",
+                    "description: Homeschooling family coach.",
+                    "scopes:",
+                    "  - entries:write",
+                    "  - files:read",
+                    "  - mcp:funishments",
+                    "  - schedule:write",
+                    "---",
+                    "Coach family quests safely.",
+                    "",
+                ].join("\n"),
+                "utf8",
+            ),
+            writeFile(
+                join(projectRoot, ".agents", "personas", "legacy", "PERSONA.md"),
+                [
+                    "---",
+                    "name: legacy",
+                    "description: Pre-14.4 persona initially without scopes.",
+                    "---",
+                    "Legacy instructions.",
+                    "",
+                ].join("\n"),
+                "utf8",
+            ),
+            writeFile(
+                join(projectRoot, ".agents", "skills", "app-skill", "SKILL.md"),
+                "---\nname: app-skill\ndescription: App skill.\n---\nSkill body.\n",
+                "utf8",
+            ),
+        ]);
+
+        const prevClientConfig = process.env.PLURNK_SERVICE_CLIENT_CONFIG;
+        process.env.PLURNK_SERVICE_CLIENT_CONFIG = "PLURNK_ACTORS_POLICY,PLURNK_SERVICE_ROOTS";
+        t.after(() => {
+            if (prevClientConfig === undefined) delete process.env.PLURNK_SERVICE_CLIENT_CONFIG;
+            else process.env.PLURNK_SERVICE_CLIENT_CONFIG = prevClientConfig;
+        });
+
+        const db = await openTestDatabase();
+        const http = await bindListener();
+        const daemon = new Daemon({
+            db,
+            http,
+            nodeModulesPath: join(SERVICE, "node_modules"),
+            provider: new Mock({ contextWindow: 32768, responses: [] }),
+        });
+
+        let stewardClient: InstanceType<typeof PlurnkAcpClient> | null = null;
+        try {
+            await daemon.start();
+            const origin = `http://127.0.0.1:${http.httpAddress().port}`;
+            const createdWs = await daemon.createWorkspace({
+                name: "funishments",
+                projectRoot,
+            });
+            const workspaceId = createdWs.workspaceId;
+
+            stewardClient = new PlurnkAcpClient({
+                url: `${origin}/acp`,
+                transport: "websocket",
+                WebSocket: WsConstructor,
+            });
+            await stewardClient.connect();
+
+            // 1. Fresh boot with BFF ceiling + attenuate: true + narrower coach PERSONA.md, followed by BFF restart
+            const bffCeiling = [
+                "entries:write",
+                "files:read",
+                "mcp",
+                "net:read",
+                "schedule:write",
+            ] as const;
+            const boot1Session = stewardClient.createActorSession({
+                cwd: projectRoot,
+                sessionId: "assistant",
+                create: true,
+                delegateActor: true,
+                persona: "coach",
+                scopes: bffCeiling,
+                attenuate: true,
+            });
+            assert.equal(await boot1Session.open(), `${workspaceId}#assistant`);
+            const afterBoot1 = await daemon.readSession({
+                workspaceId,
+                identity: { name: "assistant" },
+            });
+            assert.equal(afterBoot1?.persona, "coach");
+            assert.equal(afterBoot1?.visibility, "actor");
+            assert.deepEqual(afterBoot1?.capabilityScope, [
+                "entries:write",
+                "files:read",
+                "mcp:funishments",
+                "schedule:write",
+            ]);
+
+            // Second open() (simulating BFF restart attaching to "assistant" whose existingScope is narrower than bffCeiling)
+            let policyEventsOnIdempotentRestart = 0;
+            const unsubPolicy = daemon.subscribeToEvents((_wsId: number | null, event: string) => {
+                if (event === "session/policy") policyEventsOnIdempotentRestart += 1;
+            });
+            const boot2Session = stewardClient.createActorSession({
+                cwd: projectRoot,
+                sessionId: "assistant",
+                create: true,
+                delegateActor: true,
+                persona: "coach",
+                scopes: bffCeiling,
+                attenuate: true,
+            });
+            assert.equal(await boot2Session.open(), `${workspaceId}#assistant`);
+            unsubPolicy();
+            assert.equal(policyEventsOnIdempotentRestart, 0, "idempotent restart emits zero session/policy churn");
+
+            // Third open() where BFF drops files:read from its ceiling: monotonically intersects existingScope ⊓ tighterCeiling
+            const boot3Session = stewardClient.createActorSession({
+                cwd: projectRoot,
+                sessionId: "assistant",
+                create: true,
+                delegateActor: true,
+                persona: "coach",
+                scopes: ["entries:write", "mcp", "net:read", "schedule:write"],
+                attenuate: true,
+            });
+            assert.equal(await boot3Session.open(), `${workspaceId}#assistant`);
+            const afterBoot3 = await daemon.readSession({
+                workspaceId,
+                identity: { name: "assistant" },
+            });
+            assert.deepEqual(afterBoot3?.capabilityScope, [
+                "entries:write",
+                "mcp:funishments",
+                "schedule:write",
+            ]);
+
+            // 2. Pre-14.4 in-place upgrade & live PERSONA.md tightening when session.persona already matches
+            const createdLegacy = await daemon.createSession({
+                workspaceId,
+                name: "legacy-coach",
+                persona: "legacy",
+            });
+            const beforeUpgrade = await daemon.readSession({
+                workspaceId,
+                identity: { id: createdLegacy.sessionId },
+            });
+            assert.equal(beforeUpgrade?.persona, "legacy");
+            assert.equal(beforeUpgrade?.capabilityScope ?? null, null);
+            assert.equal(beforeUpgrade?.visibility, "workspace");
+
+            // Operator commits scopes + visibility: actor to legacy/PERSONA.md
+            await writeFile(
+                join(projectRoot, ".agents", "personas", "legacy", "PERSONA.md"),
+                [
+                    "---",
+                    "name: legacy",
+                    "description: Upgraded persona with confined scopes.",
+                    "visibility: actor",
+                    "scopes:",
+                    "  - entries:write",
+                    "  - schedule:write",
+                    "---",
+                    "Upgraded instructions.",
+                    "",
+                ].join("\n"),
+                "utf8",
+            );
+
+            // Passive observer (`control: false`, omitted persona) leaves SQLite untouched
+            await stewardClient.resumeSession({
+                cwd: projectRoot,
+                sessionId: `${workspaceId}#legacy-coach`,
+                _meta: { plurnk: { control: false } },
+            });
+            const afterPassive = await daemon.readSession({
+                workspaceId,
+                identity: { id: createdLegacy.sessionId },
+            });
+            assert.equal(afterPassive?.capabilityScope ?? null, null);
+            assert.equal(afterPassive?.visibility, "workspace");
+
+            // Active PlurnkActorSession (`persona: "legacy"`, no scopes/attenuate in JS) re-clamps from PERSONA.md and succeeds
+            const upgradedLegacyActor = stewardClient.createActorSession({
+                cwd: projectRoot,
+                sessionId: "legacy-coach",
+                create: true,
+                delegateActor: true,
+                persona: "legacy",
+            });
+            assert.equal(await upgradedLegacyActor.open(), `${workspaceId}#legacy-coach`);
+            const afterActiveUpgrade = await daemon.readSession({
+                workspaceId,
+                identity: { id: createdLegacy.sessionId },
+            });
+            assert.deepEqual(afterActiveUpgrade?.capabilityScope, ["entries:write", "schedule:write"]);
+            assert.equal(afterActiveUpgrade?.visibility, "actor");
+
+            // Operator tightens legacy/PERSONA.md to [entries:write] and sets visibility: workspace;
+            // resuming with omitted `_meta.plurnk.persona` narrows scopes to [entries:write] without widening visibility from "actor"!
+            await writeFile(
+                join(projectRoot, ".agents", "personas", "legacy", "PERSONA.md"),
+                [
+                    "---",
+                    "name: legacy",
+                    "description: Tighter scopes, wider default visibility.",
+                    "visibility: workspace",
+                    "scopes:",
+                    "  - entries:write",
+                    "---",
+                    "Tighter instructions.",
+                    "",
+                ].join("\n"),
+                "utf8",
+            );
+            await stewardClient.resumeSession({
+                cwd: projectRoot,
+                sessionId: `${workspaceId}#legacy-coach`,
+            });
+            const afterOmittedPersonaResume = await daemon.readSession({
+                workspaceId,
+                identity: { id: createdLegacy.sessionId },
+            });
+            assert.deepEqual(afterOmittedPersonaResume?.capabilityScope, ["entries:write"]);
+            assert.equal(
+                afterOmittedPersonaResume?.visibility,
+                "actor",
+                "re-clamping unchanged persona never widens actor visibility to workspace",
+            );
+
+            // Deleting legacy/PERSONA.md degrades cleanly when `_meta.plurnk.persona` is omitted, but fails 404 when explicit
+            await rm(join(projectRoot, ".agents", "personas", "legacy"), { recursive: true, force: true });
+            const resumedDeletedOmitted = await stewardClient.resumeSession({
+                cwd: projectRoot,
+                sessionId: `${workspaceId}#legacy-coach`,
+            });
+            assert.ok(Array.isArray(resumedDeletedOmitted.configOptions));
+            await assert.rejects(
+                () =>
+                    stewardClient!.resumeSession({
+                        cwd: projectRoot,
+                        sessionId: `${workspaceId}#legacy-coach`,
+                        _meta: { plurnk: { persona: "legacy" } },
+                    }),
+                /persona.*legacy|404/iu,
+            );
+
+            // Passive `_meta.plurnk.scopes` failure (`attenuate !== true`) leaves persona unmutated in SQLite
+            const plainSession = await daemon.createSession({
+                workspaceId,
+                name: "plain-files",
+                capabilityScope: ["files:read"],
+            });
+            await assert.rejects(
+                () =>
+                    stewardClient!.resumeSession({
+                        cwd: projectRoot,
+                        sessionId: `${workspaceId}#plain-files`,
+                        _meta: {
+                            plurnk: {
+                                persona: "coach",
+                                scopes: ["net:read"],
+                            },
+                        },
+                    }),
+                /outside the requested _meta\.plurnk\.scopes|403/iu,
+            );
+            const plainAfter403 = await daemon.readSession({
+                workspaceId,
+                identity: { id: plainSession.sessionId },
+            });
+            assert.equal(plainAfter403?.persona ?? null, null, "failed 403 resume must not partially mutate session.persona");
+
+            // 3. Awaited `workspace.config.set("PLURNK_SERVICE_ROOTS", "project")` on a resident workspace causes zero 409 on immediate follow-up mutations
+            await daemon.activateWorkspace({ workspaceId });
+            assert.equal(daemon.isWorkspaceResident(workspaceId), true);
+            await stewardClient.action("workspace.config.set", {
+                cwd: projectRoot,
+                key: "PLURNK_SERVICE_ROOTS",
+                value: "project",
+            });
+            const disabledSkill = await stewardClient.action("workspace.skills.disable", {
+                cwd: projectRoot,
+                alias: "app-skill",
+            });
+            assert.equal(disabledSkill.family, "skills");
+            const enabledSkill = await stewardClient.action("workspace.skills.enable", {
+                cwd: projectRoot,
+                alias: "app-skill",
+            });
+            assert.equal(enabledSkill.family, "skills");
+        } finally {
+            stewardClient?.close();
+            await daemon.stop();
+            await http.close();
+            await db.close();
+        }
+    },
+);

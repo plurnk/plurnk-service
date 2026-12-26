@@ -1118,13 +1118,15 @@ export default class SessionModels {
                     const supported = await this.supportedEfforts(row, args.workspaceId);
                     if (supported.length === 0 || supported.includes(args.effort)) {
                         const willChange = row.effort !== args.effort || row.effort_source !== "default";
-                        await this.#persistPolicy(args.sessionId, {
-                            model_route_id: row.model_route_id,
-                            child_model_route_id: row.child_model_route_id,
-                            effort: args.effort,
-                            effort_source: "default",
-                        }, { workspaceId: args.workspaceId });
-                        if (willChange) announced = true;
+                        if (willChange) {
+                            await this.#persistPolicy(args.sessionId, {
+                                model_route_id: row.model_route_id,
+                                child_model_route_id: row.child_model_route_id,
+                                effort: args.effort,
+                                effort_source: "default",
+                            }, { workspaceId: args.workspaceId });
+                            announced = true;
+                        }
                     }
                 }
                 return announced;

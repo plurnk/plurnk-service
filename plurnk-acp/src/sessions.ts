@@ -1694,36 +1694,83 @@ export const resolveSessionBinding = async (
             });
             if (session === null) throw new Error(`Failed to read newly created session ${created.sessionId}`);
         } else {
-            const existingScope = session.capabilityScope ?? null;
+            let existingScope = session.capabilityScope ?? null;
             if (!isSessionCapabilitySubset(existingScope, derived.scope)) {
                 return throwAcpInsufficientScope(
                     [`acp:${workspaceId}`],
                     `Session '${session.name}' holds capabilities outside the bearer token's capability scope.`,
                 );
             }
-            if (plurnkMeta.attenuate === true && plurnkMeta.scopes !== undefined) {
-                if (!isSessionCapabilitySubset(requestedScope, existingScope)) {
-                    return throwAcpInsufficientScope(
-                        [`acp:${workspaceId}`],
-                        `Requested _meta.plurnk.scopes cannot widen session '${session.name}' beyond its current capability scope.`,
-                    );
-                }
-                if (typeof seam.attenuateSessionCapabilityScope === "function") {
-                    const attenuated = await seam.attenuateSessionCapabilityScope({
-                        workspaceId,
-                        sessionId: session.id,
-                        capabilityScope: requestedScope,
-                    });
-                    session = { ...session, capabilityScope: attenuated.capabilityScope };
-                    for (const p of bindingOptions?.peers ?? [peer]) {
-                        for (const s of p.sessions.values()) {
-                            if (s.workspaceId === workspaceId && s.sessionId === session.id) {
-                                s.capabilityScope = attenuated.capabilityScope;
+            const syncBoundPeerSession = (updated: ApplicationSessionProjection): void => {
+                for (const p of bindingOptions?.peers ?? [peer]) {
+                    for (const s of p.sessions.values()) {
+                        if (s.workspaceId === workspaceId && s.sessionId === updated.id) {
+                            s.persona = updated.persona ?? null;
+                            s.capabilityScope = updated.capabilityScope ?? null;
+                            if (updated.visibility !== undefined) {
+                                s.visibility = updated.visibility;
                             }
                         }
                     }
+                }
+            };
+            const applyPersonaAndRefresh = async (
+                targetPersona: string | null,
+                options?: { readonly ignoreNotFound?: boolean },
+            ): Promise<void> => {
+                if (typeof seam.setSessionPersona !== "function") return;
+                try {
+                    await seam.setSessionPersona({
+                        workspaceId,
+                        sessionId: session!.id,
+                        persona: targetPersona,
+                    });
+                } catch (err) {
+                    const problem = extractProblemFromError(err);
+                    if (options?.ignoreNotFound === true && problem !== null && problem.status === 404) {
+                        return;
+                    }
+                    throw err;
+                }
+                const refreshed = await seam.readSession({
+                    workspaceId,
+                    identity: { id: session!.id },
+                });
+                if (refreshed !== null) {
+                    session = refreshed;
                 } else {
-                    session = { ...session, capabilityScope: requestedScope };
+                    session = { ...session!, persona: targetPersona };
+                }
+                existingScope = session.capabilityScope ?? null;
+                syncBoundPeerSession(session);
+            };
+
+            const currentPersona = session.persona ?? null;
+            const reclampExistingPersona =
+                currentPersona !== null &&
+                (plurnkMeta.persona === currentPersona || (plurnkMeta.persona === undefined && takeControl));
+            if (reclampExistingPersona) {
+                await applyPersonaAndRefresh(currentPersona, {
+                    ignoreNotFound: plurnkMeta.persona === undefined,
+                });
+            }
+
+            if (plurnkMeta.attenuate === true && plurnkMeta.scopes !== undefined) {
+                const targetScope = intersectSessionCapabilityScopes(existingScope, requestedScope);
+                if (!isSessionCapabilitySubset(existingScope, targetScope)) {
+                    if (typeof seam.attenuateSessionCapabilityScope === "function") {
+                        const attenuated = await seam.attenuateSessionCapabilityScope({
+                            workspaceId,
+                            sessionId: session.id,
+                            capabilityScope: targetScope,
+                        });
+                        session = { ...session, capabilityScope: attenuated.capabilityScope };
+                        existingScope = session.capabilityScope ?? null;
+                        syncBoundPeerSession(session);
+                    } else {
+                        session = { ...session, capabilityScope: targetScope };
+                        existingScope = targetScope;
+                    }
                 }
             } else if (
                 plurnkMeta.scopes !== undefined &&
@@ -1736,34 +1783,9 @@ export const resolveSessionBinding = async (
             }
             if (
                 plurnkMeta.persona !== undefined &&
-                plurnkMeta.persona !== (session.persona ?? null) &&
-                typeof seam.setSessionPersona === "function"
+                plurnkMeta.persona !== (session.persona ?? null)
             ) {
-                await seam.setSessionPersona({
-                    workspaceId,
-                    sessionId: session.id,
-                    persona: plurnkMeta.persona,
-                });
-                const refreshed = await seam.readSession({
-                    workspaceId,
-                    identity: { id: session.id },
-                });
-                if (refreshed !== null) {
-                    session = refreshed;
-                } else {
-                    session = { ...session, persona: plurnkMeta.persona };
-                }
-                for (const p of bindingOptions?.peers ?? [peer]) {
-                    for (const s of p.sessions.values()) {
-                        if (s.workspaceId === workspaceId && s.sessionId === session.id) {
-                            s.persona = session.persona ?? null;
-                            s.capabilityScope = session.capabilityScope ?? null;
-                            if (session.visibility !== undefined) {
-                                s.visibility = session.visibility;
-                            }
-                        }
-                    }
-                }
+                await applyPersonaAndRefresh(plurnkMeta.persona);
             }
             if (
                 plurnkMeta.visibility !== undefined &&

@@ -492,6 +492,19 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             assert.deepEqual(tightenProj?.capabilityScope, ["files:read"]);
             assert.equal(tightenProj?.visibility, "actor");
 
+            // Idempotent re-evaluation of the same persona emits zero session/policy announcements (#1803)
+            let redundantPolicyCount = 0;
+            const unsubRedundant = daemon.subscribeToEvents((_wsId, event) => {
+                if (event === "session/policy") redundantPolicyCount += 1;
+            });
+            await daemon.setSessionPersona({
+                workspaceId,
+                sessionId: widenTestSess,
+                persona: "concierge",
+            });
+            unsubRedundant();
+            assert.equal(redundantPolicyCount, 0);
+
             // 5. attenuateSessionCapabilityScope allows subsets & idempotent calls, rejects supersets/null (403) and malformed tokens (400)
             const { sessionId: attSess } = await daemon.createSession({
                 workspaceId,

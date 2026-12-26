@@ -12,4 +12,4 @@ from host-disk `files:*`, reserve `<projectRoot>/.agents/**`, `.git/**`, and
 `PLURNK_SERVICE_ROOTS` ceilings, wire `PLURNK_ACTORS_POLICY` through
 `ModuleSetupSeam.readWorkspaceConfigKey` with `client.actors.setPolicy`, and
 enforce fail-closed session capability confinement on `PlurnkActorSession`
-(`delegateActor: true`) (#1799).
+(`delegateActor: true`) (#1799, #1803).

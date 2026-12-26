@@ -212,7 +212,7 @@ export default class ConfigService {
     readonly #bridge: ConfigCascadeBridge | null;
     readonly #sessionDelegate: SessionConfigDelegate | null;
     readonly #onServiceConfigChanged: () => Promise<void>;
-    readonly #onConfigChanged: ((event: ConfigChangedEvent) => void) | undefined;
+    readonly #onConfigChanged: ((event: ConfigChangedEvent) => Promise<void> | void) | undefined;
     // When Daemon runs standalone (without Service.main's OperatorEnvCascade, e.g. in tests),
     // track host baseline values for keys touched at service scope so unset and stop restore them cleanly.
     readonly #standaloneHostBaseline = new Map<string, string | undefined>();
@@ -232,7 +232,7 @@ export default class ConfigService {
         readonly bridge?: ConfigCascadeBridge | null;
         readonly sessionDelegate?: SessionConfigDelegate | null;
         readonly onServiceConfigChanged: () => Promise<void>;
-        readonly onConfigChanged?: (event: ConfigChangedEvent) => void;
+        readonly onConfigChanged?: (event: ConfigChangedEvent) => Promise<void> | void;
     }) {
         this.#db = db;
         this.#secrets = new ServiceSecretStore(hostPaths);
@@ -615,7 +615,7 @@ export default class ConfigService {
         }
         const entries = await this.loadServiceEntries();
         await this.#syncServiceEntries(entries);
-        this.#onConfigChanged?.({ workspaceId: null, scope: "service", key });
+        await this.#onConfigChanged?.({ workspaceId: null, scope: "service", key });
         const entry = this.#serviceEntryView(key, entries, this.hostEnv());
         return Validator.assertConfigMutationResult({
             scope: "service",
@@ -648,7 +648,7 @@ export default class ConfigService {
         const entries = await this.loadServiceEntries();
         await this.#syncServiceEntries(entries);
         if (removed) {
-            this.#onConfigChanged?.({ workspaceId: null, scope: "service", key });
+            await this.#onConfigChanged?.({ workspaceId: null, scope: "service", key });
         }
         const entry = this.#serviceEntryView(key, entries, this.hostEnv());
         return Validator.assertConfigMutationResult({
@@ -789,7 +789,7 @@ export default class ConfigService {
             await this.#secrets.deleteWorkspaceKey(checkedId, key);
         }
         ProviderInstantiate.advanceGeneration();
-        this.#onConfigChanged?.({ workspaceId: checkedId, scope: "workspace", key });
+        await this.#onConfigChanged?.({ workspaceId: checkedId, scope: "workspace", key });
         const [workspaceEntries, serviceEntries] = await Promise.all([
             this.loadWorkspaceEntries(checkedId),
             this.loadServiceEntries(),
@@ -818,7 +818,7 @@ export default class ConfigService {
         const removed = removedPlain || secretDeletion.removed;
         if (removed) {
             ProviderInstantiate.advanceGeneration();
-            this.#onConfigChanged?.({ workspaceId: checkedId, scope: "workspace", key });
+            await this.#onConfigChanged?.({ workspaceId: checkedId, scope: "workspace", key });
         }
         const [workspaceEntries, serviceEntries] = await Promise.all([
             this.loadWorkspaceEntries(checkedId),

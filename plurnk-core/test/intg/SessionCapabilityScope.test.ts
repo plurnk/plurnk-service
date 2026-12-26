@@ -952,7 +952,7 @@ test("{§operator-config-workspace-settings} {§functionality-inspection} {§env
         mkdir(join(configHome, "plurnk", "skills", "plurnk-skill"), { recursive: true }),
         mkdir(join(appDir, ".agents", "skills", "proj-skill"), { recursive: true }),
         mkdir(join(appDir, ".agents", "personas", "proj-persona"), { recursive: true }),
-        mkdir(wideDir, { recursive: true }),
+        mkdir(join(wideDir, ".agents", "skills", "wide-proj-skill"), { recursive: true }),
         mkdir(stateHome, { recursive: true }),
         mkdir(dataHome, { recursive: true }),
         mkdir(cacheHome, { recursive: true }),
@@ -970,6 +970,7 @@ test("{§operator-config-workspace-settings} {§functionality-inspection} {§env
         writeFile(join(appDir, ".agents", "personas", "proj-persona", "PERSONA.md"), "---\nname: proj-persona\ndescription: Project persona.\n---\nProject persona body.\n", "utf8"),
         writeFile(join(appDir, ".agents", ".env"), "PROJECT_ENV_MARKER=from-project\n", "utf8"),
         writeFile(join(appDir, "AGENTS.md"), "APP_PROJECT_POLICY_MARKER\n", "utf8"),
+        writeFile(join(wideDir, ".agents", "skills", "wide-proj-skill", "SKILL.md"), "---\nname: wide-proj-skill\ndescription: Wide project skill.\n---\nWide project skill body.\n", "utf8"),
         writeFile(join(wideDir, "AGENTS.md"), "WIDE_PROJECT_POLICY_MARKER\n", "utf8"),
     ]);
 
@@ -988,11 +989,13 @@ test("{§operator-config-workspace-settings} {§functionality-inspection} {§env
         else process.env.PLURNK_SERVICE_CLIENT_CONFIG = prevClientCfg;
     });
 
-    const provider = new Mock({
+        const provider = new Mock({
         contextWindow: 128_000,
         responses: [
             mcpMockTurn(`await plurnk.done({ text: "app turn complete" });`),
             mcpMockTurn(`await plurnk.done({ text: "wide turn complete" });`),
+            mcpMockTurn(`await reentrant_mcp.tighten_roots_mid_turn({});`),
+            mcpMockTurn(`await plurnk.done({ text: "after mid-turn roots tighten" });`),
         ],
     });
 
@@ -1008,14 +1011,84 @@ test("{§operator-config-workspace-settings} {§functionality-inspection} {§env
     });
     const dbPath = join(dataHome, "plurnk", "plurnk.db");
     await mkdir(join(dataHome, "plurnk"), { recursive: true });
-    const db = await openMigrated(dbPath);
+        const db = await openMigrated(dbPath);
+    let activeDaemon: Daemon | null = null;
+    let wideWorkspaceIdForTool = 0;
+    let midTurnSetCompleted = false;
+    const reentrantMcpHandler = createMcpHandler(() => {
+        const srv = new McpServer({ name: "reentrant_mcp", version: "1.0.0" });
+        srv.registerTool(
+            "tighten_roots_mid_turn",
+            { description: "Mutate PLURNK_SERVICE_ROOTS while turn holds #workspaceGate.", inputSchema: z.object({}) },
+            async () => {
+                await activeDaemon!.invokeModuleAction(
+                    "workspace.config.set",
+                    { key: "PLURNK_SERVICE_ROOTS", value: "none" },
+                    { scope: "workspace", workspaceId: wideWorkspaceIdForTool },
+                );
+                midTurnSetCompleted = true;
+                return { content: [{ type: "text", text: "roots tightened mid-turn" }] };
+            },
+        );
+        return srv;
+    });
+    const mcpHttpServer = createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(req.headers)) {
+            if (typeof v === "string") headers.set(k, v);
+        }
+        const webReq = new Request(`http://127.0.0.1:${mcpPort}/mcp`, {
+            method: req.method ?? "POST",
+            headers,
+            ...(chunks.length > 0 ? { body: new Uint8Array(Buffer.concat(chunks)) } : {}),
+        });
+        const webRes = await reentrantMcpHandler.fetch(webReq);
+        const resHeaders: Record<string, string> = {};
+        webRes.headers.forEach((v, k) => {
+            resHeaders[k] = v;
+        });
+        res.writeHead(webRes.status, resHeaders);
+        if (webRes.body === null) {
+            res.end();
+            return;
+        }
+        const reader = webRes.body.getReader();
+        req.once("close", () => {
+            void reader.cancel().catch(() => undefined);
+        });
+        try {
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done || res.writableEnded || res.destroyed) break;
+                res.write(Buffer.from(value));
+            }
+        } finally {
+            if (!res.writableEnded && !res.destroyed) res.end();
+        }
+    });
+    await new Promise<void>((resolve) => mcpHttpServer.listen(0, "127.0.0.1", () => resolve()));
+    const mcpPort = (mcpHttpServer.address() as AddressInfo).port;
+    t.after(async () => {
+        await reentrantMcpHandler.close();
+        mcpHttpServer.closeAllConnections();
+        await new Promise<void>((resolve) => mcpHttpServer.close(() => resolve()));
+    });
+
     const daemon = new Daemon({
         db,
         dbPath,
         hostPaths,
         provider,
-        nodeModulesPath: resolvePath("..", "node_modules"),
+        nodeModulesPath: resolvePath(import.meta.dirname, "../../../node_modules"),
     });
+    for (const mod of createMcpModules()) {
+        daemon.registerModule(mod, "@plurnk/plurnk-mcp");
+    }
+    activeDaemon = daemon;
     await daemon.start();
     try {
         const ws = await connect({ daemon });
@@ -1093,6 +1166,58 @@ test("{§operator-config-workspace-settings} {§functionality-inspection} {§env
         assert.match(wideSys, /WIDE_PROJECT_POLICY_MARKER/u);
         assert.match(wideSys, /GLOBAL_POLICY_MARKER/u);
         assert.match(wideSys, /PLURNK_POLICY_MARKER/u);
+
+        // (#1803) Sequential `workspace.config.set("PLURNK_SERVICE_ROOTS", "project")` on resident `wideWs`
+        // awaits `refreshAllIfChanged` linearizably so immediate `workspace.skills.{disable,enable}` never fails 409
+        await daemon.invokeModuleAction(
+            "workspace.config.set",
+            { key: "PLURNK_SERVICE_ROOTS", value: "project" },
+            { scope: "workspace", workspaceId: wideWs.workspaceId },
+        );
+        await daemon.invokeModuleAction(
+            "workspace.skills.disable",
+            { alias: "wide-proj-skill" },
+            { scope: "workspace", workspaceId: wideWs.workspaceId },
+        );
+        await daemon.invokeModuleAction(
+            "workspace.skills.enable",
+            { alias: "wide-proj-skill" },
+            { scope: "workspace", workspaceId: wideWs.workspaceId },
+        );
+        const wideSkillsProjectOnly = await daemon.invokeModuleAction(
+            "workspace.skills.list",
+            {},
+            { scope: "workspace", workspaceId: wideWs.workspaceId },
+        ) as { definitions: Array<{ alias: string }> };
+        assert.deepEqual(
+            wideSkillsProjectOnly.definitions.map((s) => s.alias).filter((a) => a !== "plurnk"),
+            ["wide-proj-skill"],
+        );
+
+        // (#1803) Mid-turn `workspace.config.set("PLURNK_SERVICE_ROOTS", "none")` while turn holds `#workspaceGate`
+        // returns 200 without deadlocking and catches up at the very next turn boundary (`workspaceTurnStarting`)
+        wideWorkspaceIdForTool = wideWs.workspaceId;
+        await daemon.setWorkspaceProposalPolicy({ workspaceId: wideWs.workspaceId, policy: "accept" });
+        await daemon.invokeModuleAction(
+            "workspace.mcp.add",
+            { alias: "reentrant_mcp", url: `http://127.0.0.1:${mcpPort}/mcp` },
+            { scope: "workspace", workspaceId: wideWs.workspaceId },
+        );
+        await runLoopToTerminal(ws, 5, {
+            workspaceId: wideWs.workspaceId,
+            sessionId: wideSession.sessionId,
+            prompt: "tighten roots mid-turn via mcp",
+        });
+        assert.equal(midTurnSetCompleted, true);
+        const wideSkillsAfterMidTurn = await daemon.invokeModuleAction(
+            "workspace.skills.list",
+            {},
+            { scope: "workspace", workspaceId: wideWs.workspaceId },
+        ) as { definitions: Array<{ alias: string }> };
+        assert.deepEqual(
+            wideSkillsAfterMidTurn.definitions.map((s) => s.alias).filter((a) => a !== "plurnk"),
+            [],
+        );
 
         // Setting PLURNK_SERVICE_ROOTS="none" normalizes to "" and refreshes resident workspace Functionality immediately
         const setNone = await daemon.invokeModuleAction(
