@@ -60,6 +60,7 @@ import {
 import Scheduler, {
     ScheduleFunctionalityError,
     assertStatusTransitionAllowed,
+    isScheduleExhausted,
     principalMatches,
     resolveParticipantPrincipalUri,
     resolveScheduleAccess,
@@ -748,14 +749,14 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
             const occurrence = ledger !== undefined
                 ? ledger.occurrence
                 : this.#scheduler.initialOccurrence({ definition, parsed }, now);
-            const activeAllDayObligation =
-                parsed !== null
-                && parsed.allDay
-                && occurrence !== null
-                && (status === "open" || status === "review");
-            const exhausted =
-                (parsed !== null && next === null && !activeAllDayObligation)
-                || (definition.rule === "once" && status === "done");
+            const exhausted = isScheduleExhausted({
+                definition,
+                parsed,
+                status,
+                occurrence,
+                cursorMs: cursor,
+                nowMs: now,
+            });
             const text = parsed === null
                 ? (definition.rule === "manual" ? "manual trigger" : "unscheduled single-shot obligation")
                 : `${describeRule(parsed)}${next === null ? "; no future occurrences" : ""}`;
