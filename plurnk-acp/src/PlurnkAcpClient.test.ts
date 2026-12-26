@@ -1172,4 +1172,233 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             await h.close();
         }
     });
+
+    test("{§acp-actor-session} {§acp-history-window}: GET /acp/:workspace/:session/messages resolves non-session1 session names and preserves client messageIds across send() and history() (#1808)", async () => {
+        const h = await createHarness({
+            extraWorkspaces: [
+                {
+                    id: 2,
+                    name: "funishments",
+                    projectRoot: null,
+                    projectLabel: "funishments",
+                    createdAt: "2026-12-26T00:00:00.000Z",
+                    archivedAt: null,
+                },
+            ],
+        });
+        try {
+            h.port.sessions.push({
+                id: 114,
+                workspaceId: 2,
+                name: "gookie",
+                createdAt: "2026-12-26T00:00:00.000Z",
+                origin: "model",
+                owner: "acp://operator",
+                parentSessionId: null,
+                kind: "root",
+                lifecycle: "idle",
+                archivedAt: null,
+                visibility: "actor",
+            });
+            const clientMsgId = "e462c7a0-8fc6-4cce-9fc8-2ea900a9577d";
+            const actor = { id: "4492086694", handle: "kiddo", name: "Kiddo" };
+
+            h.port.runLoop = async (args) => {
+                h.port.runLoopCalls.push({
+                    workspaceId: args.workspaceId,
+                    sessionId: args.sessionId,
+                    prompt: args.prompt,
+                    ...(args.messageAddress !== undefined ? { messageAddress: args.messageAddress } : {}),
+                    ...(args.actor !== undefined ? { actor: args.actor } : {}),
+                });
+                const userRow = makeLogEntry({
+                    id: 27759,
+                    sessionId: 114,
+                    sessionName: "gookie",
+                    loopId: 1,
+                    loopSeq: 1,
+                    turnId: 2,
+                    turnSeq: 2,
+                    sequence: 1,
+                    origin: "_plurnk",
+                    op: "send",
+                    source: args.messageAddress ?? null,
+                    tx: { op: "send", body: { raw: args.prompt } },
+                    mimetypeTx: "application/json",
+                    rx: { status: 200 },
+                    mimetypeRx: "application/json",
+                    attrs: { kind: "message", actor },
+                });
+                const replyRow = makeLogEntry({
+                    id: 27760,
+                    sessionId: 114,
+                    sessionName: "gookie",
+                    loopId: 1,
+                    loopSeq: 1,
+                    turnId: 4,
+                    turnSeq: 4,
+                    sequence: 3,
+                    origin: "model",
+                    op: "done",
+                    tx: { op: "done", body: { raw: "Quest logged!" } },
+                    mimetypeTx: "application/json",
+                    rx: { status: 200, repliedTo: ["message://gookie/kiddo_00"] },
+                    mimetypeRx: "application/json",
+                    attrs: { kind: "response" },
+                    repliedToSources: args.messageAddress !== undefined ? [args.messageAddress] : [],
+                    repliedToActors: [actor],
+                });
+                h.port.logs.push(userRow, replyRow);
+                queueMicrotask(() => {
+                    h.port.emitEvent(2, "log/entry", { entry: userRow });
+                    h.port.emitEvent(2, "log/entry", { entry: replyRow });
+                    h.port.emitEvent(2, "loop/terminated", {
+                        sessionId: 114,
+                        loopId: 1,
+                        loopSeq: 1,
+                        result: { status: 200 },
+                        hitMaxTurns: false,
+                        turnIds: [2, 4],
+                        attributions: [],
+                        terminatedAt: Date.now(),
+                        usage: {
+                            requests: 1,
+                            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+                            knownUsage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+                            costUsd: "0.0001",
+                            knownCostUsd: "0.0001",
+                        },
+                    });
+                });
+                return {
+                    status: 200,
+                    loopId: 1,
+                    action: "enqueued_new_loop" as const,
+                    resource: "message://gookie/kiddo_00",
+                };
+            };
+
+            const client = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+                WebSocket: WsConstructor,
+            });
+            const actorSession = createActorSession(client, {
+                sessionId: "2#gookie",
+            });
+            const liveMessages: ActorThreadMessage[] = [];
+            const unsub = actorSession.subscribe(actor, {
+                onMessage: (m) => {
+                    liveMessages.push(m);
+                },
+            });
+
+            const sendRes = await actorSession.send(actor, "Finished reading chapter 3", {
+                messageId: clientMsgId,
+            });
+            assert.equal(sendRes.replies[0]?.text, "Quest logged!");
+            await waitFor(() => liveMessages.length === 2);
+            assert.deepEqual(
+                liveMessages.map((m) => ({ messageId: m.messageId, role: m.role })),
+                [
+                    { messageId: clientMsgId, role: "user" },
+                    { messageId: "1/4/3", role: "agent" },
+                ],
+            );
+
+            // Both named (/acp/2/gookie/messages) and numeric (/acp/2/114/messages) routes resolve 2#gookie and preserve clientMsgId
+            const hydrated = await actorSession.history(actor);
+            assert.deepEqual(
+                hydrated.messages.map((m) => ({ messageId: m.messageId, role: m.role })),
+                [
+                    { messageId: clientMsgId, role: "user" },
+                    { messageId: "1/4/3", role: "agent" },
+                ],
+            );
+
+            const byNumericId = await client.readMessages({
+                workspace: 2,
+                sessionId: "114",
+                actor: actor.id,
+                projection: "messages",
+            });
+            assert.equal(byNumericId.session, "2#gookie");
+            const numericUserChunk = byNumericId.updates.find((u) => u.sessionUpdate === "user_message_chunk");
+            assert.equal(numericUserChunk?.sessionUpdate, "user_message_chunk");
+            if (numericUserChunk?.sessionUpdate === "user_message_chunk") {
+                assert.equal(numericUserChunk.messageId, clientMsgId);
+            }
+
+            // External reference (?session=ext-gookie-ref) preserves extractMessageId, inReplyTo, and deliveredReply classification
+            await h.port.bindSessionReference!({
+                namespace: "acp",
+                reference: "ext-gookie-ref",
+                workspaceId: 2,
+                sessionId: 114,
+            });
+            const deliveredReplyRow = makeLogEntry({
+                id: 27761,
+                sessionId: 114,
+                sessionName: "gookie",
+                loopId: 1,
+                loopSeq: 1,
+                turnId: 5,
+                turnSeq: 5,
+                sequence: 1,
+                origin: "_plurnk",
+                op: "send",
+                tx: { op: "send", body: { raw: "Bonus badge unlocked!" } },
+                mimetypeTx: "application/json",
+                rx: { status: 200, repliedTo: ["message://gookie/kiddo_00"] },
+                mimetypeRx: "application/json",
+                attrs: { kind: "reply" },
+                repliedToSources: [`acp://${encodeURIComponent(actor.id)}/sessions/oldname%23gookie/messages/${clientMsgId}`],
+                repliedToActors: [actor],
+            });
+            h.port.logs.push(deliveredReplyRow);
+
+            const byExtRef = await fetch(
+                `${h.baseUrl}/2/ext-gookie-ref/messages?session=ext-gookie-ref&actor=${encodeURIComponent(actor.id)}&projection=messages`,
+            );
+            assert.equal(byExtRef.status, 200);
+            const extRefPayload = (await byExtRef.json()) as {
+                session: string;
+                updates: Array<{ sessionUpdate: string; messageId?: string; _meta?: { plurnk?: { inReplyTo?: string } } }>;
+            };
+            assert.equal(extRefPayload.session, "ext-gookie-ref");
+            const extUserChunk = extRefPayload.updates.find((u) => u.sessionUpdate === "user_message_chunk");
+            assert.equal(extUserChunk?.messageId, clientMsgId);
+            const extDeliveredChunk = extRefPayload.updates.find(
+                (u) => u.sessionUpdate === "agent_message_chunk" && u.messageId === "1/5/1",
+            );
+            assert.ok(extDeliveredChunk, "deliveredReply matches sessionName even under external acpSessionId");
+            assert.equal(extDeliveredChunk?._meta?.plurnk?.inReplyTo, clientMsgId);
+
+            // Missing numeric session IDs and non-model (_plurnk) sessions fail 404 session-not-found
+            h.port.sessions.push({
+                id: 115,
+                workspaceId: 2,
+                name: "_plurnk",
+                createdAt: "2026-12-26T00:00:00.000Z",
+                origin: "_plurnk",
+                owner: "_plurnk",
+                parentSessionId: null,
+                kind: "root",
+                lifecycle: "idle",
+                archivedAt: null,
+            });
+            for (const badId of ["9999", "115"]) {
+                const res404 = await fetch(`${h.baseUrl}/2/${badId}/messages`);
+                assert.equal(res404.status, 404);
+                const prob = (await res404.json()) as { type?: string };
+                assert.match(prob.type ?? "", /session-not-found$/u);
+            }
+
+            unsub();
+            actorSession.close();
+            client.close();
+        } finally {
+            await h.close();
+        }
+    });
 });

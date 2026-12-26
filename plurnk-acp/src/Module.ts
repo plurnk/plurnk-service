@@ -1347,6 +1347,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         | {
               readonly ok: true;
               readonly wsTarget: WorkspaceScopeTarget;
+              readonly targetSession: Awaited<ReturnType<ApplicationPort["readSession"]>>;
               readonly isolatedActorId?: string;
           }
         | { readonly ok: false }
@@ -1427,6 +1428,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             return {
                 ok: true,
                 wsTarget,
+                targetSession,
                 ...(isolatedActorId !== undefined ? { isolatedActorId } : {}),
             };
         } catch (err) {
@@ -1785,7 +1787,11 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             if (!authz.ok) {
                 return;
             }
-            if (targetSessionId === null) {
+            if (
+                targetSessionId === null ||
+                authz.targetSession === null ||
+                authz.targetSession.origin !== "model"
+            ) {
                 writeHttpProblem(
                     res,
                     httpProblem(
@@ -1805,6 +1811,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 res,
                 targetWorkspaceId,
                 targetSessionId,
+                authz.targetSession.name,
                 url,
                 authz.isolatedActorId,
             );

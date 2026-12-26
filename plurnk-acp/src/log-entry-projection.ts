@@ -494,7 +494,8 @@ export const isResponseMessage = (
         repliedToList.some((addr) => typeof addr === "string" && addr.startsWith("acp://"));
     if (entry.origin !== "model" && !deliveredReply && !proactiveRuntimeAcpSend) return false;
     if (deliveredReply) {
-        const sessionName = sessionId.slice(sessionId.indexOf("#") + 1);
+        const hashIdx = sessionId.indexOf("#");
+        const sessionName = hashIdx >= 0 ? sessionId.slice(hashIdx + 1) : sessionId;
         return repliedToList !== null
             && repliedToList.some((addr) => typeof addr === "string" && addr.startsWith(`message://${sessionName}/`));
     }
