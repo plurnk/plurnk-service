@@ -1045,6 +1045,7 @@ export default class WorkspacePlaces {
                 { workspaceId, sessionId, persona: personaName, retryable: false },
             );
         }
+        const personaChanged = previousPersona !== matched.name;
         const currentScope: SessionCapabilityScope = existing?.capabilityScope ?? null;
         let nextScope: SessionCapabilityScope = currentScope;
         let scopeChanged = false;
@@ -1059,19 +1060,26 @@ export default class WorkspacePlaces {
                     { workspaceId, sessionId, persona: matched.name, malformedScopes: [...normalizedPersonaScope.malformedScopes], retryable: false },
                 );
             }
-            if (!isSessionCapabilitySubset(currentScope, normalizedPersonaScope.scope)) {
-                nextScope = intersectSessionCapabilityScopes(currentScope, normalizedPersonaScope.scope);
+            const intersected = intersectSessionCapabilityScopes(currentScope, normalizedPersonaScope.scope);
+            if (!isSessionCapabilitySubset(currentScope, intersected)) {
+                nextScope = intersected;
                 scopeChanged = true;
             }
         }
         let visibilityChanged = false;
         if (matched.visibility !== undefined) {
-            if (existing?.visibility !== matched.visibility) {
-                visibilityChanged = true;
+            const shouldApplyVisibility =
+                personaChanged || (matched.visibility === "actor" && existing?.visibility !== "actor");
+            if (shouldApplyVisibility) {
+                if (existing?.visibility !== matched.visibility) {
+                    visibilityChanged = true;
+                }
+                this.#explicitVisibilitySessions.add(sessionId);
             }
-            this.#explicitVisibilitySessions.add(sessionId);
         }
-        await this.#db.session_persona_update.get({ workspace_id: workspaceId, id: sessionId, persona: matched.name });
+        if (personaChanged) {
+            await this.#db.session_persona_update.get({ workspace_id: workspaceId, id: sessionId, persona: matched.name });
+        }
         if (scopeChanged) {
             await this.#db.session_capability_scope_update.get({
                 workspace_id: workspaceId,
@@ -1079,7 +1087,7 @@ export default class WorkspacePlaces {
                 capability_scope: serializeSessionCapabilityScope(nextScope),
             });
         }
-        if (matched.visibility !== undefined) {
+        if (visibilityChanged && matched.visibility !== undefined) {
             await this.#db.session_visibility_update.get({
                 workspace_id: workspaceId,
                 id: sessionId,
@@ -1095,7 +1103,7 @@ export default class WorkspacePlaces {
                 ...(matched.effort === undefined ? {} : { effort: matched.effort }),
             });
         }
-        if (!policyAlreadyAnnounced && (previousPersona !== matched.name || scopeChanged || visibilityChanged)) {
+        if (!policyAlreadyAnnounced && (personaChanged || scopeChanged || visibilityChanged)) {
             await this.#personaPolicyChanged?.(sessionId, {
                 persona: matched.name,
                 ...(scopeChanged ? { capabilityScope: nextScope } : {}),

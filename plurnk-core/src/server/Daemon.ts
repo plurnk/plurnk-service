@@ -741,16 +741,29 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                     this.#places.unsetSessionVisibilityOverride({ workspaceId, sessionId }),
             },
             onServiceConfigChanged: () => this.reloadEnvironmentNow({ force: true, hydrateServiceConfig: false, broadcastReload: false }),
-            onConfigChanged: (event) => {
+            onConfigChanged: async (event) => {
                 if (
                     event.scope === "workspace"
                     && event.key === "PLURNK_SERVICE_ROOTS"
                     && event.workspaceId !== null
-                    && this.isWorkspaceResident(event.workspaceId)
                 ) {
-                    void this.#functionality
-                        .refreshAllIfChanged({ workspaceId: event.workspaceId }, { gate: "try" })
-                        .catch(() => {});
+                    this.#workspaceEnvGenerations.set(event.workspaceId, -1);
+                    if (this.isWorkspaceResident(event.workspaceId)) {
+                        try {
+                            await this.#functionality.refreshAllIfChanged(
+                                { workspaceId: event.workspaceId },
+                                { gate: "try" },
+                            );
+                            this.#workspaceEnvGenerations.set(
+                                event.workspaceId,
+                                this.#syncEnvironment().generation,
+                            );
+                        } catch (cause) {
+                            if (!(cause instanceof OperationFailureError && cause.result.status === 409)) {
+                                throw cause;
+                            }
+                        }
+                    }
                 }
                 this.#notifications.broadcast(
                     event.workspaceId === null ? "all" : { workspaceId: event.workspaceId },
