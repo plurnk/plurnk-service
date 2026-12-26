@@ -8,6 +8,7 @@ import {
     type ApplicationSchedulePolicy,
     type FunctionalityAdmission,
     type FunctionalityCandidate,
+    type FunctionalityDefinitionState,
     type FunctionalityDiscoverQuery,
     type FunctionalityFamilyHandle,
     type FunctionalityIdentity,
@@ -98,7 +99,7 @@ interface Snapshot {
     readonly unavailable: ReadonlyMap<string, string>;
 }
 
-export interface ScheduleFunctionalityOptions extends Omit<SchedulerOptions, "settled"> {}
+export interface ScheduleFunctionalityOptions extends Omit<SchedulerOptions, "settled" | "retire"> {}
 
 export {
     ScheduleFunctionalityError,
@@ -165,6 +166,17 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         emptyListsAll: true,
         details: "`{\"discover\": true}` tells the current time in the effective zone; `{\"discover\": \"<rule>\"}` previews a cron, RRULE, or one-shot timestamp/duration rule alongside the current time without persisting.",
     };
+    readonly listProperties: Readonly<Record<string, JsonSchema>> = Object.freeze({
+        status: Object.freeze({
+            type: "string",
+            enum: ["open", "review", "done", "fail"],
+            description: "Filter listed schedules and obligations by lifecycle status.",
+        }),
+        exhausted: Object.freeze({
+            type: "boolean",
+            description: "Filter listed schedules and obligations by whether future and active occurrences are exhausted.",
+        }),
+    });
 
     readonly #env: NodeJS.ProcessEnv;
     readonly #scheduler: Scheduler;
@@ -181,6 +193,7 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
             ...options,
             report: this.#report,
             settled: (workspaceId) => this.#settled(workspaceId),
+            retire: (workspaceId, alias) => this.#retire(workspaceId, alias),
             policy: () => schedulePolicy(this.#env),
         });
         this.scheme = new ScheduleResources(() => this.#handle);
@@ -305,6 +318,24 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
 
     get scheduler(): Scheduler {
         return this.#scheduler;
+    }
+
+    matchesListFilter(
+        item: FunctionalityDefinitionState,
+        query: Readonly<Record<string, unknown>>,
+    ): boolean {
+        if (typeof query.status === "string") {
+            if (item.state === "disabled") return false;
+            const itemStatus = isRecord(item.detail) && typeof item.detail.status === "string"
+                ? item.detail.status
+                : "fail";
+            if (itemStatus !== query.status) return false;
+        }
+        if (typeof query.exhausted === "boolean") {
+            const itemExhausted = isRecord(item.detail) && item.detail.exhausted === true;
+            if (itemExhausted !== query.exhausted) return false;
+        }
+        return true;
     }
 
     // {§schedule-principals} — non-admin participant actors and attenuated sessions view pure declarative obligations under `schedule:read`/`schedule:write`, or obligations they own or are assigned to.
@@ -714,13 +745,20 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
             const next = parsed === null || terminalDone
                 ? null
                 : nextOccurrence(parsed, status === "done" ? Math.max(cursor, now) : cursor);
-            const exhausted = parsed !== null && next === null;
-            const text = parsed === null
-                ? (definition.rule === "manual" ? "manual trigger" : "unscheduled single-shot obligation")
-                : `${describeRule(parsed)}${next === null ? "; no future occurrences" : ""}`;
             const occurrence = ledger !== undefined
                 ? ledger.occurrence
                 : this.#scheduler.initialOccurrence({ definition, parsed }, now);
+            const activeAllDayObligation =
+                parsed !== null
+                && parsed.allDay
+                && occurrence !== null
+                && (status === "open" || status === "review");
+            const exhausted =
+                (parsed !== null && next === null && !activeAllDayObligation)
+                || (definition.rule === "once" && status === "done");
+            const text = parsed === null
+                ? (definition.rule === "manual" ? "manual trigger" : "unscheduled single-shot obligation")
+                : `${describeRule(parsed)}${next === null ? "; no future occurrences" : ""}`;
             const kind = isScriptDefinition(definition)
                 ? "run"
                 : isPromptDefinition(definition)
@@ -740,6 +778,7 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                 exhausted,
                 catchup,
                 sticky: Boolean(definition.sticky),
+                ...(definition.ephemeral === undefined ? {} : { ephemeral: definition.ephemeral }),
                 lastFiredAt: ledger?.lastFiredAt != null ? isoString(zoned(ledger.lastFiredAt, zone)) : null,
                 reviewAt: ledger?.reviewAt != null ? isoString(zoned(ledger.reviewAt, zone)) : null,
                 doneAt: ledger?.doneAt != null ? isoString(zoned(ledger.doneAt, zone)) : null,
@@ -847,6 +886,27 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         } catch (cause) {
             if (cause instanceof Error && cause.name === "AbortError") return;
             this.#report(`schedule outcomes did not refresh for workspace ${workspaceId}`, cause);
+        }
+    }
+
+    async #retire(workspaceId: number, alias: string): Promise<void> {
+        try {
+            if (this.#environment?.invokeModuleAction !== undefined) {
+                await this.#environment.invokeModuleAction(
+                    "workspace.schedule.remove",
+                    { alias },
+                    { scope: "workspace", workspaceId },
+                );
+                return;
+            }
+            if (this.#handle !== null) {
+                await this.#handle.invoke("remove", { alias }, { workspaceId }, "action");
+            }
+        } catch (cause) {
+            if (cause instanceof Error && cause.name === "AbortError") return;
+            const extracted = Problems.fromError(cause);
+            if (extracted !== null && extracted.status === 404) return;
+            this.#report(`ephemeral schedule '${alias}' could not retire in workspace ${workspaceId}`, cause);
         }
     }
 }

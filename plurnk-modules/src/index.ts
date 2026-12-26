@@ -10,6 +10,7 @@ import type {
     FunctionalityCandidate,
     FunctionalityAdmission,
     FunctionalityDefinitionSource,
+    FunctionalityDefinitionState,
     FunctionalityDiscoverInput,
     FunctionalityDiscoverPage,
     FunctionalityDiscoverQuery,
@@ -158,6 +159,13 @@ export interface FunctionalityAdapter<Runtime = never, SchemeFacet = never, Defi
         alias: string,
         definition: Definition,
         identity: FunctionalityIdentity,
+    ): boolean;
+    // {§functionality-adapter} Optional family-specific filter properties merged into `<scope>.<family>.list`
+    // and model-projected `list` schemas, evaluated by `matchesListFilter` before pagination.
+    readonly listProperties?: Readonly<Record<string, JsonSchema>>;
+    matchesListFilter?(
+        item: FunctionalityDefinitionState,
+        query: Readonly<Record<string, unknown>>,
     ): boolean;
     // {§functionality-adapter} Optional cold-workspace outcome projection for families whose durable
     // state and timers operate without resident model-session publication (such as `schedule`).

@@ -46,11 +46,13 @@ import type {
     ProviderAccounting,
     ScheduleDefinitionState,
     ScheduleKind,
+    ScheduleListQuery,
     ScheduleListResult,
     ScheduleOutcomeDetail,
     ScheduleRunResult,
     ScheduleStatus,
     ScheduleStoredDefinition,
+    ScheduleTaskFields,
     ScheduledStepReceipt,
     ScheduledToolCall,
     ScimUser,
@@ -76,11 +78,13 @@ export type {
     GrantedWorkspaceCapability,
     ScheduleDefinitionState,
     ScheduleKind,
+    ScheduleListQuery,
     ScheduleListResult,
     ScheduleOutcomeDetail,
     ScheduleRunResult,
     ScheduleStatus,
     ScheduleStoredDefinition,
+    ScheduleTaskFields,
     ScheduledStepReceipt,
     ScheduledToolCall,
 };
@@ -318,17 +322,9 @@ export type ScheduleTriggerInput =
           readonly due?: ScheduleHookActionInput;
       };
 
-export interface ScheduleTaskCommonInput {
+export interface ScheduleTaskCommonInput extends Omit<ScheduleTaskFields<ScheduleTriggerInput>, "rule"> {
     readonly alias: string;
     readonly rule?: string;
-    readonly title?: string;
-    readonly description?: string;
-    readonly owner?: string;
-    readonly assignee?: string;
-    readonly sticky?: boolean;
-    readonly on?: ScheduleTriggerInput;
-    readonly catchup?: boolean;
-    readonly [extension: `${string}:${string}`]: unknown;
 }
 
 export type ScheduleActionInput =
@@ -776,7 +772,7 @@ export interface PlurnkActionMap {
     readonly "workspace.members.enable": { readonly params: AcpActionTargetParams & { readonly file: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.members.disable": { readonly params: AcpActionTargetParams & { readonly file: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.members.remove": { readonly params: AcpActionTargetParams & { readonly file: string }; readonly result: Readonly<Record<string, unknown>> };
-    readonly "workspace.schedule.list": { readonly params: AcpActionTargetParams & FunctionalityListQuery; readonly result: ScheduleListResult };
+    readonly "workspace.schedule.list": { readonly params: AcpActionTargetParams & ScheduleListQuery; readonly result: ScheduleListResult };
     readonly "workspace.schedule.discover": { readonly params: AcpActionTargetParams & FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
     readonly "workspace.schedule.add": { readonly params: AcpActionTargetParams & ScheduleActionInput; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.schedule.replace": { readonly params: AcpActionTargetParams & ScheduleActionInput; readonly result: Readonly<Record<string, unknown>> };

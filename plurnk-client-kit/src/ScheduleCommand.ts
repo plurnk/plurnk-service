@@ -18,7 +18,7 @@ export type { ScheduleRunResult, ScheduleStatus, ScheduledStepReceipt, Scheduled
 export const SCHEDULE_USAGE = `usage: /schedule [list|show|inspect|discover|add|replace|run|review|done|fail|reopen|enable|disable|remove] [options]
 
 subcommands:
-  list [query] [--state <s>] [--origin <o>] [--offset <n>] [--limit <n>]
+  list [query] [--state <s>] [--status <open|review|done|fail>] [--exhausted|--no-exhausted] [--origin <o>] [--offset <n>] [--limit <n>]
                                            List or filter workspace schedules, obligations, and macros (default).
   show <alias> | inspect <alias>           Inspect one schedule, obligation, or macro definition in full.
   discover [<rule>] [--cursor <c>] [--limit <n>]
@@ -47,6 +47,8 @@ export const SCHEDULE_ADD_FLAGS: readonly { readonly value: string; readonly des
     { value: "--assignee", description: "Obligation assignee URI (acp://<id> or session://<name>)" },
     { value: "--sticky", description: "Carry open obligations forward across occurrences" },
     { value: "--no-sticky", description: "Do not carry open obligations across occurrences" },
+    { value: "--ephemeral", description: "Auto-remove once permanently exhausted and settled done" },
+    { value: "--no-ephemeral", description: "Retain definition after exhaustion (default)" },
     { value: "--step", description: "Add macro step: <server>.<tool> ['<json>']" },
     { value: "--run", description: "JSON array of macro tool-call steps" },
     { value: "--aside", description: "Short label for the preceding --step" },
@@ -261,6 +263,43 @@ const requireFlagValue = (flag: string, value: string | undefined): string => {
     return value;
 };
 
+export const SCHEDULE_LIST_STATUSES = Object.freeze(["open", "review", "done", "fail"] as const);
+
+export const SCHEDULE_LIST_EXTRA_FLAGS: readonly { readonly value: string; readonly description: string }[] = Object.freeze([
+    { value: "--status", description: "Filter by obligation status (open, review, done, fail)" },
+    { value: "--exhausted", description: "Only show exhausted schedules and obligations" },
+    { value: "--no-exhausted", description: "Exclude exhausted schedules and obligations" },
+]);
+
+const parseScheduleListArgs = (rest: readonly string[]): Record<string, unknown> => {
+    let statusFlag: string | undefined;
+    let exhaustedFlag: boolean | undefined;
+    const forwarded: string[] = [];
+    for (let i = 0; i < rest.length; i += 1) {
+        const tok = rest[i] ?? "";
+        if (tok === "--status") {
+            statusFlag = requireFlagValue("--status", rest[i + 1]);
+            i += 1;
+        } else if (tok.startsWith("--status=")) {
+            statusFlag = tok.slice("--status=".length);
+        } else if (tok === "--exhausted") {
+            exhaustedFlag = true;
+        } else if (tok === "--no-exhausted") {
+            exhaustedFlag = false;
+        } else {
+            forwarded.push(tok);
+        }
+    }
+    if (statusFlag !== undefined && !(SCHEDULE_LIST_STATUSES as readonly string[]).includes(statusFlag)) {
+        throw usageError("Invalid --status", `--status must be one of: ${SCHEDULE_LIST_STATUSES.join(", ")}.`);
+    }
+    return {
+        ...parseFamilyListArgs(forwarded),
+        ...(statusFlag !== undefined ? { status: statusFlag } : {}),
+        ...(exhaustedFlag !== undefined ? { exhausted: exhaustedFlag } : {}),
+    };
+};
+
 export interface ParsedScheduleFamilyCommand {
     readonly scopePrefix: "workspace";
     readonly sub: string;
@@ -285,7 +324,7 @@ export const parseScheduleFamilyArgs = (
             sub: "list",
             rest,
             actionName: `${scopePrefix}.schedule.list`,
-            params: parseFamilyListArgs(rest),
+            params: parseScheduleListArgs(rest),
         };
     }
 
@@ -378,6 +417,7 @@ export const parseScheduleFamilyArgs = (
         let ownerFlag: string | undefined;
         let assigneeFlag: string | undefined;
         let stickyFlag: boolean | undefined;
+        let ephemeralFlag: boolean | undefined;
         const onValues: string[] = [];
         const steps: Array<{ server: string; tool: string; arguments?: Record<string, unknown>; aside?: string }> = [];
         const posArgs: string[] = [];
@@ -491,6 +531,10 @@ export const parseScheduleFamilyArgs = (
                 stickyFlag = true;
             } else if (tok === "--no-sticky") {
                 stickyFlag = false;
+            } else if (tok === "--ephemeral") {
+                ephemeralFlag = true;
+            } else if (tok === "--no-ephemeral") {
+                ephemeralFlag = false;
             } else if (tok === "--on") {
                 onValues.push(requireFlagValue("--on", rest[i + 1]));
                 i += 1;
@@ -522,6 +566,7 @@ export const parseScheduleFamilyArgs = (
             ...(ownerFlag !== undefined && ownerFlag.trim().length > 0 ? { owner: normalizeActorOrSessionUri(ownerFlag) } : {}),
             ...(assigneeFlag !== undefined && assigneeFlag.trim().length > 0 ? { assignee: normalizeActorOrSessionUri(assigneeFlag) } : {}),
             ...(stickyFlag !== undefined ? { sticky: stickyFlag } : {}),
+            ...(ephemeralFlag !== undefined ? { ephemeral: ephemeralFlag } : {}),
             ...(onValues.length > 0 ? { on: parseOnValue(onValues) } : {}),
         };
 
@@ -554,7 +599,7 @@ export const parseScheduleFamilyArgs = (
         }
 
         const hasDeclarativeTask =
-            Object.keys(declarativeExtras).some((k) => k !== "on")
+            Object.keys(declarativeExtras).some((k) => k !== "on" && k !== "ephemeral")
             && targetFlag === undefined
             && promptFlag === undefined
             && posArgs.length <= 2;
@@ -755,6 +800,9 @@ export const formatScheduleInspect = (entry: Readonly<Record<string, unknown>>):
     }
     if (typeof def.sticky === "boolean") {
         lines.push(`sticky:    ${String(def.sticky)}`);
+    }
+    if (typeof def.ephemeral === "boolean") {
+        lines.push(`ephemeral: ${String(def.ephemeral)}`);
     }
     if (def.on !== undefined) {
         lines.push(`on:        ${typeof def.on === "string" ? def.on : JSON.stringify(def.on)}`);

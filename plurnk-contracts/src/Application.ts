@@ -9,6 +9,7 @@ import type {
     ClientInteractionProjection,
     Effort,
     FunctionalityDefinitionState,
+    FunctionalityListQuery,
     FunctionalityListResult,
     JsonSchema,
     ModelRoute,
@@ -468,7 +469,7 @@ export type ScheduleTriggerDefinition =
           readonly due?: ScheduleHookActionDefinition;
       };
 
-export interface ScheduleStoredDefinition {
+export interface ScheduleTaskFields<On = ScheduleTriggerDefinition> {
     readonly rule: string;
     readonly title?: string;
     readonly description?: string;
@@ -476,13 +477,17 @@ export interface ScheduleStoredDefinition {
     readonly assignee?: string;
     readonly sticky?: boolean;
     readonly catchup?: boolean;
-    readonly on?: ScheduleTriggerDefinition;
+    readonly ephemeral?: boolean;
+    readonly on?: On;
+    readonly [extension: `${string}:${string}`]: unknown;
+}
+
+export interface ScheduleStoredDefinition extends ScheduleTaskFields {
     readonly target?: string;
     readonly prompt?: string;
     readonly persona?: string;
     readonly outputSchema?: JsonSchema;
     readonly run?: readonly ScheduledToolCall[];
-    readonly [extension: `${string}:${string}`]: unknown;
 }
 
 export interface ScheduleOutcomeDetail {
@@ -497,6 +502,7 @@ export interface ScheduleOutcomeDetail {
     readonly exhausted: boolean;
     readonly catchup: boolean;
     readonly sticky: boolean;
+    readonly ephemeral?: boolean;
     readonly lastFiredAt: string | null;
     readonly reviewAt: string | null;
     readonly doneAt: string | null;
@@ -508,6 +514,11 @@ export interface ScheduleOutcomeDetail {
     readonly assignee?: string;
     readonly target?: string;
     readonly persona?: string;
+}
+
+export interface ScheduleListQuery extends FunctionalityListQuery {
+    readonly status?: ScheduleStatus;
+    readonly exhausted?: boolean;
 }
 
 export interface ScheduleDefinitionState extends Omit<FunctionalityDefinitionState, "definition" | "detail"> {

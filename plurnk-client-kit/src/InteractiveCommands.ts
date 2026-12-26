@@ -12,7 +12,11 @@ import {
     MODELS_LIST_FLAGS,
 } from "./CollectionCommand.ts";
 import { CONFIG_SCOPES, CONFIG_SUBCOMMANDS } from "./ConfigAndEntryCommands.ts";
-import { SCHEDULE_ADD_FLAGS } from "./ScheduleCommand.ts";
+import {
+    SCHEDULE_ADD_FLAGS,
+    SCHEDULE_LIST_EXTRA_FLAGS,
+    SCHEDULE_LIST_STATUSES,
+} from "./ScheduleCommand.ts";
 
 export interface InteractiveCommandSpec {
     readonly name: string;
@@ -568,6 +572,11 @@ export const completeInteractiveCommand = (
         return filterPrefix(LIST_STATES, familyListStateMatch[2], () => "definition state", () => true);
     }
 
+    const scheduleListStatusMatch = /^\/schedule\s+(?:list\s+)?(?:.*\s+)?--status(?:\s+|=)([-\w]*)$/u.exec(line);
+    if (scheduleListStatusMatch !== null) {
+        return filterPrefix(SCHEDULE_LIST_STATUSES, scheduleListStatusMatch[1], () => "obligation status", () => true);
+    }
+
     const familyListOriginMatch = /^\/(mcp|skills|personas|members|env|schedule)\s+(?:--scope(?:=|\s+)(?:session|workspace|service)\s+)?(?:list\s+)?(?:.*\s+)?--origin(?:\s+|=)([-\w]*)$/u.exec(line);
     if (familyListOriginMatch !== null) {
         return filterPrefix(LIST_ORIGINS, familyListOriginMatch[2], () => "definition origin", () => true);
@@ -575,12 +584,15 @@ export const completeInteractiveCommand = (
 
     const familyListFlagMatch = /^\/(mcp|skills|personas|members|env|schedule)\s+(?:--scope(?:=|\s+)(?:session|workspace|service)\s+)?list(?:\s+.*)?\s+(--[-\w]*)$/u.exec(line);
     if (familyListFlagMatch !== null) {
-        const descByFlag = new Map(FAMILY_LIST_FLAGS.map((f) => [f.value, f.description]));
+        const flags = familyListFlagMatch[1] === "schedule"
+            ? [...FAMILY_LIST_FLAGS, ...SCHEDULE_LIST_EXTRA_FLAGS]
+            : FAMILY_LIST_FLAGS;
+        const descByFlag = new Map(flags.map((f) => [f.value, f.description]));
         return filterPrefix(
-            FAMILY_LIST_FLAGS.map((f) => f.value),
+            flags.map((f) => f.value),
             familyListFlagMatch[2],
             (v) => descByFlag.get(v) ?? "list option",
-            () => true,
+            (v) => v !== "--exhausted" && v !== "--no-exhausted",
         );
     }
 
@@ -609,7 +621,9 @@ export const completeInteractiveCommand = (
                 && v !== "--catchup"
                 && v !== "--no-catchup"
                 && v !== "--sticky"
-                && v !== "--no-sticky",
+                && v !== "--no-sticky"
+                && v !== "--ephemeral"
+                && v !== "--no-ephemeral",
         );
     }
 

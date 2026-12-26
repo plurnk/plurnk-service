@@ -86,6 +86,7 @@ const ACTION_OUTPUT: JsonSchema = Object.freeze({
         owner: { type: ["string", "null"] },
         assignee: { type: ["string", "null"] },
         sticky: { type: "boolean" },
+        ephemeral: { type: "boolean" },
         loopId: { type: ["integer", "null"] },
         lastFiredAt: { type: ["string", "null"] },
         reviewAt: { type: ["string", "null"] },
@@ -157,7 +158,8 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                     await this.#syncWorkspace(context.workspaceId);
                     const outcome = await this.#functionality.scheduler.runNow(context.workspaceId, alias);
                     const activeRule = this.#functionality.scheduler.rule(context.workspaceId, alias);
-                    const zone = activeRule?.parsed?.zone
+                    const zone = outcome.zone
+                        ?? activeRule?.parsed?.zone
                         ?? await this.#functionality.resolveZone({ workspaceId: context.workspaceId }).catch(() => "UTC");
                     return {
                         alias: outcome.alias,
@@ -173,6 +175,7 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                         ...(outcome.definition.owner === undefined ? {} : { owner: outcome.definition.owner }),
                         ...(outcome.definition.assignee === undefined ? {} : { assignee: outcome.definition.assignee }),
                         ...(outcome.definition.sticky === undefined ? {} : { sticky: outcome.definition.sticky }),
+                        ...(outcome.definition.ephemeral === undefined ? {} : { ephemeral: outcome.definition.ephemeral }),
                         ...(outcome.results === undefined ? {} : { results: outcome.results }),
                     };
                 },
@@ -206,7 +209,8 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                         context,
                     );
                     const activeRule = this.#functionality.scheduler.rule(context.workspaceId, alias);
-                    const zone = activeRule?.parsed?.zone
+                    const zone = entry.zone
+                        ?? activeRule?.parsed?.zone
                         ?? await this.#functionality.resolveZone({ workspaceId: context.workspaceId }).catch(() => "UTC");
                     return {
                         alias,
@@ -222,6 +226,7 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                         ...(entry.definition.owner === undefined ? {} : { owner: entry.definition.owner }),
                         ...(entry.definition.assignee === undefined ? {} : { assignee: entry.definition.assignee }),
                         ...(entry.definition.sticky === undefined ? {} : { sticky: entry.definition.sticky }),
+                        ...(entry.definition.ephemeral === undefined ? {} : { ephemeral: entry.definition.ephemeral }),
                     };
                 },
             });
