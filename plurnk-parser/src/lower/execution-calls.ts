@@ -1,5 +1,6 @@
 import {
     PlurnkParseError,
+    SESSION_NAME,
     isExecutionOp,
     isRecord,
     type ExecStatement,
@@ -16,6 +17,263 @@ import {
 import { parsePath } from "../TargetSyntax.ts";
 import type { LoweringContext } from "./context.ts";
 
+const FUNCTIONALITY_TOOLS: ReadonlySet<string> = new Set([
+    "env", "mcp", "members", "personas", "schedule", "skills",
+]);
+
+const SCHEDULE_DURATION_UNITS: Readonly<Record<string, string>> = {
+    s: "s", sec: "s", secs: "s", second: "s", seconds: "s",
+    m: "m", min: "m", mins: "m", minute: "m", minutes: "m",
+    h: "h", hr: "h", hrs: "h", hour: "h", hours: "h",
+    d: "d", day: "d", days: "d",
+    w: "w", wk: "w", wks: "w", week: "w", weeks: "w",
+};
+
+const SCHEDULE_DURATION_FIELDS: Readonly<Record<string, string>> = {
+    seconds: "s",
+    minutes: "m",
+    hours: "h",
+    days: "d",
+    weeks: "w",
+};
+
+const SCHEDULE_TEMPORAL_KEYS: readonly string[] = [
+    "due", "at", "time", "timestamp", "iso", "date", "when", "rule",
+    "after", "in", "delay", "duration",
+    "seconds", "minutes", "hours", "days", "weeks",
+];
+
+const SCHEDULE_TEMPORAL_KEY_SET: ReadonlySet<string> = new Set(SCHEDULE_TEMPORAL_KEYS);
+
+const coerceDurationOrRuleString = (raw: string, defaultUnit?: string): string | null => {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return null;
+    if (/^\d+$/u.test(trimmed)) {
+        return defaultUnit !== undefined ? `+${trimmed}${defaultUnit}` : null;
+    }
+    const unitMatch = /^\+?(\d+)\s*([A-Za-z]+)$/u.exec(trimmed);
+    if (unitMatch !== null) {
+        const mapped = SCHEDULE_DURATION_UNITS[unitMatch[2].toLowerCase()];
+        if (mapped !== undefined) return `+${unitMatch[1]}${mapped}`;
+    }
+    return trimmed;
+};
+
+const extractTemporalRuleValue = (value: unknown, fieldHint?: string): string | null => {
+    const defaultUnit = fieldHint !== undefined
+        ? (
+            SCHEDULE_DURATION_FIELDS[fieldHint]
+            ?? (fieldHint === "after" || fieldHint === "in" || fieldHint === "delay" || fieldHint === "duration" ? "s" : undefined)
+        )
+        : undefined;
+    if (typeof value === "number" && Number.isFinite(value) && value > 0 && Number.isInteger(value)) {
+        return defaultUnit !== undefined ? `+${String(value)}${defaultUnit}` : null;
+    }
+    if (typeof value === "string") {
+        return coerceDurationOrRuleString(value, defaultUnit);
+    }
+    if (isRecord(value) && value.prompt === undefined && value.run === undefined) {
+        const entries = Object.entries(value).filter(([, v]) => v !== undefined);
+        if (entries.length === 0 || !entries.every(([k]) => SCHEDULE_TEMPORAL_KEY_SET.has(k))) {
+            return null;
+        }
+        for (const [k, v] of entries) {
+            const extracted = extractTemporalRuleValue(v, k);
+            if (extracted !== null) return extracted;
+        }
+    }
+    return null;
+};
+
+const applyModelFunctionalityAction = (
+    toolName: string,
+    out: Record<string, unknown>,
+): void => {
+    if (!FUNCTIONALITY_TOOLS.has(toolName) || typeof out.action !== "string") return;
+    const act = out.action.trim().toLowerCase();
+    switch (act) {
+        case "list":
+        case "get":
+        case "inspect":
+            delete out.action;
+            return;
+        case "status":
+            if (toolName !== "schedule" || out.status === undefined) {
+                delete out.action;
+            }
+            return;
+        case "discover":
+        case "preview":
+            delete out.action;
+            if (out.discover === undefined) out.discover = true;
+            return;
+        case "now":
+        case "time":
+            if (toolName === "schedule") {
+                delete out.action;
+                if (out.discover === undefined) out.discover = true;
+            }
+            return;
+        case "add":
+        case "create":
+        case "set":
+        case "upsert":
+        case "replace":
+        case "update":
+        case "register":
+        case "save":
+            delete out.action;
+            return;
+        case "schedule":
+            if (toolName === "schedule") delete out.action;
+            return;
+        case "enable":
+            delete out.action;
+            if (out.enabled === undefined) out.enabled = true;
+            return;
+        case "disable":
+            delete out.action;
+            if (out.enabled === undefined) out.enabled = false;
+            return;
+        case "remove":
+        case "delete":
+        case "unset":
+            delete out.action;
+            if (out.remove === undefined) out.remove = true;
+            return;
+        case "trigger":
+        case "run":
+        case "fire":
+        case "execute":
+        case "invoke":
+            if (toolName === "schedule") {
+                delete out.action;
+                if (out.run === undefined && out.trigger === undefined) out.trigger = true;
+            }
+            return;
+        case "open":
+        case "reopen":
+        case "review":
+        case "submitted":
+        case "done":
+        case "fail":
+            if (toolName === "schedule" && out.status === undefined && out.prompt === undefined && out.run === undefined) {
+                delete out.action;
+                out.status = act === "reopen" ? "open" : act === "submitted" ? "review" : act;
+            }
+            return;
+        default:
+            return;
+    }
+};
+
+const normalizeBareSessionUri = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed.includes("://") && SESSION_NAME.test(trimmed) && trimmed !== "_plurnk" && trimmed !== "self") {
+        return `session://${trimmed}`;
+    }
+    return raw;
+};
+
+const normalizeModelScheduleObject = (out: Record<string, unknown>): void => {
+    for (const triggerAlias of ["run", "fire", "execute", "invoke"] as const) {
+        if (out[triggerAlias] === true && out.trigger === undefined) {
+            delete out[triggerAlias];
+            out.trigger = true;
+        }
+    }
+    if (isRecord(out.run)) {
+        out.run = [out.run];
+    }
+    const hasRule = typeof out.rule === "string" && out.rule.trim().length > 0;
+    if (!hasRule && out.rule === "") {
+        delete out.rule;
+    }
+    if (isRecord(out.on)) {
+        const nextOn: Record<string, unknown> = { ...out.on };
+        let onChanged = false;
+        for (const tk of SCHEDULE_TEMPORAL_KEYS) {
+            if (nextOn[tk] === undefined) continue;
+            const extracted = extractTemporalRuleValue(nextOn[tk], tk);
+            if (extracted !== null && (out.rule === undefined || out.rule === extracted)) {
+                if (out.rule === undefined) out.rule = extracted;
+                delete nextOn[tk];
+                onChanged = true;
+            }
+        }
+        for (const hookKey of ["review", "done", "fail", "due"] as const) {
+            const hook = nextOn[hookKey];
+            if (isRecord(hook) && typeof hook.target === "string") {
+                const normalizedHookTarget = normalizeBareSessionUri(hook.target);
+                if (normalizedHookTarget !== hook.target) {
+                    nextOn[hookKey] = { ...hook, target: normalizedHookTarget };
+                    onChanged = true;
+                }
+            }
+        }
+        if (onChanged) {
+            if (Object.keys(nextOn).length === 0) {
+                delete out.on;
+            } else {
+                out.on = nextOn;
+            }
+        }
+    }
+    for (const tk of SCHEDULE_TEMPORAL_KEYS) {
+        if (tk === "rule" || out[tk] === undefined) continue;
+        const extracted = extractTemporalRuleValue(out[tk], tk);
+        if (extracted !== null && (out.rule === undefined || out.rule === extracted)) {
+            if (out.rule === undefined) out.rule = extracted;
+            delete out[tk];
+        }
+    }
+    if (typeof out.target === "string") {
+        out.target = normalizeBareSessionUri(out.target);
+    }
+    if (typeof out.target === "string" && /^session:\/\/(?!_plurnk$|self$)[^/]+$/u.test(out.target)) {
+        const targetSessionName = out.target.slice("session://".length);
+        for (const principalKey of ["owner", "assignee"] as const) {
+            const val = out[principalKey];
+            if (typeof val === "string") {
+                const trimmed = val.trim();
+                if (trimmed === targetSessionName || trimmed === "self" || trimmed === "session://self") {
+                    out[principalKey] = out.target;
+                }
+            }
+        }
+    } else if (
+        out.target === undefined
+        && typeof out.prompt === "string"
+        && out.prompt.trim().length > 0
+        && typeof out.owner === "string"
+    ) {
+        const trimmedOwner = out.owner.trim();
+        if (/^session:\/\/(?!_plurnk$|self$)[^/]+$/u.test(trimmedOwner)) {
+            out.target = trimmedOwner;
+        }
+    }
+    if (
+        out.alias === undefined
+        && typeof out.title === "string"
+        && out.discover === undefined
+        && out.remove === undefined
+        && out.enabled === undefined
+        && out.trigger === undefined
+        && out.status === undefined
+    ) {
+        const slug = out.title
+            .trim()
+            .toLowerCase()
+            .replaceAll(/[^a-z0-9]+/gu, "-")
+            .replaceAll(/^-+|-+$/gu, "")
+            .slice(0, 63)
+            .replaceAll(/-+$/gu, "");
+        if (slug.length > 0) {
+            out.alias = slug;
+        }
+    }
+};
+
 const normalizePlurnkToolObject = (
     toolName: string,
     input: Record<string, unknown>,
@@ -31,7 +289,7 @@ const normalizePlurnkToolObject = (
         keyMap.is_multi_select = "multi";
         keyMap.requestedSchema = "schema";
     } else if (toolName === "env" || toolName === "mcp" || toolName === "personas" || toolName === "schedule" || toolName === "skills") {
-        for (const k of ["alias", "key", "server", "id"]) keyMap[k] = "name";
+        for (const k of ["name", "key", "server", "id"]) keyMap[k] = "alias";
         if (toolName === "env") {
             keyMap.environment = "env";
         } else if (toolName === "personas") {
@@ -55,6 +313,7 @@ const normalizePlurnkToolObject = (
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(input)) {
         if (v === undefined) continue;
+        if (modelTier && FUNCTIONALITY_TOOLS.has(toolName) && k === "discover" && v === false) continue;
         const normalizedVal = modelTier && toolName === "schedule" && k === "status" && v === "submitted"
             ? "review"
             : v;
@@ -63,6 +322,12 @@ const normalizePlurnkToolObject = (
             out[mapped] = normalizedVal;
         } else {
             out[k] = normalizedVal;
+        }
+    }
+    if (modelTier) {
+        applyModelFunctionalityAction(toolName, out);
+        if (toolName === "schedule") {
+            normalizeModelScheduleObject(out);
         }
     }
     return out;

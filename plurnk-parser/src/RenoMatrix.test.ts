@@ -1014,7 +1014,7 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                 expectedStatement: 'plurnk.mcp({"query":"auditor_peer"}) // inspect peer',
             },
             {
-                label: "peer MCP server .mcp({ enabled: false }) mutation normalizes to plurnk.mcp({ enabled: false, name: <server> })",
+                label: "peer MCP server .mcp({ enabled: false }) mutation normalizes to plurnk.mcp({ enabled: false, alias: <server> })",
                 server: "auditor_peer",
                 tool: "mcp",
                 arguments: { enabled: false },
@@ -1022,9 +1022,9 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                     server: "plurnk",
                     tool: "mcp",
                     aside: "inspect peer",
-                    arguments: { enabled: false, name: "auditor_peer" },
+                    arguments: { enabled: false, alias: "auditor_peer" },
                 },
-                expectedStatement: 'plurnk.mcp({"enabled":false,"name":"auditor_peer"}) // inspect peer',
+                expectedStatement: 'plurnk.mcp({"enabled":false,"alias":"auditor_peer"}) // inspect peer',
             },
             {
                 label: "N-tool peer MCP server .describe({}) normalizes to plurnk.read(mcp:///<server>.md)",

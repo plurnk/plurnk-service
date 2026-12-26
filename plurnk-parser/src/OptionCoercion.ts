@@ -198,6 +198,8 @@ export const MODEL_IGNORED_OPTION_KEYS: ReadonlySet<string> = new Set([
     "max_lines",
     "timeoutMs",
     "timeout_ms",
+    "yieldTimeMs",
+    "yield_time_ms",
 ]);
 
 const isBlankOption = (value: unknown): boolean =>

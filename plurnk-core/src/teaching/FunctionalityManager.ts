@@ -17,6 +17,7 @@ import type {
 import type { FunctionalityDiscovery } from "@plurnk/plurnk-modules";
 import { OutputScheme, type SchemeManifest } from "@plurnk/plurnk-schemes";
 import { Problems, isRecord, type JsonSchema } from "@plurnk/plurnk-contracts";
+import { PlurnkParser } from "@plurnk/plurnk-parser";
 import ErrorDetail from "../sql/ErrorDetail.ts";
 import type ExecutorRegistry from "../schemes/ExecutorRegistry.ts";
 import type { RuntimeRegistryRegistration } from "../schemes/ExecutorRegistry.ts";
@@ -662,6 +663,84 @@ export default class FunctionalityManager extends BaseExecutor {
         return null;
     }
 
+    static #knownParserFamilies: ReadonlySet<string> = new Set([
+        "env", "mcp", "members", "personas", "schedule", "skills",
+    ]);
+
+    static #isSelfSessionAlias(raw: unknown, callingSessionName: string | null): boolean {
+        if (typeof raw !== "string") return false;
+        const trimmed = raw.trim();
+        return trimmed === "self"
+            || trimmed === "session://self"
+            || (callingSessionName !== null && trimmed === callingSessionName);
+    }
+
+    static #needsScheduleSessionContext(normalized: Readonly<Record<string, unknown>>): boolean {
+        const checkSelf = (v: unknown) =>
+            typeof v === "string" && (v.trim() === "self" || v.trim() === "session://self" || !v.trim().includes("://"));
+        if (checkSelf(normalized.target) || checkSelf(normalized.owner) || checkSelf(normalized.assignee)) return true;
+        if (
+            normalized.target === undefined
+            && typeof normalized.prompt === "string"
+            && normalized.prompt.trim().length > 0
+            && normalized.discover === undefined
+            && normalized.remove === undefined
+            && normalized.enabled === undefined
+            && normalized.trigger === undefined
+            && normalized.status === undefined
+        ) {
+            return true;
+        }
+        if (isRecord(normalized.on)) {
+            for (const hookKey of ["review", "done", "fail", "due"] as const) {
+                const hook = normalized.on[hookKey];
+                if (isRecord(hook) && checkSelf(hook.target)) return true;
+            }
+        }
+        return false;
+    }
+
+    static #applyScheduleSessionContext(
+        normalized: Record<string, unknown>,
+        callingSessionName: string | null,
+    ): Record<string, unknown> {
+        if (callingSessionName === null || callingSessionName === "_plurnk") return normalized;
+        const selfUri = `session://${callingSessionName}`;
+        const out: Record<string, unknown> = { ...normalized };
+        if (FunctionalityManager.#isSelfSessionAlias(out.target, callingSessionName)) {
+            out.target = selfUri;
+        } else if (
+            out.target === undefined
+            && typeof out.prompt === "string"
+            && out.prompt.trim().length > 0
+            && out.discover === undefined
+            && out.remove === undefined
+            && out.enabled === undefined
+            && out.trigger === undefined
+            && out.status === undefined
+        ) {
+            out.target = selfUri;
+        }
+        for (const pKey of ["owner", "assignee"] as const) {
+            if (FunctionalityManager.#isSelfSessionAlias(out[pKey], callingSessionName)) {
+                out[pKey] = selfUri;
+            }
+        }
+        if (isRecord(out.on)) {
+            const nextOn: Record<string, unknown> = { ...out.on };
+            let changed = false;
+            for (const hookKey of ["review", "done", "fail", "due"] as const) {
+                const hook = nextOn[hookKey];
+                if (isRecord(hook) && FunctionalityManager.#isSelfSessionAlias(hook.target, callingSessionName)) {
+                    nextOn[hookKey] = { ...hook, target: selfUri };
+                    changed = true;
+                }
+            }
+            if (changed) out.on = nextOn;
+        }
+        return out;
+    }
+
     static #normalizeFamilyInput(
         entry: FunctionalityFamilyEntry,
         rawParsed: Record<string, unknown>,
@@ -676,64 +755,46 @@ export default class FunctionalityManager extends BaseExecutor {
                     return { ...nested, ...top };
                 })()
                 : rawParsed;
-        const keyMap: Record<string, string> = {};
+        const lowered = FunctionalityManager.#knownParserFamilies.has(entry.family)
+            ? PlurnkParser.lowerToolCall("plurnk", entry.family, flattenedInput, { tier: "model" })
+            : null;
+        const loweredStmt = lowered !== null && lowered.items.length === 1 && lowered.items[0]?.kind === "statement"
+            ? lowered.items[0].statement
+            : null;
+        const baseInput: Record<string, unknown> =
+            loweredStmt !== null
+            && "runtime" in loweredStmt
+            && loweredStmt.runtime === "plurnk"
+            && loweredStmt.target?.raw === entry.family
+                ? PlurnkParser.toMcpCall(loweredStmt).arguments
+                : flattenedInput;
         if (entry.family === "members") {
-            const isSingleTargetOp = Object.hasOwn(flattenedInput, "remove") || Object.hasOwn(flattenedInput, "enabled");
+            const isSingleTargetOp = Object.hasOwn(baseInput, "remove") || Object.hasOwn(baseInput, "enabled");
             const targetKey = isSingleTargetOp ? "file" : "files";
-            for (const k of ["path", "paths", "files", "file", "glob", "name", "alias"]) keyMap[k] = targetKey;
-        } else {
-            for (const k of ["name", "key", "server", "id"]) keyMap[k] = "alias";
-            if (entry.family === "env") {
-                keyMap.environment = "env";
-            } else if (entry.family === "personas") {
-                keyMap.text = "body";
-                keyMap.instructions = "body";
-            } else if (entry.family === "schedule") {
-                keyMap.text = "prompt";
-                keyMap.message = "prompt";
-                keyMap.note = "description";
-                keyMap.summary = "title";
-            } else if (entry.family === "skills") {
-                keyMap.path = "source";
-                keyMap.file = "source";
-                keyMap.dir = "source";
-            }
-        }
-        const out: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(flattenedInput)) {
-            if (v === undefined) continue;
-            if (k === "discover" && v === false) continue;
-            if (
-                entry.family === "schedule"
-                && (k === "run" || k === "fire" || k === "execute" || k === "invoke")
-                && v === true
-                && !Object.hasOwn(flattenedInput, "trigger")
-                && !Object.hasOwn(out, "trigger")
-            ) {
-                out.trigger = true;
-                continue;
-            }
-            if (entry.family === "schedule" && k === "run" && isRecord(v)) {
-                out.run = [v];
-                continue;
-            }
-            if (entry.family === "schedule" && k === "status" && v === "submitted") {
-                out.status = "review";
-                continue;
-            }
-            const mapped = keyMap[k];
-            if (mapped !== undefined && !Object.hasOwn(flattenedInput, mapped) && !Object.hasOwn(out, mapped)) {
-                if (entry.family === "members" && mapped === "files" && typeof v === "string") {
+            const out: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(baseInput)) {
+                if (v === undefined || (k === "discover" && v === false)) continue;
+                const mapped = ["path", "paths", "files", "file", "glob", "name", "alias"].includes(k) ? targetKey : undefined;
+                if (mapped !== undefined && !Object.hasOwn(baseInput, mapped) && !Object.hasOwn(out, mapped)) {
+                    if (mapped === "files" && typeof v === "string") out.files = [v];
+                    else if (mapped === "file" && Array.isArray(v) && v.length === 1 && typeof v[0] === "string") out.file = v[0];
+                    else out[mapped] = v;
+                } else if (k === "files" && typeof v === "string") {
                     out.files = [v];
-                } else if (entry.family === "members" && mapped === "file" && Array.isArray(v) && v.length === 1 && typeof v[0] === "string") {
+                } else if (k === "file" && Array.isArray(v) && v.length === 1 && typeof v[0] === "string") {
                     out.file = v[0];
                 } else {
-                    out[mapped] = v;
+                    out[k] = v;
                 }
-            } else if (entry.family === "members" && k === "files" && typeof v === "string") {
-                out.files = [v];
-            } else if (entry.family === "members" && k === "file" && Array.isArray(v) && v.length === 1 && typeof v[0] === "string") {
-                out.file = v[0];
+            }
+            return out;
+        }
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(baseInput)) {
+            if (v === undefined || (k === "discover" && v === false)) continue;
+            const mapped = ["name", "key", "server", "id"].includes(k) ? "alias" : undefined;
+            if (mapped !== undefined && !Object.hasOwn(baseInput, mapped) && !Object.hasOwn(out, mapped)) {
+                out[mapped] = v;
             } else {
                 out[k] = v;
             }
@@ -949,9 +1010,22 @@ export default class FunctionalityManager extends BaseExecutor {
             parsedBody = parsed;
         }
         if (entry.family === "schedule" && parsedBody !== null) {
+            let preNormalized = FunctionalityManager.#normalizeFamilyInput(entry, parsedBody);
+            if (
+                this.#sessionId !== undefined
+                && this.#writer !== "client"
+                && FunctionalityManager.#needsScheduleSessionContext(preNormalized)
+            ) {
+                const callingSessionName = await this.#coordinator.resolveCallingSessionName(
+                    this.#workspaceId,
+                    this.#sessionId,
+                );
+                preNormalized = FunctionalityManager.#applyScheduleSessionContext(preNormalized, callingSessionName);
+                parsedBody = preNormalized;
+            }
             const normalized = FunctionalityManager.#normalizeNonListScope(
                 entry,
-                FunctionalityManager.#normalizeFamilyInput(entry, parsedBody),
+                preNormalized,
             );
             const isTrigger = FunctionalityManager.#isScheduleTrigger(entry, normalized);
             const isStatusUpdate = FunctionalityManager.#isScheduleStatus(entry, normalized);

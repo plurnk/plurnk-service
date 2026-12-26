@@ -812,7 +812,7 @@ export const createCallDispatcher = (
                             if (firstObj.discover === undefined) {
                                 if (hasServerMutationKey) {
                                     if (["name", "alias", "server", "id", "key"].every((k) => firstObj[k] === undefined)) {
-                                        firstObj.name = resolvedExternal;
+                                        firstObj.alias = resolvedExternal;
                                     }
                                 } else if (firstObj.query === undefined) {
                                     firstObj.query = resolvedExternal;
