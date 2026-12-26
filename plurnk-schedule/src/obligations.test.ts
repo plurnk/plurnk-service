@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as nextTick } from "node:timers/promises";
 import {
+    isRecord,
     toDaemonNotification,
     type ApplicationActionContext,
     type ApplicationEventHandler,
@@ -1500,4 +1501,176 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-delivery} exhausted tr
     );
     assert.equal((day2Outcomes.get("today-assignment") as { detail: { exhausted: boolean } }).detail.exhausted, true);
     assert.equal((day2Outcomes.get("sticky-assignment") as { detail: { exhausted: boolean } }).detail.exhausted, false);
+});
+
+test("{§schedule-ledger} {§schedule-triggers} overdue sticky+ephemeral VALUE=DATE obligations retire at completion-day midnight in rule zone, reopen disarms expiry, agentic on.done hooks hold retirement until loop/terminated, and ACTION_OUTPUT projects exhausted (#1810)", async (t) => {
+    const h = await createHarness();
+    t.after(() => h.mod.stop());
+
+    // 1. Overdue `sticky: true, ephemeral: true` `VALUE=DATE` in `America/Indiana/Indianapolis` (UTC-5):
+    // Scheduled for `2026-12-21`, carried forward uncompleted to `2026-12-22`, and completed at 21:30 EST (`2026-12-23T02:30:00Z`, already next day in UTC!).
+    await h.upsert("sticky-ephemeral-indy", {
+        rule: "2026-12-21[America/Indiana/Indianapolis]",
+        title: "History Essay",
+        sticky: true,
+        ephemeral: true,
+    });
+
+    await h.time.advance(Date.UTC(2026, 11, 23, 2, 30, 0)); // 2026-12-22T21:30:00-05:00
+    await flush();
+
+    const overdueDoneOut = await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "sticky-ephemeral-indy", status: "done" },
+        { scope: "workspace", workspaceId: 1 },
+    );
+    await flush();
+    assert.ok(isRecord(overdueDoneOut));
+    assert.equal(overdueDoneOut.status, "done");
+    assert.equal(overdueDoneOut.occurrence, "2026-12-21", "sticky preserves the fulfilled overdue scheduled date");
+    assert.equal(overdueDoneOut.exhausted, true, "ACTION_OUTPUT projects exhausted=true once settled done");
+    assert.equal(
+        h.defs.has("sticky-ephemeral-indy"),
+        true,
+        "overdue sticky+ephemeral VALUE=DATE stays visible on Today's board until local completion-day midnight",
+    );
+
+    // Uncompleting (`done -> open`) at 22:00 EST (`03:00Z`) disarms the midnight expiry timer!
+    await h.time.advance(Date.UTC(2026, 11, 23, 3, 0, 0));
+    const reopenedOut = await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "sticky-ephemeral-indy", status: "open" },
+        { scope: "workspace", workspaceId: 1 },
+    );
+    await flush();
+    assert.ok(isRecord(reopenedOut));
+    assert.equal(reopenedOut.status, "open");
+    assert.equal(reopenedOut.exhausted, false, "reopened overdue sticky obligation is active again");
+
+    // Cross local Indianapolis midnight (`2026-12-23T05:00:00Z`): reopened sticky obligation must NOT retire!
+    await h.time.advance(Date.UTC(2026, 11, 23, 5, 0, 0));
+    await flush();
+    assert.equal(h.defs.has("sticky-ephemeral-indy"), true, "reopened sticky+ephemeral obligation survives midnight");
+
+    // Complete again on `2026-12-23` at 14:00 EST (`2026-12-23T19:00:00Z`): stays done through evening, retires at `2026-12-24T05:00:00Z`!
+    await h.time.advance(Date.UTC(2026, 11, 23, 19, 0, 0));
+    await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "sticky-ephemeral-indy", status: "done" },
+        { scope: "workspace", workspaceId: 1 },
+    );
+    await flush();
+    assert.equal(h.defs.has("sticky-ephemeral-indy"), true, "retained throughout 2026-12-23 in America/Indiana/Indianapolis");
+
+    await h.time.advance(Date.UTC(2026, 11, 24, 4, 59, 59));
+    await flush();
+    assert.equal(h.defs.has("sticky-ephemeral-indy"), true, "still retained 1s before local midnight");
+
+    await h.time.advance(Date.UTC(2026, 11, 24, 5, 0, 0)); // 2026-12-24T00:00:00-05:00
+    await flush();
+    assert.equal(h.defs.has("sticky-ephemeral-indy"), false, "retired cleanly at completion-day local midnight");
+
+    // 2. Overdue `sticky: true` wall-clock obligation (`allDay: false`) remains `exhausted: false` while `open` or `review`, and `true` once `done`.
+    await h.upsert("sticky-wallclock", {
+        rule: "2026-12-24T09:00:00Z",
+        title: "Morning Check-in",
+        sticky: true,
+    });
+    await h.time.advance(Date.UTC(2026, 11, 24, 10, 0, 0));
+    await flush();
+    const stickyWallDef = h.defs.get("sticky-wallclock");
+    assert.ok(stickyWallDef !== undefined);
+    const stickyWallOpen = (await h.mod.functionality.coldOutcomes(
+        new Map([["sticky-wallclock", { definition: stickyWallDef }]]),
+        { workspaceId: 1 },
+    )).get("sticky-wallclock");
+    assert.ok(stickyWallOpen !== undefined && "detail" in stickyWallOpen && isRecord(stickyWallOpen.detail));
+    assert.equal(stickyWallOpen.detail.exhausted, false, "overdue sticky wall-clock obligation is not exhausted while open");
+
+    const stickyWallReview = await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "sticky-wallclock", status: "review" },
+        { scope: "workspace", workspaceId: 1 },
+    );
+    assert.ok(isRecord(stickyWallReview));
+    assert.equal(stickyWallReview.exhausted, false, "obligation in review is not exhausted");
+
+    const stickyWallDone = await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "sticky-wallclock", status: "done" },
+        { scope: "workspace", workspaceId: 1 },
+    );
+    assert.ok(isRecord(stickyWallDone));
+    assert.equal(stickyWallDone.exhausted, true, "settled sticky wall-clock obligation is exhausted");
+
+    // 3. Agentic `on.done` prompt hook on `ephemeral: true` defers retirement until the hook loop terminates.
+    await h.upsert("ephemeral-agentic-hook", {
+        rule: "once",
+        title: "Capstone Presentation",
+        ephemeral: true,
+        on: {
+            done: {
+                target: "session://coach",
+                prompt: "Inspect schedule:///rules/ephemeral-agentic-hook and congratulate the student.",
+            },
+        },
+    });
+    const loopsBeforeHook = h.loopRuns.length;
+    await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "ephemeral-agentic-hook", status: "done" },
+        { scope: "workspace", workspaceId: 1 },
+    );
+    await flush();
+    assert.equal(h.loopRuns.length, loopsBeforeHook + 1);
+    assert.equal(
+        h.defs.has("ephemeral-agentic-hook"),
+        true,
+        "ephemeral obligation remains readable while its on.done prompt loop is in flight",
+    );
+    const hookLoop = h.loopRuns.find((l) => l.source === "schedule:///rules/ephemeral-agentic-hook#done");
+    assert.ok(hookLoop !== undefined);
+    h.emitEvent(1, "loop/terminated", {
+        sessionId: 1,
+        loopId: hookLoop.loopId,
+        loopSeq: 1,
+        turnIds: [1],
+        attributions: [],
+        terminatedAt: h.time.now,
+        usage: {
+            accounting: { requests: [], usage: null, knownUsage: null, costUsd: null, knownCostUsd: null },
+            curationWeight: null,
+            curationBudget: null,
+            contextTokens: null,
+            contextCapacity: null,
+            meta: {},
+        },
+        hitMaxTurns: false,
+        result: { status: 200 },
+    });
+    await flush();
+    assert.equal(h.defs.has("ephemeral-agentic-hook"), false, "retired once the on.done prompt loop terminates");
+
+    // 4. Event-triggered `VALUE=DATE` `ephemeral: true` rule arms its midnight `"expiry"` timer upon terminal fire.
+    await h.upsert("ephemeral-event-allday", {
+        rule: "2026-12-24",
+        ephemeral: true,
+        on: "workspace:///homework/*",
+        run: [{ server: "plurnk", tool: "note", arguments: { text: "graded" } }],
+    });
+    await h.time.advance(Date.UTC(2026, 11, 24, 12, 0, 0));
+    h.emitEvent(1, "workspace/entry-changed", {
+        workspaceId: 1,
+        target: "workspace:///homework/essay.md",
+        source: "client",
+        event: "write",
+        revision: "r1",
+    });
+    await flush();
+    assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "ephemeral-event-allday")?.status, "done");
+    assert.equal(h.defs.has("ephemeral-event-allday"), true, "event-triggered VALUE=DATE retained until midnight");
+
+    await h.time.advance(Date.UTC(2026, 11, 25, 0, 0, 0));
+    await flush();
+    assert.equal(h.defs.has("ephemeral-event-allday"), false, "event-triggered VALUE=DATE retired at midnight");
 });

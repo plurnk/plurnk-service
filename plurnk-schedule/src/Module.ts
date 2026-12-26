@@ -10,13 +10,19 @@ import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import type { DaemonModule, FunctionalitySeam, ModuleQuiescence } from "@plurnk/plurnk-modules";
 import type { RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
+import {
+    isDeclarativeDefinition,
+    isTriggerMap,
+    isUntimedRule,
+} from "./definition.ts";
 import ScheduleFunctionality, {
     ScheduleFunctionalityError,
     assertStatusTransitionAllowed,
     type EnvironmentSeam,
     type ScheduleFunctionalityOptions,
 } from "./Functionality.ts";
-import type { ScheduleStatus } from "./Scheduler.ts";
+import { defaultCatchup, parseRule } from "./rules.ts";
+import { isScheduleExhausted, type ScheduleStatus } from "./Scheduler.ts";
 import { isoString, zoned } from "./temporal.ts";
 
 type SetupSeam = EnvironmentSeam & FunctionalitySeam<never, RuntimeSchemeFacet>;
@@ -81,6 +87,7 @@ const ACTION_OUTPUT: JsonSchema = Object.freeze({
         alias: { type: "string", minLength: 1 },
         status: { type: "string", enum: ["open", "review", "done", "fail"] },
         occurrence: { type: ["string", "null"] },
+        exhausted: { type: "boolean" },
         title: { type: ["string", "null"] },
         description: { type: ["string", "null"] },
         owner: { type: ["string", "null"] },
@@ -161,10 +168,22 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                     const zone = outcome.zone
                         ?? activeRule?.parsed?.zone
                         ?? await this.#functionality.resolveZone({ workspaceId: context.workspaceId }).catch(() => "UTC");
+                    const parsed = activeRule?.parsed
+                        ?? (isUntimedRule(outcome.definition.rule) ? null : parseRule(outcome.definition.rule));
+                    const nowMs = this.#functionality.scheduler.now();
+                    const exhausted = isScheduleExhausted({
+                        definition: outcome.definition,
+                        parsed,
+                        status: outcome.status,
+                        occurrence: outcome.occurrence,
+                        cursorMs: outcome.lastFiredAt,
+                        nowMs,
+                    });
                     return {
                         alias: outcome.alias,
                         status: outcome.status,
                         occurrence: outcome.occurrence,
+                        exhausted,
                         loopId: outcome.loopId,
                         lastFiredAt: isoString(zoned(outcome.lastFiredAt, zone)),
                         reviewAt: outcome.reviewAt === null ? null : isoString(zoned(outcome.reviewAt, zone)),
@@ -212,10 +231,28 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                     const zone = entry.zone
                         ?? activeRule?.parsed?.zone
                         ?? await this.#functionality.resolveZone({ workspaceId: context.workspaceId }).catch(() => "UTC");
+                    const parsed = activeRule?.parsed
+                        ?? (isUntimedRule(entry.definition.rule) ? null : parseRule(entry.definition.rule));
+                    const nowMs = this.#functionality.scheduler.now();
+                    const pureDeclarative = isDeclarativeDefinition(entry.definition)
+                        && !(isTriggerMap(entry.definition.on) && entry.definition.on.due !== undefined);
+                    const catchup = entry.definition.catchup ?? defaultCatchup(parsed);
+                    const cursorMs = !pureDeclarative && catchup
+                        ? (entry.lastFiredAt ?? entry.createdAt)
+                        : nowMs;
+                    const exhausted = isScheduleExhausted({
+                        definition: entry.definition,
+                        parsed,
+                        status: entry.status,
+                        occurrence: entry.occurrence,
+                        cursorMs,
+                        nowMs,
+                    });
                     return {
                         alias,
                         status: entry.status,
                         occurrence: entry.occurrence,
+                        exhausted,
                         loopId: entry.loopId,
                         lastFiredAt: entry.lastFiredAt === null ? null : isoString(zoned(entry.lastFiredAt, zone)),
                         reviewAt: entry.reviewAt === null ? null : isoString(zoned(entry.reviewAt, zone)),
