@@ -16,6 +16,7 @@ import {
     isSessionCapabilitySubset,
     parseExteriorActor,
     sanitizeActorHandle,
+    sessionAllowsEntries,
     sessionAllowsFiles,
     type ApplicationLoopProjection,
     type ApplicationMessage,
@@ -242,6 +243,7 @@ const validateAndPrepareAttachments = async (args: {
     readonly workspaceId: number;
     readonly capabilityScope: SessionCapabilityScope;
     readonly hasFilesReadAccess: boolean;
+    readonly hasEntriesReadAccess: boolean;
     readonly rawAttachments: unknown;
 }): Promise<
     | {
@@ -251,7 +253,7 @@ const validateAndPrepareAttachments = async (args: {
       }
     | { readonly ok: false; readonly message: string }
 > => {
-    const { seam, workspaceId, capabilityScope, hasFilesReadAccess, rawAttachments } = args;
+    const { seam, workspaceId, capabilityScope, hasFilesReadAccess, hasEntriesReadAccess, rawAttachments } = args;
     if (rawAttachments === undefined) {
         return { ok: true, attachments: [], openPaths: [] };
     }
@@ -260,6 +262,7 @@ const validateAndPrepareAttachments = async (args: {
     }
 
     const canReadFiles = hasFilesReadAccess && sessionAllowsFiles(capabilityScope, "read");
+    const canReadEntries = hasEntriesReadAccess && sessionAllowsEntries(capabilityScope, "read");
     const attachments: MessageResource[] = [];
     const openPaths: string[] = [];
 
@@ -305,16 +308,16 @@ const validateAndPrepareAttachments = async (args: {
                         message: `Invalid workspace:/// attachment URI '${item}'. (attachment-invalid)`,
                     };
                 }
-                if (!canReadFiles) {
+                if (!canReadEntries) {
                     return {
                         ok: false,
-                        message: `Attachment '${item}' requires 'files:read' capability scope. (insufficient-scope)`,
+                        message: `Attachment '${item}' requires 'entries:read' or 'files:read' capability scope. (insufficient-scope)`,
                     };
                 }
                 const read = await seam.readEntry({ workspaceId, target: wsTarget });
                 if (read.entry === null) {
                     const relFallback = wsTarget.slice("workspace:///".length);
-                    if (typeof seam.openWorkspaceFileDownload === "function") {
+                    if (canReadFiles && typeof seam.openWorkspaceFileDownload === "function") {
                         try {
                             const dl = await seam.openWorkspaceFileDownload({ workspaceId, path: relFallback });
                             dl.openStream().destroy();
@@ -1175,6 +1178,7 @@ export const prepareMcpSend = async (args: {
             workspaceId,
             capabilityScope,
             hasFilesReadAccess: target.hasFilesReadAccess,
+            hasEntriesReadAccess: target.hasEntriesReadAccess,
             rawAttachments: rawArgs.attachments,
         });
         if (!preparedAttachments.ok) {
@@ -1311,6 +1315,7 @@ export const prepareMcpSend = async (args: {
                 isPinnedSession: target.isPinnedSession,
                 hasSessionAccess: target.hasSessionAccess,
                 hasFilesReadAccess: target.hasFilesReadAccess,
+                hasEntriesReadAccess: target.hasEntriesReadAccess,
                 isFullWorkspaceAuthority: target.isFullWorkspaceAuthority,
                 hasGlobalCreateAuthority: target.hasGlobalCreateAuthority,
                 capabilityScope,

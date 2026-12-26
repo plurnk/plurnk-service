@@ -121,6 +121,7 @@ import SchemeRegistry from "../schemes/SchemeRegistry.ts";
 import ServiceUpdater from "./ServiceUpdater.ts";
 import type StopDeadline from "../loop/StopDeadline.ts";
 import { readInstructionsSystem } from "../teaching/teaching-corpus.ts";
+import ConfigPolicy from "../config/ConfigPolicy.ts";
 import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 import WorkspaceGate from "../session/WorkspaceGate.ts";
 import Exec from "../schemes/Exec.ts";
@@ -741,6 +742,16 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             },
             onServiceConfigChanged: () => this.reloadEnvironmentNow({ force: true, hydrateServiceConfig: false, broadcastReload: false }),
             onConfigChanged: (event) => {
+                if (
+                    event.scope === "workspace"
+                    && event.key === "PLURNK_SERVICE_ROOTS"
+                    && event.workspaceId !== null
+                    && this.isWorkspaceResident(event.workspaceId)
+                ) {
+                    void this.#functionality
+                        .refreshAllIfChanged({ workspaceId: event.workspaceId }, { gate: "try" })
+                        .catch(() => {});
+                }
                 this.#notifications.broadcast(
                     event.workspaceId === null ? "all" : { workspaceId: event.workspaceId },
                     "config/changed",
@@ -1551,6 +1562,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         readonly query?: string;
         readonly offset?: number;
         readonly limit?: number;
+        readonly isFullWorkspaceAuthority?: boolean;
     }): Promise<WorkspaceFilesListResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.list", "workspaceId", args.workspaceId);
@@ -1562,11 +1574,16 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     readWorkspaceFile(args: {
         readonly workspaceId: number;
         readonly path: string;
+        readonly isFullWorkspaceAuthority?: boolean;
     }): Promise<WorkspaceFileReadResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.read", "workspaceId", args.workspaceId);
         return this.#workspaceFileRooms.withWorkspaceFlush(workspaceId, () =>
-            this.#workspaceFiles.read({ workspaceId, path: args.path }),
+            this.#workspaceFiles.read({
+                workspaceId,
+                path: args.path,
+                ...(args.isFullWorkspaceAuthority === undefined ? {} : { isFullWorkspaceAuthority: args.isFullWorkspaceAuthority }),
+            }),
         );
     }
 
@@ -1589,6 +1606,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         readonly to: string;
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly actor?: string;
+        readonly isFullWorkspaceAuthority?: boolean;
     }): Promise<WorkspaceFileMoveResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.move", "workspaceId", args.workspaceId);
@@ -1607,6 +1625,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         readonly path: string;
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly actor?: string;
+        readonly isFullWorkspaceAuthority?: boolean;
     }): Promise<WorkspaceFileDeleteResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.delete", "workspaceId", args.workspaceId);
@@ -1649,6 +1668,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         readonly path: string;
         readonly actor?: string;
         readonly authenticated?: boolean;
+        readonly isFullWorkspaceAuthority?: boolean;
         readonly peer: WorkspaceFileLivePeer;
     }): Promise<WorkspaceFileLiveSession> {
         this.#syncEnvironment();
@@ -1659,6 +1679,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             path: args.path,
             ...(actor === undefined ? {} : { actor }),
             ...(args.authenticated !== undefined ? { authenticated: args.authenticated } : {}),
+            ...(args.isFullWorkspaceAuthority !== undefined
+                ? { isFullWorkspaceAuthority: args.isFullWorkspaceAuthority }
+                : {}),
             peer: args.peer,
         });
     }
@@ -1878,6 +1901,27 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     readSessionEnvironment(workspaceId: number, sessionId: number): Promise<(ambient?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv> {
         return readSessionEnvironmentSnapshot(this.#db, this.#hostPaths, this.#places, workspaceId, sessionId);
+    }
+
+    async readWorkspaceConfigKey(
+        workspaceId: number,
+        key: string,
+        baseEnv?: NodeJS.ProcessEnv,
+    ): Promise<string | undefined> {
+        this.#syncEnvironment();
+        const base =
+            baseEnv === undefined || baseEnv === process.env
+                ? process.env
+                : { ...process.env, ...baseEnv };
+        if (ExecEnv.isRuntimeSecretKey(key) || ExecEnv.providerCredentialNames(base).has(key)) {
+            return undefined;
+        }
+        const outer = base[key];
+        if (ConfigPolicy.isHostOnly(key)) return outer;
+        if (!ConfigPolicy.isWorkspaceKey(key, base)) return outer;
+        const inner = await WorkspaceConfig.readRawKey(this.#db, workspaceId, key);
+        if (inner === undefined) return outer;
+        return ConfigPolicy.composeCeiling(key, outer, inner);
     }
 
     readServiceModuleState(namespaceOwner: string): Promise<unknown> {

@@ -246,7 +246,9 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                         session: {
                             id: bound.sessionId,
                             name: bound.sessionName,
+                            persona: bound.persona ?? null,
                             capabilityScope: bound.capabilityScope,
+                            visibility: bound.visibility,
                         },
                         status: {
                             model: modelInfo.model,
@@ -869,6 +871,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                         session: {
                             id: bound.sessionId,
                             name: bound.sessionName,
+                            persona: bound.persona ?? null,
                             capabilityScope: bound.capabilityScope,
                             visibility: bound.visibility,
                         },

@@ -14,6 +14,7 @@ import {
     Problems,
     isRecord,
     isSessionCapabilitySubset,
+    sessionAllowsEntries,
     sessionAllowsFiles,
     type ClientEntryChannel,
     type EntryReadResult,
@@ -65,7 +66,7 @@ const isSubscribableMcpResourceUri = (uri: string, target: McpRouteTarget): bool
     if (target.isPinnedSession && /^log:\/\/\/\d+\/\d+\/\d+\/[^/]+$/u.test(uri)) {
         return true;
     }
-    if (target.hasFilesReadAccess && uri.startsWith("workspace:///") && uri.length > "workspace:///".length) {
+    if (target.hasEntriesReadAccess && uri.startsWith("workspace:///") && uri.length > "workspace:///".length) {
         return true;
     }
     if (uri.startsWith("skill://") && uri.length > "skill://".length) {
@@ -124,11 +125,11 @@ export const registerMcpResources = (args: {
             : "";
         if (
             rawUri.startsWith("workspace:///") &&
-            (!target.hasFilesReadAccess || !sessionAllowsFiles(capabilityScope, "read"))
+            (!target.hasEntriesReadAccess || !sessionAllowsEntries(capabilityScope, "read"))
         ) {
             throw new ProtocolError(
                 ProtocolErrorCode.InvalidParams,
-                "Session capability scope does not grant 'files:read'.",
+                "Session capability scope does not grant 'entries:read' or 'files:read'.",
                 { uri: rawUri, status: 403 },
             );
         }
@@ -440,7 +441,7 @@ export const registerMcpResources = (args: {
         );
     }
 
-    if (initialTarget.hasFilesReadAccess) {
+    if (initialTarget.hasEntriesReadAccess) {
         server.registerResource(
             "workspace-entry",
             new ResourceTemplate("workspace:///{+path}", {
@@ -449,8 +450,8 @@ export const registerMcpResources = (args: {
                     const capabilityScope = effectiveScopeOf(target);
                     if (
                         target.workspaceId === null ||
-                        !target.hasFilesReadAccess ||
-                        !sessionAllowsFiles(capabilityScope, "read")
+                        !target.hasEntriesReadAccess ||
+                        !sessionAllowsEntries(capabilityScope, "read")
                     ) {
                         return { resources: [] };
                     }
@@ -478,7 +479,11 @@ export const registerMcpResources = (args: {
                             }
                         }
                     }
-                    if (typeof seam.listWorkspaceFiles === "function") {
+                    if (
+                        target.hasFilesReadAccess &&
+                        sessionAllowsFiles(capabilityScope, "read") &&
+                        typeof seam.listWorkspaceFiles === "function"
+                    ) {
                         let offset = 0;
                         while (true) {
                             const page = await seam.listWorkspaceFiles({
@@ -521,10 +526,10 @@ export const registerMcpResources = (args: {
             async (uri, variables) => {
                 const target = getTarget();
                 const capabilityScope = effectiveScopeOf(target);
-                if (!target.hasFilesReadAccess || !sessionAllowsFiles(capabilityScope, "read")) {
+                if (!target.hasEntriesReadAccess || !sessionAllowsEntries(capabilityScope, "read")) {
                     throw new ProtocolError(
                         ProtocolErrorCode.InvalidParams,
-                        "Session capability scope does not grant 'files:read'.",
+                        "Session capability scope does not grant 'entries:read' or 'files:read'.",
                         { uri: uri.href, status: 403 },
                     );
                 }
@@ -543,6 +548,8 @@ export const registerMcpResources = (args: {
                     read.entry === null &&
                     read.status === 404 &&
                     rawPath.length > 0 &&
+                    target.hasFilesReadAccess &&
+                    sessionAllowsFiles(capabilityScope, "read") &&
                     typeof seam.openWorkspaceFileDownload === "function"
                 ) {
                     try {

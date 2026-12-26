@@ -261,11 +261,14 @@ export const buildWorkspacePaths = async (
     workspaceId: number,
 ): ReturnType<HostSetupSeam["workspacePaths"]> => {
     const projectRootConfinement = readProjectRootConfinement(hostPaths);
-    const workspace = await db.envelope_get_workspace.get<{ name: string; project_root: string | null }>({
-        id: workspaceId,
-    });
+    const [workspace, wsEnv] = await Promise.all([
+        db.envelope_get_workspace.get<{ name: string; project_root: string | null }>({
+            id: workspaceId,
+        }),
+        WorkspaceConfig.resolve(db, workspaceId),
+    ]);
     return {
-        ...workspacePaths(hostPaths, workspace?.project_root ?? null),
+        ...workspacePaths(hostPaths, workspace?.project_root ?? null, wsEnv),
         projectRootConfinement,
         ...(workspace === undefined ? {} : { workspaceName: workspace.name }),
     };

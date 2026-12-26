@@ -3,13 +3,47 @@ import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import type { WorkspacePaths } from "@plurnk/plurnk-modules";
 import type HostPaths from "./HostPaths.ts";
 
-const AGENT_ROOT_SCOPES = ["project", "plurnk", "global", "system"] as const;
+export const AGENT_ROOT_SCOPES = ["project", "plurnk", "global", "system"] as const;
 export type AgentRootScope = typeof AGENT_ROOT_SCOPES[number];
 
 const isScope = (value: string): value is AgentRootScope => (AGENT_ROOT_SCOPES as readonly string[]).includes(value);
 
+export const parseAgentRootScopesCsv = (raw: string): ReadonlySet<AgentRootScope> => {
+    if (raw.trim().toLowerCase() === "none") return new Set();
+    const listed = raw
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+    const unknown = listed.filter((scope) => !isScope(scope));
+    if (unknown.length > 0) {
+        throw new ConfigurationError(
+            "PLURNK_SERVICE_ROOTS",
+            `PLURNK_SERVICE_ROOTS names ${unknown.map((scope) => `'${scope}'`).join(", ")}; each root is one of ${AGENT_ROOT_SCOPES.join(", ")}.`,
+        );
+    }
+    return new Set(listed.filter(isScope));
+};
+
+export const composeAgentRootsCeiling = (outerRaw: string | undefined, innerRaw: string): string => {
+    if (outerRaw === undefined) return innerRaw;
+    let outer: ReadonlySet<AgentRootScope>;
+    try {
+        outer = parseAgentRootScopesCsv(outerRaw);
+    } catch {
+        return innerRaw;
+    }
+    let inner: ReadonlySet<AgentRootScope>;
+    try {
+        inner = parseAgentRootScopesCsv(innerRaw);
+    } catch {
+        return outerRaw;
+    }
+    return AGENT_ROOT_SCOPES.filter((scope) => outer.has(scope) && inner.has(scope)).join(",");
+};
+
 export const agentRootScopes = (environment: NodeJS.ProcessEnv = process.env): ReadonlySet<AgentRootScope> => {
     const listed = Knob.list("PLURNK_SERVICE_ROOTS", environment);
+    if (listed.length === 1 && listed[0]?.toLowerCase() === "none") return new Set();
     const unknown = listed.filter((scope) => !isScope(scope));
     if (unknown.length > 0) {
         throw new ConfigurationError("PLURNK_SERVICE_ROOTS", `PLURNK_SERVICE_ROOTS names ${unknown.map((scope) => `'${scope}'`).join(", ")}; each root is one of ${AGENT_ROOT_SCOPES.join(", ")}.`);

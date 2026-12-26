@@ -138,6 +138,10 @@ export interface EnsureSessionOptions {
     readonly sessionName?: string;
     readonly projectRoot?: string | null;
     readonly reference?: string | { readonly namespace?: string; readonly reference: string };
+    readonly persona?: string | null;
+    readonly scopes?: readonly string[];
+    readonly visibility?: "workspace" | "actor";
+    readonly attenuate?: boolean;
     readonly control?: boolean;
     readonly interactive?: boolean;
     readonly activate?: boolean;
@@ -250,6 +254,10 @@ export interface PlurnkActorsClient {
     set(params: PlurnkActionParams<"workspace.actors.set">): Promise<PlurnkActionResult<"workspace.actors.set">>;
     patch(params: Omit<PlurnkActionParams<"workspace.actors.set">, "merge">): Promise<PlurnkActionResult<"workspace.actors.set">>;
     remove(params: PlurnkActionParams<"workspace.actors.remove">): Promise<PlurnkActionResult<"workspace.actors.remove">>;
+    setPolicy(
+        policy: "open" | "closed",
+        options?: { readonly workspace?: string; readonly workspaceId?: number; readonly cwd?: string },
+    ): Promise<PlurnkActionResult<"workspace.config.set">>;
 }
 
 export interface PlurnkScheduleClient {
@@ -715,6 +723,16 @@ export class PlurnkAcpClient {
             set: (params) => this.action("workspace.actors.set", params),
             patch: (params) => this.action("workspace.actors.set", { ...params, merge: true }),
             remove: (params) => this.action("workspace.actors.remove", params),
+            setPolicy: (policy, targetOptions) =>
+                this.action(
+                    "workspace.config.set",
+                    {
+                        ...(targetOptions !== undefined ? targetOptions : {}),
+                        key: "PLURNK_ACTORS_POLICY",
+                        value: policy,
+                    },
+                    targetOptions,
+                ),
         };
         const invokeSchedule = <K extends `workspace.schedule.${string}` & PlurnkActionName>(
             kind: K,
@@ -1394,6 +1412,10 @@ export class PlurnkAcpClient {
             ...(options.sessionName !== undefined ? { sessionName: options.sessionName } : {}),
             ...(options.projectRoot !== undefined ? { projectRoot: options.projectRoot } : {}),
             ...(options.reference !== undefined ? { reference: options.reference } : {}),
+            ...(options.persona !== undefined ? { persona: options.persona } : {}),
+            ...(options.scopes !== undefined ? { scopes: [...options.scopes] } : {}),
+            ...(options.visibility !== undefined ? { visibility: options.visibility } : {}),
+            ...(options.attenuate !== undefined ? { attenuate: options.attenuate } : {}),
             ...(options.control !== undefined ? { control: options.control } : {}),
             ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
             ...(options.activate !== undefined ? { activate: options.activate } : {}),

@@ -38,15 +38,24 @@ import { dispatchBuiltinAction, resolveActionTarget } from "./actions/builtin.ts
 import { BUILTIN_ACTIONS, TARGET_PROPS, formatParameterRejection } from "./actions/schemas.ts";
 import { runSlashCommand } from "./actions/slash.ts";
 
+const hasAnyEntriesOrFilesAccess = (capabilities: PrincipalCapabilities): boolean =>
+    capabilities.filesAll !== "none" ||
+    capabilities.filesByWorkspace.size > 0 ||
+    capabilities.filesByWorkspaceName.size > 0 ||
+    capabilities.entriesAll !== "none" ||
+    capabilities.entriesByWorkspace.size > 0 ||
+    capabilities.entriesByWorkspaceName.size > 0;
+
 export const isAllowedFilesPrincipalAction = (
     kind: string,
     capabilities: PrincipalCapabilities,
 ): boolean =>
     isAllowedFilesOnlyAcpAction(kind) ||
-    ((kind === "entry.write" || kind === "entry.delete") &&
-        (capabilities.filesAll !== "none" ||
-            capabilities.filesByWorkspace.size > 0 ||
-            capabilities.filesByWorkspaceName.size > 0));
+    ((kind === "ping" ||
+        kind === "discover" ||
+        kind === "entry.write" ||
+        kind === "entry.delete") &&
+        hasAnyEntriesOrFilesAccess(capabilities));
 
 const hasAnyScheduleAccess = (capabilities: PrincipalCapabilities): boolean =>
     capabilities.scheduleAll !== "none" ||

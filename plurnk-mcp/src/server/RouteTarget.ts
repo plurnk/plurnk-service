@@ -4,6 +4,7 @@ import {
     Problems,
     SESSION_NAME,
     deriveWorkspaceSessionCapabilityScope,
+    effectiveWorkspaceEntryAccess,
     effectiveWorkspaceFileAccess,
     hasWorkspaceSessionAccess,
     isSessionCapabilitySubset,
@@ -96,7 +97,7 @@ const canAccessWorkspaceTarget = (
     if (capabilities === null) return true;
     return (
         hasWorkspaceSessionAccess(capabilities, target) ||
-        effectiveWorkspaceFileAccess(capabilities, target) !== "none"
+        effectiveWorkspaceEntryAccess(capabilities, target) !== "none"
     );
 };
 
@@ -140,6 +141,7 @@ export const resolveMcpRouteTarget = async (
                             `acp:${workspaceSegment}`,
                             `session:${workspaceSegment}`,
                             `files:read:${workspaceSegment}`,
+                            `entries:read:${workspaceSegment}`,
                         ]);
                     }
                     workspaceId = null;
@@ -170,7 +172,7 @@ export const resolveMcpRouteTarget = async (
                     ? existing[0]
                     : existing.find((ws) => hasWorkspaceSessionAccess(capabilities, { id: ws.id, name: ws.name })) ??
                       existing.find(
-                          (ws) => effectiveWorkspaceFileAccess(capabilities, { id: ws.id, name: ws.name }) !== "none",
+                          (ws) => effectiveWorkspaceEntryAccess(capabilities, { id: ws.id, name: ws.name }) !== "none",
                       );
             if (matching !== undefined) {
                 workspaceId = matching.id;
@@ -183,7 +185,7 @@ export const resolveMcpRouteTarget = async (
                 workspaceName = "default";
                 pendingWorkspaceName = "default";
             } else {
-                throw buildInsufficientScopeError(options, ["acp", "session", "files:read"]);
+                throw buildInsufficientScopeError(options, ["acp", "session", "files:read", "entries:read"]);
             }
         }
     }
@@ -198,14 +200,18 @@ export const resolveMcpRouteTarget = async (
     const fileLevel =
         capabilities === null ? "write" : effectiveWorkspaceFileAccess(capabilities, wsTarget);
     const hasFilesReadAccess = fileLevel === "read" || fileLevel === "write";
+    const entryLevel =
+        capabilities === null ? "write" : effectiveWorkspaceEntryAccess(capabilities, wsTarget);
+    const hasEntriesReadAccess = entryLevel === "read" || entryLevel === "write";
     const fullWorkspaceAuthority =
         capabilities === null ? true : isWorkspaceFullAuthority(capabilities, wsTarget);
 
-    if (!hasSessionAccess && !hasFilesReadAccess) {
+    if (!hasSessionAccess && !hasEntriesReadAccess) {
         throw buildInsufficientScopeError(options, [
             `acp:${scopeQualifier}`,
             `session:${scopeQualifier}`,
             `files:read:${scopeQualifier}`,
+            `entries:read:${scopeQualifier}`,
         ]);
     }
 
@@ -215,8 +221,12 @@ export const resolveMcpRouteTarget = async (
     } else if (hasSessionAccess) {
         const derived = deriveWorkspaceSessionCapabilityScope(capabilities, wsTarget);
         capabilityScope = derived.allowed ? derived.scope : [];
+    } else if (fileLevel === "write") {
+        capabilityScope = ["files:write"];
+    } else if (fileLevel === "read") {
+        capabilityScope = entryLevel === "write" ? ["files:read", "entries:write"] : ["files:read"];
     } else {
-        capabilityScope = fileLevel === "write" ? ["files:write"] : ["files:read"];
+        capabilityScope = entryLevel === "write" ? ["entries:write"] : ["entries:read"];
     }
 
     if (workspaceId === null) {
@@ -246,6 +256,7 @@ export const resolveMcpRouteTarget = async (
                 isPinnedSession: true,
                 hasSessionAccess,
                 hasFilesReadAccess,
+                hasEntriesReadAccess,
                 isFullWorkspaceAuthority: fullWorkspaceAuthority,
                 hasGlobalCreateAuthority,
                 capabilityScope,
@@ -259,6 +270,7 @@ export const resolveMcpRouteTarget = async (
             isPinnedSession: false,
             hasSessionAccess,
             hasFilesReadAccess,
+            hasEntriesReadAccess,
             isFullWorkspaceAuthority: fullWorkspaceAuthority,
             hasGlobalCreateAuthority,
             capabilityScope,
@@ -312,6 +324,7 @@ export const resolveMcpRouteTarget = async (
                 isPinnedSession: true,
                 hasSessionAccess,
                 hasFilesReadAccess,
+                hasEntriesReadAccess,
                 isFullWorkspaceAuthority: fullWorkspaceAuthority,
                 hasGlobalCreateAuthority,
                 capabilityScope,
@@ -346,6 +359,7 @@ export const resolveMcpRouteTarget = async (
                 isPinnedSession: true,
                 hasSessionAccess,
                 hasFilesReadAccess,
+                hasEntriesReadAccess,
                 isFullWorkspaceAuthority: fullWorkspaceAuthority,
                 hasGlobalCreateAuthority,
                 capabilityScope,
@@ -361,6 +375,7 @@ export const resolveMcpRouteTarget = async (
             isPinnedSession: true,
             hasSessionAccess,
             hasFilesReadAccess,
+            hasEntriesReadAccess,
             isFullWorkspaceAuthority: fullWorkspaceAuthority,
             hasGlobalCreateAuthority,
             capabilityScope,
@@ -374,6 +389,7 @@ export const resolveMcpRouteTarget = async (
         isPinnedSession: false,
         hasSessionAccess,
         hasFilesReadAccess,
+        hasEntriesReadAccess,
         isFullWorkspaceAuthority: fullWorkspaceAuthority,
         hasGlobalCreateAuthority,
         capabilityScope,

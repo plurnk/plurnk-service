@@ -110,7 +110,10 @@ const hasAnyMcpSurfaceAccess = (capabilities: PrincipalCapabilities): boolean =>
     hasAnySessionAccess(capabilities) ||
     capabilities.filesAll !== "none" ||
     capabilities.filesByWorkspace.size > 0 ||
-    capabilities.filesByWorkspaceName.size > 0;
+    capabilities.filesByWorkspaceName.size > 0 ||
+    capabilities.entriesAll !== "none" ||
+    capabilities.entriesByWorkspace.size > 0 ||
+    capabilities.entriesByWorkspaceName.size > 0;
 
 export const insufficientMcpScopeRefusal = (
     credentials: CredentialAuthority,
@@ -139,7 +142,7 @@ export const admitRequest = async (
     }
     const capabilities = evaluateMcpBearerCapabilities(credentials, admission.scopes);
     if (capabilities !== null && !hasAnyMcpSurfaceAccess(capabilities)) {
-        return insufficientMcpScopeRefusal(credentials, req, ["acp", "session", "files:read"]);
+        return insufficientMcpScopeRefusal(credentials, req, ["acp", "session", "files:read", "entries:read"]);
     }
     return admission;
 };

@@ -470,6 +470,7 @@ test("{§mcp-transports} {§mcp-http-server} half-closed client TCP FIN aborts i
                     isPinnedSession: false,
                     hasSessionAccess: true,
                     hasFilesReadAccess: true,
+                    hasEntriesReadAccess: true,
                     isFullWorkspaceAuthority: true,
                     hasGlobalCreateAuthority: true,
                     capabilityScope: null,

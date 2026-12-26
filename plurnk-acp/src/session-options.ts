@@ -354,6 +354,19 @@ export const applyConfigOption = async (
                     sessionId: bound.sessionId,
                     persona: value === "none" ? null : value,
                 });
+                const refreshed = await seam
+                    .readSession({
+                        workspaceId: bound.workspaceId,
+                        identity: { id: bound.sessionId },
+                    })
+                    .catch(() => null);
+                if (refreshed !== null) {
+                    bound.persona = refreshed.persona ?? null;
+                    bound.capabilityScope = refreshed.capabilityScope ?? null;
+                    if (refreshed.visibility !== undefined) {
+                        bound.visibility = refreshed.visibility;
+                    }
+                }
             } catch (err) {
                 rethrowInvalidOptionValue(err);
             }

@@ -27,6 +27,7 @@ export type ActorPersistenceSeam = Partial<
         | "listWorkspaceModuleEntries"
         | "writeWorkspaceModuleEntry"
         | "deleteWorkspaceModuleEntry"
+        | "readWorkspaceConfigKey"
         | "readWorkspaceEnvironment"
         | "operatorEnvironment"
     >
@@ -198,7 +199,17 @@ export class ActorDirectory {
         return { policy, actors: projected };
     }
 
-    async #readWorkspaceEnv(workspaceId: number): Promise<NodeJS.ProcessEnv> {
+    async #readWorkspaceActorConfig(workspaceId: number): Promise<{
+        readonly rawActors: string | undefined;
+        readonly rawPolicy: string | undefined;
+    }> {
+        if (this.#seam?.readWorkspaceConfigKey !== undefined) {
+            const [rawActors, rawPolicy] = await Promise.all([
+                this.#seam.readWorkspaceConfigKey(workspaceId, "PLURNK_ACTORS", this.#initialEnv).catch(() => undefined),
+                this.#seam.readWorkspaceConfigKey(workspaceId, "PLURNK_ACTORS_POLICY", this.#initialEnv).catch(() => undefined),
+            ]);
+            return { rawActors, rawPolicy };
+        }
         const opEnv = this.#seam?.operatorEnvironment?.();
         const base: NodeJS.ProcessEnv = {
             ...process.env,
@@ -208,10 +219,17 @@ export class ActorDirectory {
         if (this.#seam?.readWorkspaceEnvironment !== undefined) {
             const reader = await this.#seam.readWorkspaceEnvironment(workspaceId).catch(() => null);
             if (reader !== null) {
-                return { ...base, ...reader(base) };
+                const resolved = { ...base, ...reader(base) };
+                return {
+                    rawActors: resolved.PLURNK_ACTORS,
+                    rawPolicy: resolved.PLURNK_ACTORS_POLICY,
+                };
             }
         }
-        return base;
+        return {
+            rawActors: base.PLURNK_ACTORS,
+            rawPolicy: base.PLURNK_ACTORS_POLICY,
+        };
     }
 
     async #listPersisted(workspaceId: number): Promise<Map<string, ScimUser>> {
@@ -289,9 +307,9 @@ export class ActorDirectory {
         readonly persisted: Map<string, ScimUser>;
         readonly merged: Map<string, ScimUser>;
     }> {
-        const env = await this.#readWorkspaceEnv(workspaceId);
-        const seeded = parseSeededActors(env.PLURNK_ACTORS);
-        const policy = resolveEffectivePolicy(env.PLURNK_ACTORS_POLICY, seeded.size);
+        const { rawActors, rawPolicy } = await this.#readWorkspaceActorConfig(workspaceId);
+        const seeded = parseSeededActors(rawActors);
+        const policy = resolveEffectivePolicy(rawPolicy, seeded.size);
         const persisted = await this.#listPersisted(workspaceId);
         const merged = new Map<string, ScimUser>(seeded);
         for (const [id, user] of persisted.entries()) {
@@ -320,9 +338,9 @@ export class ActorDirectory {
         readonly actor: ScimUser | undefined;
         readonly persisted: ScimUser | undefined;
     }> {
-        const env = await this.#readWorkspaceEnv(workspaceId);
-        const seeded = parseSeededActors(env.PLURNK_ACTORS);
-        const policy = resolveEffectivePolicy(env.PLURNK_ACTORS_POLICY, seeded.size);
+        const { rawActors, rawPolicy } = await this.#readWorkspaceActorConfig(workspaceId);
+        const seeded = parseSeededActors(rawActors);
+        const policy = resolveEffectivePolicy(rawPolicy, seeded.size);
         const persisted = await this.#readPersisted(workspaceId, actorId);
         const actor = persisted ?? seeded.get(actorId);
         return { policy, actor, persisted };

@@ -5,6 +5,7 @@
 import {
     Validator,
     errnoCode,
+    isProtectedControlPlaneFilePath,
     type WorkspaceFileChangedNotification,
     type WorkspaceFileDeleteResult,
     type WorkspaceFileMoveResult,
@@ -203,6 +204,48 @@ export default class WorkspaceFiles {
         }
     }
 
+    async assertControlPlaneWriteAdmitted(
+        workspaceId: number,
+        rawPath: string,
+        isFullWorkspaceAuthority?: boolean,
+    ): Promise<void> {
+        if (isFullWorkspaceAuthority !== false) return;
+        const { root, realRoot, policy } = await this.#requireProjectRoot(workspaceId);
+        const resolved = await this.#resolvePath(root, realRoot, policy, rawPath);
+        this.#assertControlPlaneWriteAdmitted(workspaceId, resolved, realRoot, false);
+    }
+
+    #isProtectedControlPlaneTarget(rel: string, realRoot: string, canonical: string): boolean {
+        if (isProtectedControlPlaneFilePath(rel)) return true;
+        const relToRealRoot = relative(realRoot, canonical).replaceAll("\\", "/");
+        return (
+            relToRealRoot.length > 0
+            && !relToRealRoot.startsWith("..")
+            && !isAbsolute(relToRealRoot)
+            && isProtectedControlPlaneFilePath(relToRealRoot)
+        );
+    }
+
+    #assertControlPlaneWriteAdmitted(
+        workspaceId: number,
+        resolved: { readonly rel: string; readonly canonical: string },
+        realRoot: string,
+        isFullWorkspaceAuthority?: boolean,
+    ): void {
+        if (isFullWorkspaceAuthority !== false) return;
+        if (this.#isProtectedControlPlaneTarget(resolved.rel, realRoot, resolved.canonical)) {
+            throw fail(
+                403,
+                "insufficient-scope",
+                `Modifying control-plane path '${resolved.rel}' requires unattenuated workspace authority ('acp').`,
+                {
+                    path: resolved.rel,
+                    requiredScope: `acp:${workspaceId}`,
+                },
+            );
+        }
+    }
+
     #rootPolicy(): ParsedProjectRootPolicy {
         try {
             return ProjectRootPolicy.parse(process.env, this.#hostPaths.home);
@@ -341,6 +384,7 @@ export default class WorkspaceFiles {
         policy: ParsedProjectRootPolicy,
         realRoot: string,
         canonical: string,
+        isFullWorkspaceAuthority?: boolean,
     ): boolean {
         const isMount = rel.startsWith("../");
         if (isMount && rule === "git:**") return false;
@@ -348,6 +392,9 @@ export default class WorkspaceFiles {
             if (isMount) return false;
             const relBare = relative(realRoot, canonical);
             if (relBare.startsWith("..") || isAbsolute(relBare)) return false;
+        }
+        if (isFullWorkspaceAuthority === false && this.#isProtectedControlPlaneTarget(rel, realRoot, canonical)) {
+            return false;
         }
         return true;
     }
@@ -497,6 +544,7 @@ export default class WorkspaceFiles {
         readonly query?: string;
         readonly offset?: number;
         readonly limit?: number;
+        readonly isFullWorkspaceAuthority?: boolean;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFilesListResult> {
         const ws = await this.#loadWorkspace(args.workspaceId);
@@ -584,7 +632,7 @@ export default class WorkspaceFiles {
             const sizeBytes = Number(observed.stats.size);
             const binary = await MimetypeBinary.isBinaryMimetype(mimetype, this.#mimetypes);
             const rule = this.#ruleOf(rel, overlay, creationKeys);
-            const writable = this.#isWritable(rel, rule, policy, realRoot, observed.canonical);
+            const writable = this.#isWritable(rel, rule, policy, realRoot, observed.canonical, args.isFullWorkspaceAuthority);
             return {
                 path: rel,
                 sizeBytes,
@@ -618,6 +666,7 @@ export default class WorkspaceFiles {
     async read(args: {
         readonly workspaceId: number;
         readonly path: string;
+        readonly isFullWorkspaceAuthority?: boolean;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileReadResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
@@ -662,7 +711,7 @@ export default class WorkspaceFiles {
             });
         }
 
-        const writable = this.#isWritable(resolved.rel, rule, policy, realRoot, acquired.canonical);
+        const writable = this.#isWritable(resolved.rel, rule, policy, realRoot, acquired.canonical, args.isFullWorkspaceAuthority);
         return Validator.assertWorkspaceFileReadResult({
             path: resolved.rel,
             mimetype,
@@ -681,10 +730,12 @@ export default class WorkspaceFiles {
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly createOnly?: boolean;
         readonly actor?: string;
+        readonly isFullWorkspaceAuthority?: boolean;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileWriteResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
         const resolved = await this.#resolvePath(root, realRoot, policy, args.path);
+        this.#assertControlPlaneWriteAdmitted(args.workspaceId, resolved, realRoot, args.isFullWorkspaceAuthority);
         if (args.directory === true) {
             return await this.#writeDirectory({
                 workspaceId: args.workspaceId,
@@ -696,6 +747,7 @@ export default class WorkspaceFiles {
                 createOnly: args.createOnly,
                 expectedRevision: args.expectedRevision,
                 actor: args.actor,
+                isFullWorkspaceAuthority: args.isFullWorkspaceAuthority,
                 signal: args.signal,
             });
         }
@@ -711,6 +763,7 @@ export default class WorkspaceFiles {
 
         return FileSnapshot.serialize(resolved.canonical, async () => {
             const currentResolved = await this.#resolvePath(root, realRoot, policy, args.path);
+            this.#assertControlPlaneWriteAdmitted(args.workspaceId, currentResolved, realRoot, args.isFullWorkspaceAuthority);
             if (currentResolved.canonical !== resolved.canonical) {
                 throw fail(412, "file-revision-conflict", `Target '${resolved.rel}' changed concurrently.`, {
                     path: resolved.rel,
@@ -861,6 +914,7 @@ export default class WorkspaceFiles {
         readonly createOnly?: boolean;
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly actor?: string;
+        readonly isFullWorkspaceAuthority?: boolean;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileWriteResult> {
         const { resolved } = args;
@@ -876,6 +930,7 @@ export default class WorkspaceFiles {
         }
         return FileSnapshot.serialize(resolved.canonical, async () => {
             const currentResolved = await this.#resolvePath(args.root, args.realRoot, args.policy, args.rawPath);
+            this.#assertControlPlaneWriteAdmitted(args.workspaceId, currentResolved, args.realRoot, args.isFullWorkspaceAuthority);
             if (currentResolved.canonical !== resolved.canonical) {
                 throw fail(412, "file-revision-conflict", `Target '${resolved.rel}' changed concurrently.`, {
                     path: resolved.rel,
@@ -968,11 +1023,14 @@ export default class WorkspaceFiles {
         readonly to: string;
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly actor?: string;
+        readonly isFullWorkspaceAuthority?: boolean;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileMoveResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
         const fromResolved = await this.#resolvePath(root, realRoot, policy, args.from);
         const toResolved = await this.#resolvePath(root, realRoot, policy, args.to);
+        this.#assertControlPlaneWriteAdmitted(args.workspaceId, fromResolved, realRoot, args.isFullWorkspaceAuthority);
+        this.#assertControlPlaneWriteAdmitted(args.workspaceId, toResolved, realRoot, args.isFullWorkspaceAuthority);
         if (fromResolved.rel === toResolved.rel) {
             throw fail(400, "move-same-path", "Source and destination paths are identical.", { path: fromResolved.rel });
         }
@@ -1080,10 +1138,12 @@ export default class WorkspaceFiles {
         readonly path: string;
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly actor?: string;
+        readonly isFullWorkspaceAuthority?: boolean;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileDeleteResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
         const resolved = await this.#resolvePath(root, realRoot, policy, args.path);
+        this.#assertControlPlaneWriteAdmitted(args.workspaceId, resolved, realRoot, args.isFullWorkspaceAuthority);
 
         return FileSnapshot.serialize(resolved.canonical, async () => {
             const { rule } = await this.#assertExistingMember(args.workspaceId, resolved.rel, resolved.requested, args.signal);
@@ -1157,10 +1217,12 @@ export default class WorkspaceFiles {
         readonly expectedHash?: string;
         readonly createOnly?: boolean;
         readonly actor?: string;
+        readonly isFullWorkspaceAuthority?: boolean;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileWriteResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
         const resolved = await this.#resolvePath(root, realRoot, policy, args.path);
+        this.#assertControlPlaneWriteAdmitted(args.workspaceId, resolved, realRoot, args.isFullWorkspaceAuthority);
         const uploadMax = WorkspaceFiles.uploadMaxBytes();
 
         // Fast-fail new file creation before buffering stream bytes if already over quota,
@@ -1193,6 +1255,7 @@ export default class WorkspaceFiles {
 
         return FileSnapshot.serialize(resolved.canonical, async () => {
             const currentResolved = await this.#resolvePath(root, realRoot, policy, args.path);
+            this.#assertControlPlaneWriteAdmitted(args.workspaceId, currentResolved, realRoot, args.isFullWorkspaceAuthority);
             if (currentResolved.canonical !== resolved.canonical) {
                 throw fail(412, "file-revision-conflict", `Target '${resolved.rel}' changed concurrently.`, {
                     path: resolved.rel,

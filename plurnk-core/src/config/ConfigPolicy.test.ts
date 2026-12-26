@@ -50,7 +50,6 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
         "PLURNK_SERVICE_EXEC_CONCURRENCY",
         "PLURNK_SERVICE_SHARE_FOLDER",
         "PLURNK_SERVICE_UPDATEABLE",
-        "PLURNK_SERVICE_ROOTS",
         "PLURNK_SERVICE_POLICY",
         "PLURNK_SERVICE_NOTIFICATIONS_ALLOW_ORIGIN",
         "PLURNK_ACP_HISTORY_LOOPS",
@@ -433,4 +432,28 @@ test("{§operator-config-workspace-settings} composeCeiling strictly narrows cei
         () => ConfigPolicy.validateValue("PLURNK_ACTORS_POLICY", "invite-only"),
         (err: unknown) => err instanceof OperationFailureError && err.result.status === 400,
     );
+
+    const envWithRoots: NodeJS.ProcessEnv = { PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_SERVICE_ROOTS" };
+    assert.equal(ConfigPolicy.isCeilingKey("PLURNK_SERVICE_ROOTS"), true);
+    assert.equal(ConfigPolicy.isWorkspaceKey("PLURNK_SERVICE_ROOTS"), true);
+    assert.equal(ConfigPolicy.checkEditable("PLURNK_SERVICE_ROOTS", "service", envWithRoots).ok, true);
+    assert.equal(ConfigPolicy.checkEditable("PLURNK_SERVICE_ROOTS", "workspace", envWithRoots).ok, true);
+    assert.equal(ConfigPolicy.checkEditable("PLURNK_SERVICE_ROOTS", "session", envWithRoots).ok, false);
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_ROOTS", "project"), "project");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_ROOTS", ""), "");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_ROOTS", "none"), "");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_ROOTS", "project,plurnk,global"), "project,plurnk,global");
+    assert.throws(
+        () => ConfigPolicy.validateValue("PLURNK_SERVICE_ROOTS", "none,project"),
+        (err: unknown) => err instanceof OperationFailureError && err.result.status === 400,
+    );
+    assert.throws(
+        () => ConfigPolicy.validateValue("PLURNK_SERVICE_ROOTS", "unknown"),
+        (err: unknown) => err instanceof OperationFailureError && err.result.status === 400,
+    );
+    assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_ROOTS", "project,plurnk,global", "project"), "project");
+    assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_ROOTS", "project", "project,plurnk,global"), "project");
+    assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_ROOTS", "project", "global"), "");
+    assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_ROOTS", undefined, "project"), "project");
+    assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_ROOTS", "project,plurnk", "bogus"), "project,plurnk");
 });

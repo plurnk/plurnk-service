@@ -11,6 +11,7 @@ import {
     admitBrowserOrigin,
     buildCorsHeaders,
     createInsufficientScopeRefusal,
+    effectiveWorkspaceEntryAccess,
     effectiveWorkspaceFileAccess,
     extractExteriorActorId,
     isRecord,
@@ -138,7 +139,22 @@ export const assertIsolatedEntryAccess = async (args: {
         return true;
     }
 
-    if (strippedTarget.startsWith("workspace://") || strippedTarget.startsWith("file://")) {
+    if (strippedTarget.startsWith("workspace://")) {
+        if (effectiveWorkspaceEntryAccess(capabilities, wsTarget) !== "none") {
+            return true;
+        }
+        const refusal = createInsufficientScopeRefusal({
+            domain: "acp:http",
+            codePrefix: "acp/http",
+            resourceOrigin,
+            requiredScopes: [`entries:read:${workspaceId}`],
+        });
+        res.setHeader("www-authenticate", refusal.challenge);
+        writeHttpProblem(res, refusal.problem);
+        return false;
+    }
+
+    if (strippedTarget.startsWith("file://")) {
         if (effectiveWorkspaceFileAccess(capabilities, wsTarget) !== "none") {
             return true;
         }
@@ -751,6 +767,8 @@ export const handleWorkspaceFileUploadRoute = async (
     workspaceId: number,
     url: URL,
     actor?: string,
+    isFullWorkspaceAuthority?: boolean,
+    resourceOrigin?: string,
 ): Promise<void> => {
     if (typeof seam.uploadWorkspaceFile !== "function") {
         writeHttpProblem(res, httpProblem("route-not-found", 404, "Workspace file upload is not supported by this daemon."));
@@ -823,6 +841,7 @@ export const handleWorkspaceFileUploadRoute = async (
             ...(expectedHash === undefined ? {} : { expectedHash }),
             ...(createOnly ? { createOnly: true } : {}),
             ...(actor !== undefined && actor.length > 0 ? { actor } : {}),
+            ...(isFullWorkspaceAuthority === undefined ? {} : { isFullWorkspaceAuthority }),
             signal: ac.signal,
         });
         const body = Buffer.from(JSON.stringify(result), "utf8");
@@ -840,6 +859,17 @@ export const handleWorkspaceFileUploadRoute = async (
         const problem = Problems.fromError(cause);
         if (problem === null) {
             console.error("ACP workspace file upload failed unexpectedly:", cause);
+        }
+        if (problem !== null && problem.status === 403 && problem.type.endsWith("/insufficient-scope")) {
+            const reqScope = typeof problem.requiredScope === "string" ? problem.requiredScope : `acp:${workspaceId}`;
+            const refusal = createInsufficientScopeRefusal({
+                domain: "acp:http",
+                codePrefix: "acp/http",
+                resourceOrigin,
+                requiredScopes: [reqScope],
+                detail: problem.detail,
+            });
+            res.setHeader("www-authenticate", refusal.challenge);
         }
         writeHttpProblem(res, problem ?? httpProblem("request-failed", 500, "Internal server error."));
     } finally {

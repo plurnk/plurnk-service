@@ -13,6 +13,7 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     Problems,
+    SKILL_NAME,
     Validator,
     actorsMatch,
     createInsufficientScopeRefusal,
@@ -27,6 +28,7 @@ import {
     isRecord,
     isSafeInteger,
     isSessionCapabilitySubset,
+    isSessionVisibility,
     isWorkspaceActorOnlyPrincipal,
     isWorkspaceFullAuthority,
     normalizeSessionCapabilityScope,
@@ -63,6 +65,7 @@ export interface BoundSession {
     readonly projectLabel: string | null;
     readonly sessionId: number;
     readonly sessionName: string;
+    persona?: string | null;
     capabilityScope: SessionCapabilityScope;
     visibility: SessionVisibility;
     isolatedActorId?: string;
@@ -565,7 +568,9 @@ export const extractPlurnkMeta = (meta: unknown): {
     readonly wake?: boolean;
     readonly outputSchema?: JsonSchema;
     readonly reference?: { readonly namespace: string; readonly reference: string };
+    readonly persona?: string | null;
     readonly scopes?: readonly string[];
+    readonly visibility?: SessionVisibility;
     readonly attenuate?: boolean;
 } => {
     if (!isRecord(meta) || !isRecord(meta.plurnk)) return {};
@@ -722,6 +727,27 @@ export const extractPlurnkMeta = (meta: unknown): {
             throw RequestError.invalidParams({ detail: "_meta.plurnk.reference must be a non-empty string or { namespace?, reference }." });
         }
     }
+    let persona: string | null | undefined;
+    if (p.persona !== undefined) {
+        if (p.persona === null) {
+            persona = null;
+        } else if (typeof p.persona === "string") {
+            const trimmed = p.persona.trim();
+            if (trimmed.length === 0 || trimmed === "none") {
+                persona = null;
+            } else if (!SKILL_NAME.test(trimmed)) {
+                throw RequestError.invalidParams({
+                    detail: "_meta.plurnk.persona must be null or a valid persona name.",
+                });
+            } else {
+                persona = trimmed;
+            }
+        } else {
+            throw RequestError.invalidParams({
+                detail: "_meta.plurnk.persona must be a string or null.",
+            });
+        }
+    }
     let scopes: readonly string[] | undefined;
     if (p.scopes !== undefined && p.scopes !== null) {
         if (!Array.isArray(p.scopes) || !p.scopes.every((s): s is string => typeof s === "string")) {
@@ -730,6 +756,15 @@ export const extractPlurnkMeta = (meta: unknown): {
             });
         }
         scopes = p.scopes;
+    }
+    let visibility: SessionVisibility | undefined;
+    if (p.visibility !== undefined && p.visibility !== null) {
+        if (!isSessionVisibility(p.visibility)) {
+            throw RequestError.invalidParams({
+                detail: "_meta.plurnk.visibility must be 'workspace' or 'actor'.",
+            });
+        }
+        visibility = p.visibility;
     }
     if (p.attenuate !== undefined && typeof p.attenuate !== "boolean") {
         throw RequestError.invalidParams({
@@ -767,7 +802,9 @@ export const extractPlurnkMeta = (meta: unknown): {
         ...(wake !== undefined ? { wake } : {}),
         ...(outputSchema !== undefined ? { outputSchema } : {}),
         ...(reference !== undefined ? { reference } : {}),
+        ...(persona !== undefined ? { persona } : {}),
         ...(scopes !== undefined ? { scopes } : {}),
+        ...(visibility !== undefined ? { visibility } : {}),
         ...(attenuate !== undefined ? { attenuate } : {}),
     };
 };
@@ -1596,10 +1633,15 @@ export const resolveSessionBinding = async (
                 "Actor participant tokens cannot create sessions.",
             );
         }
-        if (plurnkMeta.scopes !== undefined || plurnkMeta.attenuate === true) {
+        if (
+            plurnkMeta.scopes !== undefined ||
+            plurnkMeta.attenuate === true ||
+            plurnkMeta.persona !== undefined ||
+            plurnkMeta.visibility !== undefined
+        ) {
             return throwAcpInsufficientScope(
                 [`acp:${workspaceId}`, `session:${workspaceId}`],
-                "Actor participant tokens cannot modify session capability scopes.",
+                "Actor participant tokens cannot modify session capability scopes, persona, or visibility.",
             );
         }
         session =
@@ -1642,7 +1684,9 @@ export const resolveSessionBinding = async (
                 workspaceId,
                 ...(requestedSessionName !== undefined ? { name: requestedSessionName } : {}),
                 ...(takeControl ? { owner: OWNER_ADDRESS } : {}),
+                ...(plurnkMeta.persona !== undefined ? { persona: plurnkMeta.persona } : {}),
                 ...(requestedScope !== null ? { capabilityScope: requestedScope } : {}),
+                ...(plurnkMeta.visibility !== undefined ? { visibility: plurnkMeta.visibility } : {}),
             });
             session = await seam.readSession({
                 workspaceId,
@@ -1651,6 +1695,12 @@ export const resolveSessionBinding = async (
             if (session === null) throw new Error(`Failed to read newly created session ${created.sessionId}`);
         } else {
             const existingScope = session.capabilityScope ?? null;
+            if (!isSessionCapabilitySubset(existingScope, derived.scope)) {
+                return throwAcpInsufficientScope(
+                    [`acp:${workspaceId}`],
+                    `Session '${session.name}' holds capabilities outside the bearer token's capability scope.`,
+                );
+            }
             if (plurnkMeta.attenuate === true && plurnkMeta.scopes !== undefined) {
                 if (!isSessionCapabilitySubset(requestedScope, existingScope)) {
                     return throwAcpInsufficientScope(
@@ -1675,18 +1725,63 @@ export const resolveSessionBinding = async (
                 } else {
                     session = { ...session, capabilityScope: requestedScope };
                 }
-            } else {
-                if (!isSessionCapabilitySubset(existingScope, derived.scope)) {
-                    return throwAcpInsufficientScope(
-                        [`acp:${workspaceId}`],
-                        `Session '${session.name}' holds capabilities outside the bearer token's capability scope.`,
-                    );
+            } else if (
+                plurnkMeta.scopes !== undefined &&
+                !isSessionCapabilitySubset(existingScope, requestedScope)
+            ) {
+                return throwAcpInsufficientScope(
+                    [`acp:${workspaceId}`],
+                    `Session '${session.name}' holds capabilities outside the requested _meta.plurnk.scopes.`,
+                );
+            }
+            if (
+                plurnkMeta.persona !== undefined &&
+                plurnkMeta.persona !== (session.persona ?? null) &&
+                typeof seam.setSessionPersona === "function"
+            ) {
+                await seam.setSessionPersona({
+                    workspaceId,
+                    sessionId: session.id,
+                    persona: plurnkMeta.persona,
+                });
+                const refreshed = await seam.readSession({
+                    workspaceId,
+                    identity: { id: session.id },
+                });
+                if (refreshed !== null) {
+                    session = refreshed;
+                } else {
+                    session = { ...session, persona: plurnkMeta.persona };
                 }
-                if (plurnkMeta.scopes !== undefined && !isSessionCapabilitySubset(existingScope, requestedScope)) {
-                    return throwAcpInsufficientScope(
-                        [`acp:${workspaceId}`],
-                        `Session '${session.name}' holds capabilities outside the requested _meta.plurnk.scopes.`,
-                    );
+                for (const p of bindingOptions?.peers ?? [peer]) {
+                    for (const s of p.sessions.values()) {
+                        if (s.workspaceId === workspaceId && s.sessionId === session.id) {
+                            s.persona = session.persona ?? null;
+                            s.capabilityScope = session.capabilityScope ?? null;
+                            if (session.visibility !== undefined) {
+                                s.visibility = session.visibility;
+                            }
+                        }
+                    }
+                }
+            }
+            if (
+                plurnkMeta.visibility !== undefined &&
+                plurnkMeta.visibility !== session.visibility &&
+                typeof seam.setSessionVisibility === "function"
+            ) {
+                const updatedVis = await seam.setSessionVisibility({
+                    workspaceId,
+                    sessionId: session.id,
+                    visibility: plurnkMeta.visibility,
+                });
+                session = { ...session, visibility: updatedVis.visibility };
+                for (const p of bindingOptions?.peers ?? [peer]) {
+                    for (const s of p.sessions.values()) {
+                        if (s.workspaceId === workspaceId && s.sessionId === session.id) {
+                            s.visibility = updatedVis.visibility;
+                        }
+                    }
                 }
             }
             if (takeControl) {
@@ -1765,6 +1860,7 @@ export const resolveSessionBinding = async (
         projectLabel,
         sessionId: session.id,
         sessionName: session.name,
+        persona: session.persona ?? null,
         capabilityScope: session.capabilityScope ?? null,
         visibility,
         ...(isolatedActorId !== undefined ? { isolatedActorId } : {}),

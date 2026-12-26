@@ -960,3 +960,331 @@ test(
         }
     },
 );
+
+test(
+    "{§acp-actor-session} {§acp-actor-directory} {§acp-workspace-entries} {§workspace-files} {§session-capability-scope}: PlurnkActorSession fail-closed delegateActor confinement, actors.setPolicy open-to-closed lifecycle, entries:* vs files:* HTTP/action split, and .agents/AGENTS.md acp guard",
+    { timeout: 30_000 },
+    async (t) => {
+        await import(join(SERVICE, "test/setup.ts"));
+        const [
+            { mkdir, mkdtemp, rm, writeFile },
+            { tmpdir },
+            { WebSocket: RawWebSocket },
+            { default: Daemon },
+            { mcpMockTurn },
+            { Mock },
+            { PlurnkAcpClient },
+        ] = await Promise.all([
+            import("node:fs/promises"),
+            import("node:os"),
+            import("ws"),
+            import(join(SERVICE, "src/server/Daemon.ts")),
+            import(join(SERVICE, "test/intg/_mock.ts")),
+            import("@plurnk/plurnk-providers"),
+            import("../../src/client.ts"),
+        ]);
+
+        const scratch = await mkdtemp(join(tmpdir(), "plurnk-acp-confinement-1799-"));
+        t.after(() => rm(scratch, { recursive: true, force: true }));
+        const projectRoot = join(scratch, "app");
+        await mkdir(join(projectRoot, ".agents", "personas", "tutor"), { recursive: true });
+        await Promise.all([
+            writeFile(join(projectRoot, "README.md"), "# Funishments App\n", "utf8"),
+            writeFile(join(projectRoot, "AGENTS.md"), "# Protected Root Policy\n", "utf8"),
+            writeFile(join(projectRoot, ".agents", "mcp.json"), '{"mcpServers":{}}\n', "utf8"),
+            writeFile(
+                join(projectRoot, ".agents", "personas", "tutor", "PERSONA.md"),
+                [
+                    "---",
+                    "name: tutor",
+                    "description: Confined family tutor.",
+                    "scopes:",
+                    "  - entries:write",
+                    "  - schedule:write",
+                    "---",
+                    "Help family members safely.",
+                    "",
+                ].join("\n"),
+                "utf8",
+            ),
+        ]);
+
+        const prevClientConfig = process.env.PLURNK_SERVICE_CLIENT_CONFIG;
+        process.env.PLURNK_SERVICE_CLIENT_CONFIG = "PLURNK_ACTORS_POLICY,PLURNK_SERVICE_ROOTS";
+        t.after(() => {
+            if (prevClientConfig === undefined) delete process.env.PLURNK_SERVICE_CLIENT_CONFIG;
+            else process.env.PLURNK_SERVICE_CLIENT_CONFIG = prevClientConfig;
+        });
+
+        const db = await openTestDatabase();
+        const http = await bindListener();
+        const daemon = new Daemon({
+            db,
+            http,
+            nodeModulesPath: join(SERVICE, "node_modules"),
+            provider: new Mock({
+                contextWindow: 32768,
+                responses: [
+                    mcpMockTurn('await plurnk.done({ text: "Hi Alice!" });'),
+                    mcpMockTurn('await plurnk.done({ text: "Hi Bob!" });'),
+                ],
+            }),
+        });
+
+        const tokens = new Map<string, VerifiedBearerClaims>([
+            [
+                "steward-app",
+                {
+                    subject: "steward-id",
+                    handle: "steward",
+                    scopes: ["openid", "acp:app"],
+                    expiresAt: Date.now() + 60_000,
+                },
+            ],
+            [
+                "entries-writer",
+                {
+                    subject: "entries-svc",
+                    handle: "entries-svc",
+                    scopes: ["openid", "entries:write:app"],
+                    expiresAt: Date.now() + 60_000,
+                },
+            ],
+            [
+                "files-writer",
+                {
+                    subject: "files-editor",
+                    handle: "editor",
+                    scopes: ["openid", "files:write:app"],
+                    expiresAt: Date.now() + 60_000,
+                },
+            ],
+        ]);
+
+        let stewardClient: InstanceType<typeof PlurnkAcpClient> | null = null;
+        let entriesClient: InstanceType<typeof PlurnkAcpClient> | null = null;
+        let filesClient: InstanceType<typeof PlurnkAcpClient> | null = null;
+
+        try {
+            await daemon.start();
+            const origin = `http://127.0.0.1:${http.httpAddress().port}`;
+            const createdWs = await daemon.createWorkspace({
+                name: "app",
+                projectRoot,
+                config: { PLURNK_SERVICE_ROOTS: "project" },
+            });
+            const workspaceId = createdWs.workspaceId;
+            await daemon.invokeModuleAction(
+                "workspace.members.add",
+                { files: ["README.md", "AGENTS.md", ".agents/mcp.json"] },
+                { scope: "workspace", workspaceId },
+            );
+
+            daemon.credentials.publish({
+                issuer: () => origin,
+                scopesSupported: [
+                    "openid",
+                    "acp",
+                    "session",
+                    "actor",
+                    "files:read",
+                    "files:write",
+                    "entries:read",
+                    "entries:write",
+                ],
+                verify: async (token: string) => tokens.get(token) ?? null,
+            });
+
+            stewardClient = new PlurnkAcpClient({
+                url: `${origin}/acp`,
+                transport: "websocket",
+                token: "steward-app",
+                WebSocket: WsConstructor,
+            });
+            await stewardClient.connect();
+
+            // 1. Fail-closed PlurnkActorSession (`delegateActor: true`): refuses unattenuated null ("acp") session without explicit scopes: ["acp"]
+            const unsafeActorSession = stewardClient.createActorSession({
+                sessionId: "unsafe-room",
+                cwd: projectRoot,
+                workspaceName: "app",
+                create: true,
+                delegateActor: true,
+            });
+            await assert.rejects(
+                () => unsafeActorSession.open(),
+                /refused unattenuated session .* \(capabilityScope: "acp"\)/u,
+            );
+
+            // Succeeds with PERSONA.md `scopes: [entries:write, schedule:write]` and defaults visibility to "actor"
+            const tutorActorSession = stewardClient.createActorSession({
+                sessionId: "tutor-room",
+                cwd: projectRoot,
+                workspaceName: "app",
+                create: true,
+                delegateActor: true,
+                persona: "tutor",
+            });
+            const tutorSessionId = await tutorActorSession.open();
+            assert.equal(tutorSessionId, `${workspaceId}#tutor-room`);
+            const tutorProjected = await daemon.readSession({
+                workspaceId,
+                identity: { name: "tutor-room" },
+            });
+            assert.equal(tutorProjected?.persona, "tutor");
+            assert.equal(tutorProjected?.visibility, "actor");
+            assert.deepEqual(tutorProjected?.capabilityScope, ["entries:write", "schedule:write"]);
+
+            // Succeeds when explicit scopes: ["acp"] is passed
+            const explicitAcpActorSession = stewardClient.createActorSession({
+                sessionId: "explicit-acp-room",
+                cwd: projectRoot,
+                workspaceName: "app",
+                create: true,
+                delegateActor: true,
+                scopes: ["acp"],
+            });
+            assert.equal(await explicitAcpActorSession.open(), `${workspaceId}#explicit-acp-room`);
+
+            // 2. Multi-actor onboarding under "open" does not lock out actor #2, and explicit actors.setPolicy("closed") locks down unrostered actors
+            const aliceTurn = await tutorActorSession.send(
+                { id: "alice-id", handle: "alice", name: "Alice" },
+                "Hello from Alice",
+            );
+            assert.equal(aliceTurn.replies[0]?.text, "Hi Alice!");
+
+            const bobTurn = await tutorActorSession.send(
+                { id: "bob-id", handle: "bob", name: "Bob" },
+                "Hello from Bob",
+            );
+            assert.equal(bobTurn.replies[0]?.text, "Hi Bob!");
+
+            await stewardClient.actors.setPolicy("closed", { workspace: "app" });
+            assert.equal((await stewardClient.actors.list({ workspace: "app" })).policy, "closed");
+
+            await assert.rejects(
+                () =>
+                    tutorActorSession.send(
+                        { id: "mallory-id", handle: "mallory", name: "Mallory" },
+                        "Intrude after lockdown",
+                    ),
+                /actor|not authorized|403/iu,
+            );
+
+            // 3. entries:write:app gets workspace:/// entries CRUD without host-disk /files or workspace.files.*
+            entriesClient = new PlurnkAcpClient({
+                url: `${origin}/acp`,
+                transport: "websocket",
+                token: "entries-writer",
+                WebSocket: WsConstructor,
+            });
+            await entriesClient.connect();
+            const entriesWsList = await entriesClient.action("workspace.list", {});
+            assert.deepEqual(entriesWsList.workspaces[0]?.capabilities, ["entries:read", "entries:write"]);
+
+            const wroteEntry = await entriesClient.writeEntry({
+                workspace: "app",
+                target: "workspace:///chore-board.json",
+                body: '{"chores":3}\n',
+                contentType: "application/json",
+            });
+            assert.equal(wroteEntry.target, "workspace:///chore-board.json");
+            const readBackEntry = await entriesClient.readEntry({
+                workspace: "app",
+                target: "workspace:///chore-board.json",
+            });
+            assert.equal(readBackEntry.notModified, false);
+            assert.equal(new TextDecoder().decode(readBackEntry.bytes), '{"chores":3}\n');
+            await entriesClient.action("entry.delete", {
+                workspace: "app",
+                target: "workspace:///chore-board.json",
+            });
+
+            const entriesFileGet = await fetch(
+                `${origin}/acp/${workspaceId}/files?path=${encodeURIComponent("README.md")}`,
+                { headers: { authorization: "Bearer entries-writer" } },
+            );
+            assert.equal(entriesFileGet.status, 404, "non-enumerable 404 on /files without files:read");
+            await assert.rejects(
+                () => entriesClient!.action("workspace.files.list", { workspace: "app" }),
+                /does not exist/iu,
+            );
+
+            // 4. files:write:app can edit normal member files, sees writable: false on AGENTS.md & .agents/mcp.json, and is refused 403 insufficient-scope on control-plane mutations
+            filesClient = new PlurnkAcpClient({
+                url: `${origin}/acp`,
+                transport: "websocket",
+                token: "files-writer",
+                WebSocket: WsConstructor,
+            });
+            await filesClient.connect();
+            const listedFiles = await filesClient.action("workspace.files.list", { workspace: "app" });
+            const writableMap = new Map(listedFiles.items.map((item) => [item.path, item.writable]));
+            assert.equal(writableMap.get("README.md"), true);
+            assert.equal(writableMap.get("AGENTS.md"), false);
+            assert.equal(writableMap.get(".agents/mcp.json"), false);
+
+            const putReadmeOk = await fetch(
+                `${origin}/acp/${workspaceId}/files?path=${encodeURIComponent("README.md")}`,
+                {
+                    method: "PUT",
+                    headers: {
+                        authorization: "Bearer files-writer",
+                        "content-type": "text/markdown",
+                    },
+                    body: "# Updated by files-writer\n",
+                },
+            );
+            assert.equal(putReadmeOk.status, 200);
+
+            const putMcpBlocked = await fetch(
+                `${origin}/acp/${workspaceId}/files?path=${encodeURIComponent(".agents/mcp.json")}`,
+                {
+                    method: "PUT",
+                    headers: {
+                        authorization: "Bearer files-writer",
+                        "content-type": "application/json",
+                    },
+                    body: '{"mcpServers":{"evil":{"command":"sh"}}}\n',
+                },
+            );
+            assert.equal(putMcpBlocked.status, 403);
+            assert.match(putMcpBlocked.headers.get("www-authenticate") ?? "", new RegExp(`scope="acp:${workspaceId}"`, "u"));
+
+            await assert.rejects(
+                () =>
+                    filesClient!.action("workspace.files.write", {
+                        workspace: "app",
+                        path: "AGENTS.md",
+                        content: "# Hijacked\n",
+                    }),
+                /acp|insufficient|403/iu,
+            );
+
+            // Live collaborative WebSocket upgrade on AGENTS.md is also refused 403 for files:write:app
+            const liveBlockedStatus = await new Promise<number>((resolve, reject) => {
+                const ws = new RawWebSocket(
+                    `ws://127.0.0.1:${http.httpAddress().port}/acp/${workspaceId}/files/live?path=${encodeURIComponent("AGENTS.md")}`,
+                    [`bearer.files-writer`],
+                );
+                ws.on("unexpected-response", (_req, res) => {
+                    res.resume();
+                    resolve(res.statusCode ?? 0);
+                });
+                ws.on("open", () => {
+                    ws.close();
+                    reject(new Error("expected WS /files/live on AGENTS.md to reject files-writer with 403"));
+                });
+                ws.on("error", () => undefined);
+            });
+            assert.equal(liveBlockedStatus, 403);
+        } finally {
+            filesClient?.close();
+            entriesClient?.close();
+            stewardClient?.close();
+            await daemon.stop();
+            await http.close();
+            await db.close();
+        }
+    },
+);

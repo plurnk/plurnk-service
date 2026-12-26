@@ -963,7 +963,7 @@ const EVENTS_UNSUBSCRIBE_PARAMS_SCHEMA: JsonSchemaType = {
 
 const isEventPermittedForTarget = (descriptor: EventTypeDescriptor, target: McpRouteTarget): boolean => {
     if (descriptor.name === "workspace.file.changed") {
-        return target.hasFilesReadAccess || target.hasSessionAccess;
+        return target.hasEntriesReadAccess || target.hasFilesReadAccess || target.hasSessionAccess;
     }
     return target.hasSessionAccess;
 };

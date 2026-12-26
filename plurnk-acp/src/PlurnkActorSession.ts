@@ -140,6 +140,10 @@ export interface PlurnkActorSessionOptions {
     readonly sessionName?: string;
     readonly projectRoot?: string | null;
     readonly reference?: EnsureSessionOptions["reference"];
+    readonly persona?: string | null;
+    readonly scopes?: readonly string[];
+    readonly visibility?: "workspace" | "actor";
+    readonly attenuate?: boolean;
     readonly create?: boolean;
     readonly delegateActor?: boolean;
     readonly projection?: "all" | "messages";
@@ -717,6 +721,24 @@ export class PlurnkActorSession {
             }
             const cwd = this.#options.cwd ?? "/";
             const projection = this.#options.projection ?? "messages";
+            const effectiveVisibility =
+                this.#options.visibility ?? (this.#options.delegateActor === true ? "actor" : undefined);
+            const assertDelegateActorAttenuated = (
+                canonicalId: string,
+                plurnk: Readonly<Record<string, unknown>> | null,
+            ): void => {
+                if (this.#options.delegateActor !== true) return;
+                const explicitlyAllowedAcp =
+                    Array.isArray(this.#options.scopes) && this.#options.scopes.includes("acp");
+                if (explicitlyAllowedAcp) return;
+                const sessObj = isRecord(plurnk?.session) ? plurnk.session : null;
+                if (sessObj === null || !Array.isArray(sessObj.capabilityScope)) {
+                    this.#client.untrackSession(canonicalId);
+                    throw new Error(
+                        `PlurnkActorSession with delegateActor: true refused unattenuated session '${canonicalId}' (capabilityScope: "acp"). Declare 'scopes' on the session's PERSONA.md, pass 'scopes' on PlurnkActorSessionOptions, attenuate the client with Plurnk-Assume-Scope, or pass scopes: ["acp"] to opt in explicitly.`,
+                    );
+                }
+            };
             if (
                 this.#options.sessionId !== undefined &&
                 this.#options.create !== true &&
@@ -734,17 +756,22 @@ export class PlurnkActorSession {
                             ...(this.#options.workspaceName !== undefined
                                 ? { workspaceName: this.#options.workspaceName }
                                 : {}),
+                            ...(this.#options.persona !== undefined ? { persona: this.#options.persona } : {}),
+                            ...(this.#options.scopes !== undefined ? { scopes: [...this.#options.scopes] } : {}),
+                            ...(effectiveVisibility !== undefined ? { visibility: effectiveVisibility } : {}),
+                            ...(this.#options.attenuate !== undefined ? { attenuate: this.#options.attenuate } : {}),
                         },
                     },
                 });
                 const plurnk = extractPlurnkRecord(resumed._meta);
-                this.#syncOpenMessagesFromPlurnk(plurnk);
                 const wsObj = isRecord(plurnk?.workspace) ? plurnk.workspace : null;
                 const sessObj = isRecord(plurnk?.session) ? plurnk.session : null;
                 const canonical =
                     typeof wsObj?.id === "number" && typeof sessObj?.name === "string"
                         ? `${wsObj.id}#${sessObj.name}`
                         : this.#options.sessionId;
+                assertDelegateActorAttenuated(canonical, plurnk);
+                this.#syncOpenMessagesFromPlurnk(plurnk);
                 this.#boundSessionId = canonical;
                 if (this.#sessionLifecycle === "disconnected" || this.#sessionLifecycle === "hibernating") {
                     this.#sessionLifecycle = "idle";
@@ -760,9 +787,15 @@ export class PlurnkActorSession {
                 ...(this.#options.sessionName !== undefined ? { sessionName: this.#options.sessionName } : {}),
                 ...(this.#options.projectRoot !== undefined ? { projectRoot: this.#options.projectRoot } : {}),
                 ...(this.#options.reference !== undefined ? { reference: this.#options.reference } : {}),
+                ...(this.#options.persona !== undefined ? { persona: this.#options.persona } : {}),
+                ...(this.#options.scopes !== undefined ? { scopes: this.#options.scopes } : {}),
+                ...(effectiveVisibility !== undefined ? { visibility: effectiveVisibility } : {}),
+                ...(this.#options.attenuate !== undefined ? { attenuate: this.#options.attenuate } : {}),
                 projection,
             });
-            this.#syncOpenMessagesFromPlurnk(extractPlurnkRecord(ensured._meta));
+            const ensuredPlurnk = extractPlurnkRecord(ensured._meta);
+            assertDelegateActorAttenuated(ensured.sessionId, ensuredPlurnk);
+            this.#syncOpenMessagesFromPlurnk(ensuredPlurnk);
             this.#boundSessionId = ensured.sessionId;
             if (this.#sessionLifecycle === "disconnected" || this.#sessionLifecycle === "hibernating") {
                 this.#sessionLifecycle = "idle";

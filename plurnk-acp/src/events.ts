@@ -998,6 +998,9 @@ export const dispatchDaemonEvent = (
                     if (visited.has(session)) continue;
                     visited.add(session);
                     if (session.workspaceId !== workspaceId || session.sessionId !== params.sessionId) continue;
+                    if (params.persona === null || typeof params.persona === "string") {
+                        session.persona = params.persona;
+                    }
                     if (params.capabilityScope !== undefined) {
                         session.capabilityScope =
                             params.capabilityScope === null ? null : [...params.capabilityScope];

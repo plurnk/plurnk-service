@@ -7,6 +7,7 @@ import {
     actorsMatch,
     createInsufficientScopeRefusal,
     deriveWorkspaceSessionCapabilityScope,
+    effectiveWorkspaceEntryAccess,
     effectiveWorkspaceFileAccess,
     evaluatePrincipalCapabilities,
     excerptOf,
@@ -24,7 +25,7 @@ import {
     requiredWorkspaceCapabilityForFileAction,
     resolveExecutionStreamTarget,
     satisfiesCapabilityScope,
-    sessionAllowsFiles,
+    sessionAllowsEntries,
     summarizeExecutionChannels,
     type ExteriorActorInput,
     type LogEntryWire,
@@ -581,6 +582,7 @@ export const dispatchBuiltinAction = async (args: {
         }
         const fullAuthority = evaluated.capabilities.acp || evaluated.capabilities.fullAuthority;
         let workspaceId: number;
+        let isWsFullAuth = fullAuthority;
         if (fullAuthority) {
             const target = await resolveActionTarget(seam, rawParams, params, false);
             workspaceId = target.workspaceId;
@@ -628,6 +630,8 @@ export const dispatchBuiltinAction = async (args: {
                 });
             }
             workspaceId = matched.id;
+            const matchedTarget = workspaceScopeTarget(matched.id, matched.name);
+            isWsFullAuth = isWorkspaceFullAuthority(evaluated.capabilities, matchedTarget);
             const requiredCap = requiredWorkspaceCapabilityForFileAction(kind);
             if (
                 requiredCap !== null &&
@@ -674,6 +678,7 @@ export const dispatchBuiltinAction = async (args: {
                     ...(typeof params.query === "string" ? { query: params.query } : {}),
                     ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
                     ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+                    isFullWorkspaceAuthority: isWsFullAuth,
                 }),
             };
         }
@@ -685,6 +690,7 @@ export const dispatchBuiltinAction = async (args: {
             const readRes = await seam.readWorkspaceFile({
                 workspaceId,
                 path: typeof params.path === "string" ? params.path : "",
+                isFullWorkspaceAuthority: isWsFullAuth,
             });
             return {
                 handled: true,
@@ -722,6 +728,7 @@ export const dispatchBuiltinAction = async (args: {
                     ...(typeof params.directory === "boolean" ? { directory: params.directory } : {}),
                     ...(expectedRevision === undefined ? {} : { expectedRevision }),
                     ...(typeof params.createOnly === "boolean" ? { createOnly: params.createOnly } : {}),
+                    isFullWorkspaceAuthority: isWsFullAuth,
                     ...actorExt,
                 }),
             };
@@ -741,6 +748,7 @@ export const dispatchBuiltinAction = async (args: {
                     from: typeof params.from === "string" ? params.from : "",
                     to: typeof params.to === "string" ? params.to : "",
                     ...(expectedRevision === undefined ? {} : { expectedRevision }),
+                    isFullWorkspaceAuthority: isWsFullAuth,
                     ...actorExt,
                 }),
             };
@@ -758,6 +766,7 @@ export const dispatchBuiltinAction = async (args: {
                 workspaceId,
                 path: typeof params.path === "string" ? params.path : "",
                 ...(expectedRevision === undefined ? {} : { expectedRevision }),
+                isFullWorkspaceAuthority: isWsFullAuth,
                 ...actorExt,
             }),
         };
@@ -1083,6 +1092,7 @@ export const dispatchBuiltinAction = async (args: {
                 const wsScope = workspaceScopeTarget(ws.id, ws.name);
                 if (
                     hasWorkspaceParticipantAccess(caps, wsScope) ||
+                    effectiveWorkspaceEntryAccess(caps, wsScope) !== "none" ||
                     (ws.projectRoot === null && effectiveWorkspaceFileAccess(caps, wsScope) !== "none")
                 ) {
                     candidateWorkspaces.push(ws);
@@ -1138,10 +1148,9 @@ export const dispatchBuiltinAction = async (args: {
             const wsTarget = workspaceScopeTarget(matched.id, matched.name);
             const wsFull = isWorkspaceFullAuthority(caps, wsTarget);
             const wsSession = hasWorkspaceSessionAccess(caps, wsTarget);
-            const hasFilesWrite =
-                (matched.projectRoot === null
-                    ? effectiveWorkspaceFileAccess(caps, wsTarget) === "write"
-                    : satisfiesCapabilityScope(caps, `files:write:${workspaceId}`, granted));
+            const hasEntriesWrite =
+                effectiveWorkspaceEntryAccess(caps, wsTarget) === "write" ||
+                satisfiesCapabilityScope(caps, `entries:write:${workspaceId}`, granted);
 
             if (wsFull) {
                 const target = await resolveActionTarget(
@@ -1165,7 +1174,7 @@ export const dispatchBuiltinAction = async (args: {
                     });
                 }
                 sessionId = target.hasSession ? target.sessionId : undefined;
-            } else if (wsSession && (!isWorkspaceEntryTarget || !hasFilesWrite || explicitSessionProvided)) {
+            } else if (wsSession && (!isWorkspaceEntryTarget || !hasEntriesWrite || explicitSessionProvided)) {
                 const target = await resolveActionTarget(
                     seam,
                     { ...rawParams, workspaceId },
@@ -1183,8 +1192,8 @@ export const dispatchBuiltinAction = async (args: {
                         target.sessionCapabilityScope,
                         target.sessionName,
                     );
-                    if (isWorkspaceEntryTarget && !sessionAllowsFiles(target.sessionCapabilityScope, "write")) {
-                        throwAcpInsufficientScope([`files:write:${workspaceId}`]);
+                    if (isWorkspaceEntryTarget && !sessionAllowsEntries(target.sessionCapabilityScope, "write")) {
+                        throwAcpInsufficientScope([`entries:write:${workspaceId}`]);
                     }
                     sessionId = target.sessionId;
                 } else {
@@ -1192,8 +1201,8 @@ export const dispatchBuiltinAction = async (args: {
                     if (!derived.allowed) {
                         return throwAcpInsufficientScope([`acp:${workspaceId}`]);
                     }
-                    if (isWorkspaceEntryTarget && !sessionAllowsFiles(derived.scope, "write")) {
-                        return throwAcpInsufficientScope([`files:write:${workspaceId}`]);
+                    if (isWorkspaceEntryTarget && !sessionAllowsEntries(derived.scope, "write")) {
+                        return throwAcpInsufficientScope([`entries:write:${workspaceId}`]);
                     }
                     if (kind === "entry.delete" && isSessionEntryTarget) {
                         throw toRequestError({
@@ -1208,8 +1217,8 @@ export const dispatchBuiltinAction = async (args: {
                     }
                 }
             } else {
-                if (!hasFilesWrite) {
-                    throwAcpInsufficientScope([`files:write:${workspaceId}`]);
+                if (!hasEntriesWrite) {
+                    throwAcpInsufficientScope([`entries:write:${workspaceId}`]);
                 }
                 if (!isWorkspaceEntryTarget) {
                     throwAcpInsufficientScope([`acp:${workspaceId}`, `session:${workspaceId}`]);

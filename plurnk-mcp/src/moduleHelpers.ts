@@ -277,11 +277,13 @@ export const startResidentWorkspaces = async ({
     seam,
     openWork,
     workspacePaths,
+    servicePaths,
 }: {
     readonly env: NodeJS.ProcessEnv;
     readonly seam: StartSeam;
     readonly openWork: OpenWorkCoordinator;
     readonly workspacePaths: ModuleSetupSeam["workspacePaths"];
+    readonly servicePaths?: ModuleSetupSeam["servicePaths"];
 }): Promise<void> => {
     let envDefs: ReturnType<typeof serviceDefinitions>;
     try {
@@ -303,10 +305,11 @@ export const startResidentWorkspaces = async ({
         workspaces = await seam.listWorkspaces({ archived: false });
     }
     let operatorDefs = envDefs;
-    if (workspaces.length > 0) {
+    if (servicePaths !== undefined || workspaces.length > 0) {
         try {
-            const firstId = workspaces[0].id;
-            const { configurationRoots } = await workspacePaths(firstId);
+            const { configurationRoots } = servicePaths !== undefined
+                ? servicePaths()
+                : await workspacePaths(workspaces[0].id);
             const nonProjectDirs = configurationRoots
                 .filter(({ scope }) => scope !== "project")
                 .map(({ directory }) => directory);
@@ -316,6 +319,20 @@ export const startResidentWorkspaces = async ({
             // Invalid optional configuration is reported lazily during workspace sync ({§configuration-repair-path}).
         }
     }
+    const wsConfigDirsCache = new Map<number, readonly string[]>();
+    const configDirsForWorkspace = async (workspaceId: number): Promise<readonly string[]> => {
+        const cached = wsConfigDirsCache.get(workspaceId);
+        if (cached !== undefined) return cached;
+        try {
+            const { configurationRoots } = await workspacePaths(workspaceId);
+            const dirs = configurationRoots.map(({ directory }) => directory);
+            wsConfigDirsCache.set(workspaceId, dirs);
+            return dirs;
+        } catch {
+            wsConfigDirsCache.set(workspaceId, []);
+            return [];
+        }
+    };
     const activateIds = new Set<number>();
     for (const entry of operatorDefs) {
         let rawWs: string | readonly string[] | undefined;
@@ -342,7 +359,15 @@ export const startResidentWorkspaces = async ({
                 targetWorkspaces.push(await openWork.ensureWorkspace(name));
             }
         }
+        const fileSourcePath = entry.provenance?.kind === "file" ? entry.provenance.source : undefined;
         for (const ws of targetWorkspaces) {
+            if (fileSourcePath !== undefined) {
+                const wsDirs = await configDirsForWorkspace(ws.id);
+                const admittedByWorkspaceRoots = wsDirs.some(
+                    (dir) => fileSourcePath === `${dir}/mcp.json` || fileSourcePath.startsWith(`${dir}/mcp.d/`),
+                );
+                if (!admittedByWorkspaceRoots) continue;
+            }
             if (rawSess !== undefined && rawSess.length > 0 && !rawSess.includes("${")) {
                 await openWork.ensureSession(ws.id, rawSess);
             }
