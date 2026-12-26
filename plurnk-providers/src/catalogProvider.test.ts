@@ -657,11 +657,17 @@ test("{§provider-effort} {§provider-failure-normalization} Google thinkingBudg
         })}\n\n`, { headers: { "content-type": "text/event-stream" } });
     });
 
+    const adaptive = catalogProviderFromEnv("google", {
+        ...env,
+        GEMINI_API_KEY: "test-key",
+        PLURNK_PROVIDERS_EFFORT: "adaptive",
+        PLURNK_PROVIDERS_RETRY_ATTEMPTS: "2",
+    }, "gemini-4-argon");
     const budgeted = catalogProviderFromEnv("google", {
         ...env,
         GEMINI_API_KEY: "test-key",
         PLURNK_PROVIDERS_EFFORT: "adaptive",
-        PLURNK_PROVIDERS_REASONING_BUDGET: "30000",
+        PLURNK_PROVIDERS_REASONING_BUDGET: String(adaptive!.outputBudget! - 1),
     }, "gemini-4-argon");
     const first = await budgeted?.generate({
         sessionId: "google-budgeted-tool",
@@ -674,12 +680,6 @@ test("{§provider-effort} {§provider-failure-normalization} Google thinkingBudg
     assert.equal(first?.assistant.toolCalls?.length, 1);
     assert.equal(first?.assistant.toolCalls?.[0]?.name, "mcp");
 
-    const adaptive = catalogProviderFromEnv("google", {
-        ...env,
-        GEMINI_API_KEY: "test-key",
-        PLURNK_PROVIDERS_EFFORT: "adaptive",
-        PLURNK_PROVIDERS_RETRY_ATTEMPTS: "2",
-    }, "gemini-4-argon");
     const second = await adaptive?.generate({
         sessionId: "google-retry-starved",
         messages: [{ role: "user", content: "hello" }],
