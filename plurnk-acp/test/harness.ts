@@ -1449,10 +1449,21 @@ export const createHarness = async (options?: {
                 }
             }
             const deletedIds = [...toDelete];
+            const deletedNames = new Set<string>();
             for (let i = sessions.length - 1; i >= 0; i -= 1) {
                 const row = sessions[i];
                 if (row !== undefined && toDelete.has(row.id)) {
+                    deletedNames.add(row.name);
                     sessions.splice(i, 1);
+                }
+            }
+            for (const deletedName of deletedNames) {
+                const prefix = `session://${deletedName}/`;
+                for (const key of [...entryContents.keys()]) {
+                    if (key.startsWith(prefix)) {
+                        entryContents.delete(key);
+                        entryMimetypes.delete(key);
+                    }
                 }
             }
             const res = { id: sessionId, sessionIds: deletedIds };

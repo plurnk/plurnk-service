@@ -148,4 +148,57 @@ describe("{§acp-workspace-entries} {§acp-plurnk-metadata} plurnk-acp entry act
             }
         },
     );
+
+    test(
+        "{§acp-http-authorization} {§session-capability-scope}: HTTP /entries refuses cross-session session://<other>/* access when <other> is absent or exceeds the caller session capability envelope (#1807)",
+        async () => {
+            const h = await createHarness({
+                authMode: "oauth",
+                scopesSupported: ["openid", "acp", "session"],
+            });
+            try {
+                h.port.registerToken("session-ws1-token", {
+                    subject: "driver-1",
+                    scopes: ["openid", "session:1"],
+                    expiresAt: Date.now() + 60_000,
+                });
+                h.port.sessions.push({
+                    id: 2,
+                    workspaceId: 1,
+                    name: "guest",
+                    createdAt: "2026-12-26T00:00:00.000Z",
+                    origin: "model",
+                    owner: "acp://driver-1",
+                    parentSessionId: null,
+                    kind: "root",
+                    lifecycle: "idle",
+                    archivedAt: null,
+                    capabilityScope: [],
+                });
+
+                for (const [method, target] of [
+                    ["GET", "session://session1/AGENTS.md"],
+                    ["PUT", "session://session1/AGENTS.md"],
+                    ["DELETE", "session://session1/AGENTS.md"],
+                    ["GET", "session://future-admin/AGENTS.md"],
+                    ["PUT", "session://future-admin/AGENTS.md"],
+                ] as const) {
+                    const res = await fetch(
+                        `${h.baseUrl}/1/entries?target=${encodeURIComponent(target)}&session=guest`,
+                        {
+                            method,
+                            headers: {
+                                authorization: "Bearer session-ws1-token",
+                                ...(method === "PUT" ? { "content-type": "text/markdown" } : {}),
+                            },
+                            ...(method === "PUT" ? { body: "poison" } : {}),
+                        },
+                    );
+                    assert.equal(res.status, 403, `${method} ${target} with session=guest must fail 403`);
+                }
+            } finally {
+                await h.close();
+            }
+        },
+    );
 });

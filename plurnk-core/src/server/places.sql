@@ -52,6 +52,15 @@ BEGIN
     UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE id = OLD.id OR archived_by = OLD.id;
 END;
 
+-- INIT: sessions_retire_entries
+-- {§machine-processes} {§session-scheme}: deleting a session (directly or via parent/workspace cascade) reaps its session://<name>/* entries.
+DROP TRIGGER IF EXISTS sessions_retire_entries;
+CREATE TRIGGER sessions_retire_entries
+AFTER DELETE ON sessions
+BEGIN
+    DELETE FROM entries WHERE workspace_id = OLD.workspace_id AND scheme = 'session' AND authority = OLD.name;
+END;
+
 -- PREP: place_scope
 -- The sessions an archive or delete covers, a session and every session beneath it or every session of a workspace, each with its live
 -- loops ({§session-loop-lifecycle}) and open streams.

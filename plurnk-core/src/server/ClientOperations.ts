@@ -19,6 +19,7 @@ import ErrorDetail from "../sql/ErrorDetail.ts";
 import PassiveStreams from "../schemes/PassiveStreams.ts";
 import { missDetail, missExtensions, renderAddress } from "../sql/plurnk-uri.ts";
 import RuntimeSession from "../session/RuntimeSession.ts";
+import SessionCapabilities from "../session/SessionCapabilities.ts";
 import type SchemeRegistry from "../schemes/SchemeRegistry.ts";
 import Turn from "../session/Turn.ts";
 import type WorkspaceGate from "../session/WorkspaceGate.ts";
@@ -981,6 +982,28 @@ export default class ClientOperations {
                                       }
                                     : {}),
                             };
+
+                            const capabilityDenial = await SessionCapabilities.admitStatement({
+                                db: this.#db,
+                                schemes: this.#schemes,
+                                statement,
+                                ctx: schemeCtx,
+                            });
+                            if (capabilityDenial !== null) {
+                                const failResult = Results.assert(capabilityDenial);
+                                const logId = await this.#engine.recordClientLogEntry({
+                                    statement,
+                                    result: failResult,
+                                    workspaceId,
+                                    sessionId: runtimeSessionId,
+                                    loopId: runtimeLoopId,
+                                    turnId,
+                                });
+                                await Turn.complete(this.#db, turnId, failResult.status);
+                                turnOpen = false;
+                                await this.#emitLogEntry(workspaceId, logId);
+                                throw new OperationFailureError(failResult);
+                            }
 
                             if (!isBinary) {
                                 const formatError = await new DbProjectionCaps(schemeCtx).validateContent(

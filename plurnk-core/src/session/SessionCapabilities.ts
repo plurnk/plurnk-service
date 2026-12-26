@@ -523,6 +523,15 @@ export default class SessionCapabilities {
                 name: authority,
             });
             if (other === undefined) {
+                const pathname = target.pathname ?? "";
+                if (pathname !== "" && pathname !== "/") {
+                    return SessionCapabilities.insufficientScopeFailure(
+                        `Operation '${op}' on '${target.raw}' requires unattenuated workspace authority ('acp') when session '${authority}' does not exist.`,
+                        "acp",
+                        scope,
+                        { operation: op, target: target.raw, session: authority },
+                    );
+                }
                 // Creating a brand-new child via `work`/`fork` or letting `Session.ts` report 404 on missing targets.
                 return null;
             }
