@@ -1523,7 +1523,7 @@ test("{§session-initialization-entry}: shared reference maintenance does not br
     assert.ok(entries.length > 0, "the actual reference tree was materialized");
 });
 
-test("{§execution-output-identity}: scratch survives its namesake actor and remains workspace-local", async () => {
+test("{§execution-output-identity} {§session-scheme}: scratch remains workspace-local and deleting a session reaps only that workspace's session://<name>/* entries", async () => {
     await using db = await openMigrated();
     const engine = new Engine({ db, schemes: new SchemeRegistry() });
     const spaces = await Promise.all(["one", "two"].map(async (name) => {
@@ -1541,7 +1541,6 @@ test("{§execution-output-identity}: scratch survives its namesake actor and rem
     }));
     const author = await insertSession(db, spaces[0].workspaceId, null, "author");
     assert.equal((await spaces[0].run('await plurnk.edit({"path":"session://author/note.md","content":"first workspace"});')).status, 201);
-    await db.test_delete_session.run({ id: author });
     assert.equal((await spaces[0].run('await plurnk.read({"path":"session://author/note.md"});')).content, "first workspace");
     const catalog = await spaces[0].run('await plurnk.find({"path":"session://author/*.md"});');
     assert.match(JSON.stringify(catalog.results), /session:\/\/author\/note\.md/);
@@ -1549,9 +1548,11 @@ test("{§execution-output-identity}: scratch survives its namesake actor and rem
     assert.equal((await spaces[1].run('await plurnk.copy({"from":"session://author/note.md","to":"workspace:///copy.md"});')).status, 404);
     assert.equal((await spaces[1].run('await plurnk.read({"path":"workspace:///copy.md"});')).status, 404);
     assert.equal((await spaces[1].run('await plurnk.edit({"path":"session://author/note.md","content":"second workspace"});')).status, 201);
+    await db.test_delete_session.run({ id: author });
+    assert.equal((await spaces[0].run('await plurnk.read({"path":"session://author/note.md"});')).status, 404, "deleting author reaps session://author/* in spaces[0]");
+    assert.equal((await spaces[1].run('await plurnk.read({"path":"session://author/note.md"});')).content, "second workspace", "spaces[1] session://author/* is untouched");
     assert.equal((await spaces[1].run('await plurnk.move({"from":"session://author/note.md","to":"workspace:///copy.md"});')).status, 201);
     assert.equal((await spaces[1].run('await plurnk.read({"path":"workspace:///copy.md"});')).content, "second workspace");
-    assert.equal((await spaces[0].run('await plurnk.read({"path":"session://author/note.md"});')).content, "first workspace");
 });
 
 test("{§session-scheme} {§persona-discovery}: work and fork bind durable persona, forward spawn overrides, inherit persona on fork, and refuse missing personas, bad efforts, or options on existing sessions (#1521)", async () => {

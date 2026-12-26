@@ -914,6 +914,33 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             }
         };
 
+        const assertTargetSessionWithinScope = async (
+            contextSession: NonNullable<typeof resolvedSession>,
+        ): Promise<boolean> => {
+            const authorityMatch = /^session:\/\/([^/?#]+)(?:\/|$)/u.exec(strippedTarget);
+            const rawAuthority = authorityMatch?.[1] ?? "";
+            let authority = rawAuthority;
+            try {
+                authority = decodeURIComponent(rawAuthority);
+            } catch {
+                authority = rawAuthority;
+            }
+            if (authority.length === 0 || authority === contextSession.name) {
+                return true;
+            }
+            const targetSess = await this.#seam
+                .readSession({ workspaceId, identity: { name: authority } })
+                .catch(() => null);
+            return (
+                targetSess !== null &&
+                targetSess.origin === "model" &&
+                isSessionCapabilitySubset(
+                    targetSess.capabilityScope ?? null,
+                    contextSession.capabilityScope ?? null,
+                )
+            );
+        };
+
         if (isRead) {
             if (!isWsFullAuth) {
                 if (!evaluated.ok) {
@@ -1017,7 +1044,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     const derived = deriveWorkspaceSessionCapabilityScope(caps, wsTarget);
                     if (
                         !derived.allowed ||
-                        !isSessionCapabilitySubset(resolvedSession.capabilityScope ?? null, derived.scope)
+                        !isSessionCapabilitySubset(resolvedSession.capabilityScope ?? null, derived.scope) ||
+                        !(await assertTargetSessionWithinScope(resolvedSession))
                     ) {
                         rejectInsufficientScope([`acp:${workspaceId}`]);
                         return;
@@ -1285,7 +1313,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             const derived = deriveWorkspaceSessionCapabilityScope(evaluated.capabilities, wsTarget);
             if (
                 !derived.allowed ||
-                !isSessionCapabilitySubset(resolvedSession.capabilityScope ?? null, derived.scope)
+                !isSessionCapabilitySubset(resolvedSession.capabilityScope ?? null, derived.scope) ||
+                !(await assertTargetSessionWithinScope(resolvedSession))
             ) {
                 rejectInsufficientScope([`acp:${workspaceId}`]);
                 return;

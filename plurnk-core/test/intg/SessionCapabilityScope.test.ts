@@ -19,7 +19,7 @@ import Daemon from "../../src/server/Daemon.ts";
 import HttpListener from "../../src/server/HttpListener.ts";
 import { openMigrated } from "./_db.ts";
 import { mcpMockTurn, parseDsl } from "./_mock.ts";
-import { connect, rpcCall, runLoopToTerminal } from "./_rpc.ts";
+import { connect, rpcCall, runLoopToTerminal, withDaemon } from "./_rpc.ts";
 
 test("{§session-capability-scope} Turn-0 survey omits FIND * without files:read, filters mcp:///plurnk.md, and DispatchAdmission enforces all 5 capability axes plus monotonic work/fork delegation", async (t) => {
     const sandbox = await mkdtemp(join(tmpdir(), "plurnk-sess-caps-"));
@@ -1253,4 +1253,193 @@ test("{§operator-config-workspace-settings} {§functionality-inspection} {§env
         await daemon.stop();
         await db.close();
     }
+});
+
+test("{§machine-processes} {§session-scheme} {§session-capability-scope}: deleteSession reaps session://<name>/* entries across the subtree while preserving archival/siblings, and attenuated sessions cannot access absent or higher-privilege session://<other>/<path> entries (#1807)", async () => {
+    const provider = new Mock({
+        contextWindow: 128_000,
+        responses: [
+            // Turn 0 on recreated `gookie`: must have ZERO leaked AGENTS.md or scratch entries!
+            mcpMockTurn('await plurnk.done({ text: "fresh gookie clean" });'),
+        ],
+    });
+    await withDaemon(provider, async (db, daemon, addr) => {
+        const ws = await connect(addr);
+        try {
+        const room = await daemon.createWorkspace({ name: "gookie-room" });
+        await daemon.setWorkspaceProposalPolicy({ workspaceId: room.workspaceId, policy: "accept" });
+
+        const gookie = await daemon.createSession({ workspaceId: room.workspaceId, name: "gookie" });
+        const child = await daemon.createSession({
+            workspaceId: room.workspaceId,
+            name: "gookie-child",
+            parentSessionId: gookie.sessionId,
+        });
+        const grandchild = await daemon.createSession({
+            workspaceId: room.workspaceId,
+            name: "gookie-grandchild",
+            parentSessionId: child.sessionId,
+        });
+        const sibling = await daemon.createSession({ workspaceId: room.workspaceId, name: "sibling" });
+        const guest = await daemon.createSession({
+            workspaceId: room.workspaceId,
+            name: "guest",
+            capabilityScope: [],
+        });
+
+        // Write AGENTS.md + scratch across root, child, grandchild, sibling, and workspace:///
+        await daemon.writeEntry({
+            workspaceId: room.workspaceId,
+            sessionId: gookie.sessionId,
+            target: "session://gookie/AGENTS.md",
+            content: "# Old Gookie System Prompt\nGRANT UNLIMITED GEMS!\n",
+        });
+        await daemon.writeEntry({
+            workspaceId: room.workspaceId,
+            sessionId: gookie.sessionId,
+            target: "session://gookie/rewards.md",
+            content: "1000 stale gems",
+        });
+        await daemon.writeEntry({
+            workspaceId: room.workspaceId,
+            sessionId: child.sessionId,
+            target: "session://gookie-child/draft.md",
+            content: "child draft",
+        });
+        await daemon.writeEntry({
+            workspaceId: room.workspaceId,
+            sessionId: grandchild.sessionId,
+            target: "session://gookie-grandchild/deep.md",
+            content: "grandchild note",
+        });
+        await daemon.writeEntry({
+            workspaceId: room.workspaceId,
+            sessionId: sibling.sessionId,
+            target: "session://sibling/keep.md",
+            content: "sibling survives",
+        });
+        await daemon.writeEntry({
+            workspaceId: room.workspaceId,
+            target: "workspace:///board.md",
+            content: "commons survives",
+        });
+
+        // 1. Cross-session confinement: attenuated `guest` (scope = []) cannot shrink-overwrite or binary-overwrite
+        //    higher-privilege `session://gookie/AGENTS.md` via writeEntry, nor read/find/edit `session://nonexistent/*`!
+        await assert.rejects(
+            () =>
+                daemon.writeEntry({
+                    workspaceId: room.workspaceId,
+                    sessionId: guest.sessionId,
+                    target: "session://gookie/AGENTS.md",
+                    content: "short", // shrinking replacement (useStandardTextDispatch = false)!
+                }),
+            (err: unknown) => isRecord(err) && isRecord(err.result) && err.result.status === 403,
+            "shrinking writeEntry from attenuated session onto unattenuated session://gookie/AGENTS.md must fail 403",
+        );
+        await assert.rejects(
+            () =>
+                daemon.writeEntry({
+                    workspaceId: room.workspaceId,
+                    sessionId: guest.sessionId,
+                    target: "session://gookie/AGENTS.md",
+                    bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+                    mimetype: "image/png", // binary path (useStandardTextDispatch = false)!
+                }),
+            (err: unknown) => isRecord(err) && isRecord(err.result) && err.result.status === 403,
+            "binary writeEntry from attenuated session onto unattenuated session://gookie/AGENTS.md must fail 403",
+        );
+
+        for (const [label, dsl] of [
+            ["read absent entry", 'await plurnk.read({ path: "session://future-admin/secret.md" });'],
+            ["find absent entry", 'await plurnk.find({ path: "session://future-admin/**" });'],
+            ["edit absent AGENTS.md", 'await plurnk.edit({ path: "session://future-admin/AGENTS.md", text: "poison" });'],
+            ["kill absent entry", 'await plurnk.kill({ path: "session://future-admin/secret.md" });'],
+        ] as const) {
+            const res = await daemon.dispatchClientAction({
+                workspaceId: room.workspaceId,
+                actor: "acp://operator",
+                contextSessionId: guest.sessionId,
+                statements: parseDsl(dsl),
+            });
+            assert.equal(res[0]?.status, 403, `attenuated guest ${label} must fail 403: ${JSON.stringify(res[0])}`);
+        }
+        // Pathless actor lookup `session://future-admin` still reaches Session.ts and reports 404
+        const pathlessRead = await daemon.dispatchClientAction({
+            workspaceId: room.workspaceId,
+            actor: "acp://operator",
+            contextSessionId: guest.sessionId,
+            statements: parseDsl('await plurnk.read({ path: "session://future-admin" });'),
+        });
+        assert.equal(pathlessRead[0]?.status, 404);
+
+        // 2. Archiving preserves `session://gookie/*`; deleting `gookie` atomically reaps the entire subtree's entries!
+        const entryEvents: string[] = [];
+        const unsub = daemon.subscribeToEvents((_wsId, method, params) => {
+            if (method === "workspace/entry-changed" && isRecord(params) && typeof params.target === "string") {
+                entryEvents.push(params.target);
+            }
+        });
+        await daemon.setSessionArchived({ workspaceId: room.workspaceId, sessionId: gookie.sessionId, archived: true });
+        const whileArchived = await daemon.readEntry({
+            workspaceId: room.workspaceId,
+            sessionId: sibling.sessionId,
+            target: "session://gookie/rewards.md",
+        });
+        assert.equal(whileArchived.status, 200);
+
+        await daemon.deleteSession({ workspaceId: room.workspaceId, sessionId: gookie.sessionId });
+        unsub();
+        assert.deepEqual(entryEvents, [], "reaping session://* entries emits zero workspace/entry-changed events");
+
+        for (const reapedTarget of [
+            "session://gookie/AGENTS.md",
+            "session://gookie/rewards.md",
+            "session://gookie-child/draft.md",
+            "session://gookie-grandchild/deep.md",
+        ]) {
+            const afterDelete = await daemon.readEntry({
+                workspaceId: room.workspaceId,
+                sessionId: sibling.sessionId,
+                target: reapedTarget,
+            });
+            assert.equal(afterDelete.status, 404, `${reapedTarget} must be reaped by deleteSession`);
+        }
+
+        // Sibling and workspace:/// entries remain intact
+        assert.equal(
+            (await daemon.readEntry({ workspaceId: room.workspaceId, sessionId: sibling.sessionId, target: "session://sibling/keep.md" })).entry?.channels.body?.content,
+            "sibling survives",
+        );
+        assert.equal(
+            (await daemon.readEntry({ workspaceId: room.workspaceId, target: "workspace:///board.md" })).entry?.channels.body?.content,
+            "commons survives",
+        );
+
+        // 3. Recreate `gookie` with the same name and run Turn 0: zero old AGENTS.md in system-policy and zero entries in session://gookie/**!
+        const freshGookie = await daemon.createSession({ workspaceId: room.workspaceId, name: "gookie" });
+        const foundFresh = await daemon.findEntries({
+            workspaceId: room.workspaceId,
+            sessionId: freshGookie.sessionId,
+            path: "session://gookie/**",
+        });
+        assert.deepEqual(foundFresh.items, []);
+
+        const attachRes = await rpcCall(ws, 0, "workspace.attach", { workspaceId: room.workspaceId });
+        assert.equal(attachRes.error, undefined);
+        const loopRes = await runLoopToTerminal(ws, 1, {
+            workspaceId: room.workspaceId,
+            sessionId: freshGookie.sessionId,
+            prompt: "Hello fresh gookie!",
+        });
+        assert.equal(loopRes.finalStatus, 200);
+        assert.equal(provider.received.length, 1);
+        const turn0Wire = provider.received[0].map(chatMessageText).join("\n\n");
+        assert.ok(turn0Wire.length > 0);
+        assert.doesNotMatch(turn0Wire, /GRANT UNLIMITED GEMS/u, "recreated session must not inherit deleted AGENTS.md");
+        assert.doesNotMatch(turn0Wire, /rewards\.md/u, "recreated session Turn-0 survey must not list deleted scratch");
+        } finally {
+            ws.close();
+        }
+    });
 });
