@@ -730,7 +730,8 @@ export const validateScimUserSemantics = (user: ScimUser): ScimSemanticValidatio
             return { path: "#/meta/lastModified", message: "SCIM meta.lastModified must be a valid RFC 3339 timestamp." };
         }
     }
-    if (user.schemas[0] !== SCIM_CORE_USER_SCHEMA) {
+    const firstSchema: string | undefined = user.schemas[0];
+    if (firstSchema !== SCIM_CORE_USER_SCHEMA) {
         return { path: "#/schemas/0", message: `SCIM User schemas[0] must equal '${SCIM_CORE_USER_SCHEMA}'.` };
     }
     const declaredExtensions = new Set<string>();

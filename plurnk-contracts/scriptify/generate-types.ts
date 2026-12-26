@@ -7,12 +7,54 @@ import { compile } from "json-schema-to-typescript";
 const SCHEMA_DIR = "schema";
 const OUTPUT_FILE = "src/types.generated.ts";
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+
+// Preserve pure JSON Schema 2020-12 on disk while mapping unconstrained `{ "type": "object" }`
+// nodes to TypeScript `object` so structural `interface` definitions remain assignable under
+// `json-schema-to-typescript` v17 with `additionalProperties: false`.
+const annotateUnconstrainedObjects = (node: unknown): unknown => {
+    if (Array.isArray(node)) {
+        return node.map(annotateUnconstrainedObjects);
+    }
+    if (!isPlainRecord(node)) {
+        return node;
+    }
+    const clone: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(node)) {
+        clone[key] = annotateUnconstrainedObjects(val);
+    }
+    if (
+        clone.type === "object"
+        && !("properties" in clone)
+        && !("patternProperties" in clone)
+        && !("additionalProperties" in clone)
+        && !("allOf" in clone)
+        && !("anyOf" in clone)
+        && !("oneOf" in clone)
+        && !("$ref" in clone)
+        && !("tsType" in clone)
+    ) {
+        clone.tsType = "object";
+    }
+    return clone;
+};
+
+const loadAnnotatedSchema = async (filename: string): Promise<Record<string, unknown>> => {
+    const parsed: unknown = JSON.parse(await readFile(join(SCHEMA_DIR, filename), "utf8"));
+    const annotated = annotateUnconstrainedObjects(parsed);
+    if (!isPlainRecord(annotated)) {
+        throw new Error(`Expected JSON Schema object in ${filename}`);
+    }
+    return annotated;
+};
+
 const httpsResolver = {
     https: {
         canRead: /^https:\/\/schemas\.plurnk\.xyz\//,
-        async read({ url }: { url: string }): Promise<unknown> {
+        async read({ url }: { url: string }): Promise<Record<string, unknown>> {
             const filename = basename(new URL(url).pathname);
-            return JSON.parse(await readFile(join(SCHEMA_DIR, filename), "utf8"));
+            return loadAnnotatedSchema(filename);
         },
     },
 };
@@ -31,7 +73,7 @@ let combined = [
 
 for (const file of files) {
     const name = file.replace(/\.json$/, "");
-    const schema = JSON.parse(await readFile(join(SCHEMA_DIR, file), "utf8"));
+    const schema = await loadAnnotatedSchema(file);
     const source = await compile(schema, name, {
         bannerComment: "",
         $refOptions: {
