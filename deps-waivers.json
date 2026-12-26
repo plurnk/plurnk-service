@@ -121,14 +121,14 @@
                 "track": "branch",
                 "ref": "main",
                 "path": "schema",
-                "pinned": "8c5d07c80753556fa05e3f0445da224241a0c094",
+                "pinned": "de10e9ade14b9ba96c6dbc2f08f25818eadae5cc",
                 "disposition": "adopted",
                 "specTags": [
                     "mcp-authority",
                     "mcp-http-server"
                 ],
                 "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
-                "verifiedAt": "2026-12-25",
+                "verifiedAt": "2026-12-26",
                 "budgetDays": 14,
                 "notes": "Core 2026-07-28 MCP v2 protocol (stateless, MRTR, Streamable HTTP, 39 client conformance scenarios)"
             },
@@ -613,6 +613,16 @@
                 "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "Defer & Watch (#1801): awaiting modelcontextprotocol#3498 merge and @modelcontextprotocol/{core,client,server} SDK release"
+            },
+            {
+                "number": 3543,
+                "title": "Make the MCP project a CVE Numbering Authority",
+                "status": "accepted",
+                "disposition": "excluded",
+                "rationale": "Upstream governance and CVE Numbering Authority process SEP with no wire protocol surface.",
+                "reevaluateOn": "Never (governance-only document)",
+                "verifiedAt": "2026-12-26",
+                "budgetDays": 14
             }
         ]
     }

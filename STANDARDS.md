@@ -17,7 +17,7 @@ Generated deterministically from `deps-waivers.json` (`npm run standards:write`;
 
 | Family | Standard | Upstream Pin | Disposition | Witness / Issue / Rationale | Verified |
 | --- | --- | --- | --- | --- | --- |
-| MCP | [Model Context Protocol (core schema)](https://github.com/modelcontextprotocol/modelcontextprotocol) | `8c5d07c807` | `adopted` | {§mcp-authority}, {§mcp-http-server} · `plurnk-mcp/src/McpServerModule.test.ts` | 2026-12-25 |
+| MCP | [Model Context Protocol (core schema)](https://github.com/modelcontextprotocol/modelcontextprotocol) | `de10e9ade1` | `adopted` | {§mcp-authority}, {§mcp-http-server} · `plurnk-mcp/src/McpServerModule.test.ts` | 2026-12-26 |
 | MCP | [MCP Tasks Extension (SEP-2663)](https://github.com/modelcontextprotocol/ext-tasks) | `09781e83a0` | `adopted` | {§mcp-tasks}, {§mcp-http-server} · `plurnk-mcp/src/McpServerModule.test.ts` | 2026-12-25 |
 | MCP | [MCP Skills Extension (SEP-2640)](https://github.com/modelcontextprotocol/ext-skills) | `1556add740` | `adopted` | {§mcp-skills}, {§skills-sources} · `plurnk-mcp/src/McpResources.test.ts` | 2026-12-20 |
 | MCP | [MCP Auth Extensions (Client Credentials & EMA)](https://github.com/modelcontextprotocol/ext-auth) | `7b5b697afa` | `adopted` | {§oauth-client-credentials}, {§mcp-ema}, {§auth-oauth} · `plurnk-mcp/src/ema.test.ts` · [#664](https://github.com/plurnk/plurnk-service/issues/664) | 2026-12-25 |
@@ -32,6 +32,7 @@ Generated deterministically from `deps-waivers.json` (`npm run standards:write`;
 
 | SEP | Title | Upstream | Disposition | Witness / Issue / Rationale | Verified |
 | --- | --- | --- | --- | --- | --- |
+| [SEP-3543](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/3543) | Make the MCP project a CVE Numbering Authority | `accepted` | `excluded` | Upstream governance and CVE Numbering Authority process SEP with no wire protocol surface. (Re-evaluate: Never (governance-only document)) | 2026-12-26 |
 | [SEP-3498](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/3498) | Separating Data Model from Transport Representation | `accepted` | `implementing` | [#1801](https://repo.possumtech.com/plurnk/plurnk-service/issues/1801) | 2026-12-25 |
 | [SEP-3415](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/3415) | Events Extension | `final` | `adopted` | {§mcp-events}, {§mcp-http-server} · `plurnk-mcp/src/Events.test.ts` · [#663](https://github.com/plurnk/plurnk-service/issues/663) | 2026-12-25 |
 | [SEP-3392](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/3392) | Extension Lifecycle | `final` | `excluded` | Upstream governance process SEP with no wire protocol surface. (Re-evaluate: Never (governance-only document)) | 2026-12-25 |
