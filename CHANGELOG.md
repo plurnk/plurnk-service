@@ -8,6 +8,17 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.6.0 — 2026-12-27
+
+Features:
+
+- acp: add client.personas, watcher wake, and silent done settlement (#1812, #1813, #1814)
+- notifications: support GET /notifications?cwd= on watch endpoint and client (#1813)
+- personas: hydrate cold personas.list detail and add PersonaProfile (#1814)
+- acp: support actor-attributed application event turns via sendEvent (#1812)
+- acp: expose passive watch and schedule.watch notifications on PlurnkAcpClient (#1813)
+- personas: support optional title and metadata on PERSONA.md and personas.* (#1814)
+
 ## 14.5.0 — 2026-12-26
 
 Features:
