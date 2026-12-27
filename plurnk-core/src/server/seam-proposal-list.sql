@@ -24,7 +24,7 @@ SELECT le.id AS logEntryId, r.workspace_id AS workspaceId,
               )
         ) = 1
         THEN (
-            SELECT COALESCE(ms.source, ms.address) FROM message_sources ms
+            SELECT COALESCE(ms.address, ms.source) FROM message_sources ms
             WHERE ms.loop_id = le.loop_id
               AND ms.log_entry_id IS NOT NULL
               AND ms.log_entry_id <= le.id
@@ -55,7 +55,7 @@ SELECT le.id AS logEntryId, r.workspace_id AS workspaceId,
               AND lm.log_entry_id IS NOT NULL
               AND lm.log_entry_id <= le.id
         ) <= 1
-        THEN l.prompt_source
+        THEN COALESCE((SELECT lm.address FROM loop_messages lm WHERE lm.loop_id = l.id AND lm.ordinal = 1), l.prompt_source)
     END AS prompt_source
 FROM log_entries le
 JOIN sessions r ON r.id = le.session_id
@@ -91,7 +91,7 @@ SELECT le.id AS logEntryId, r.workspace_id AS workspaceId,
               )
         ) = 1
         THEN (
-            SELECT COALESCE(ms.source, ms.address) FROM message_sources ms
+            SELECT COALESCE(ms.address, ms.source) FROM message_sources ms
             WHERE ms.loop_id = le.loop_id
               AND ms.log_entry_id IS NOT NULL
               AND ms.log_entry_id <= le.id
@@ -122,7 +122,7 @@ SELECT le.id AS logEntryId, r.workspace_id AS workspaceId,
               AND lm.log_entry_id IS NOT NULL
               AND lm.log_entry_id <= le.id
         ) <= 1
-        THEN l.prompt_source
+        THEN COALESCE((SELECT lm.address FROM loop_messages lm WHERE lm.loop_id = l.id AND lm.ordinal = 1), l.prompt_source)
     END AS prompt_source
 FROM log_entries le
 JOIN sessions r ON r.id = le.session_id
@@ -157,7 +157,7 @@ SELECT le.id AS logEntryId, r.workspace_id AS workspaceId,
               )
         ) = 1
         THEN (
-            SELECT COALESCE(ms.source, ms.address) FROM message_sources ms
+            SELECT COALESCE(ms.address, ms.source) FROM message_sources ms
             WHERE ms.loop_id = le.loop_id
               AND ms.log_entry_id IS NOT NULL
               AND ms.log_entry_id <= le.id
@@ -188,7 +188,7 @@ SELECT le.id AS logEntryId, r.workspace_id AS workspaceId,
               AND lm.log_entry_id IS NOT NULL
               AND lm.log_entry_id <= le.id
         ) <= 1
-        THEN l.prompt_source
+        THEN COALESCE((SELECT lm.address FROM loop_messages lm WHERE lm.loop_id = l.id AND lm.ordinal = 1), l.prompt_source)
     END AS prompt_source
 FROM log_entries le
 JOIN sessions r ON r.id = le.session_id

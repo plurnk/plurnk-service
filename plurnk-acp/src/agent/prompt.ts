@@ -40,6 +40,7 @@ import {
     throwAcpInsufficientScope,
     throwSessionNotFound,
     toRequestError,
+    validateApplicationEventSource,
     workspaceScopeTarget,
 } from "../sessions.ts";
 import {
@@ -191,6 +192,30 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
             const actorOnly = isWorkspaceActorOnlyPrincipal(peerCaps, wsTarget);
             if (actorOnly && plurnkMeta.proposalPolicy !== undefined) {
                 throwAcpInsufficientScope([`acp:${bound.workspaceId}`, `session:${bound.workspaceId}`]);
+            }
+            const canDispatchApplicationEvents =
+                !actorOnly && (bound.isolatedActorId === undefined || canDelegateActor);
+            if (
+                !canDispatchApplicationEvents &&
+                (plurnkMeta.kind === "event" || plurnkMeta.rawEventSource !== undefined)
+            ) {
+                throwAcpInsufficientScope(
+                    [`acp:${bound.workspaceId}`, `session:${bound.workspaceId}`],
+                    "Actor participant tokens cannot dispatch application event turns.",
+                );
+            }
+            let eventSource: string | undefined;
+            if (plurnkMeta.rawEventSource !== undefined) {
+                if (plurnkMeta.kind !== "event") {
+                    const problem = Problems.create(
+                        "acp",
+                        "event-source-invalid",
+                        400,
+                        "_meta.plurnk.source requires _meta.plurnk.kind: 'event'.",
+                    );
+                    throw new RequestError(-32602, `${problem.detail} (event-source-invalid)`, { ...problem, problem });
+                }
+                eventSource = validateApplicationEventSource(plurnkMeta.rawEventSource);
             }
             if (
                 !actorOnly &&
@@ -590,7 +615,11 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                         workspaceId: bound.workspaceId,
                         sessionId: bound.sessionId,
                         prompt: text,
-                        source: messageAddress,
+                        ...(plurnkMeta.kind !== undefined ? { kind: plurnkMeta.kind } : {}),
+                        source:
+                            plurnkMeta.kind === "event" && eventSource !== undefined
+                                ? eventSource
+                                : messageAddress,
                         messageAddress,
                         ...(actorProfile !== undefined ? { actor: actorProfile } : {}),
                         ...(attachments.length > 0 ? { attachments } : {}),
@@ -656,6 +685,8 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                             loopId: ack.loopId,
                             action: ack.action,
                             ...(typeof ack.resource === "string" ? { resource: ack.resource } : {}),
+                            ...(plurnkMeta.kind !== undefined ? { kind: plurnkMeta.kind } : {}),
+                            ...(eventSource !== undefined ? { source: eventSource } : {}),
                             ...(actorProfile !== undefined ? { actor: actorProfile.handle, actorProfile } : {}),
                             workspace: {
                                 id: bound.workspaceId,

@@ -25,10 +25,10 @@ WHERE EXISTS (
 RETURNING id,
     CASE
         WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = $loop_id) = 1
-        THEN (SELECT COALESCE(um.source, um.address) FROM unanswered_messages um WHERE um.loop_id = $loop_id ORDER BY um.ordinal ASC LIMIT 1)
+        THEN (SELECT COALESCE(um.address, um.source) FROM unanswered_messages um WHERE um.loop_id = $loop_id ORDER BY um.ordinal ASC LIMIT 1)
         WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = $loop_id) = 0
          AND (SELECT COUNT(*) FROM loop_messages lm WHERE lm.loop_id = $loop_id) <= 1
-        THEN (SELECT prompt_source FROM loops WHERE id = $loop_id)
+        THEN COALESCE((SELECT lm.address FROM loop_messages lm WHERE lm.loop_id = $loop_id AND lm.ordinal = 1), (SELECT prompt_source FROM loops WHERE id = $loop_id))
     END AS promptSource,
     (SELECT name FROM sessions WHERE id = $session_id) AS sessionName;
 
@@ -41,10 +41,10 @@ SELECT i.id AS interactionId,
        i.turn_id AS turnId,
        CASE
            WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = i.loop_id) = 1
-           THEN (SELECT COALESCE(um.source, um.address) FROM unanswered_messages um WHERE um.loop_id = i.loop_id ORDER BY um.ordinal ASC LIMIT 1)
+           THEN (SELECT COALESCE(um.address, um.source) FROM unanswered_messages um WHERE um.loop_id = i.loop_id ORDER BY um.ordinal ASC LIMIT 1)
            WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = i.loop_id) = 0
             AND (SELECT COUNT(*) FROM loop_messages lm WHERE lm.loop_id = i.loop_id) <= 1
-           THEN l.prompt_source
+           THEN COALESCE((SELECT lm.address FROM loop_messages lm WHERE lm.loop_id = i.loop_id AND lm.ordinal = 1), l.prompt_source)
        END AS promptSource,
        i.recipient,
        i.request,
@@ -76,10 +76,10 @@ SELECT i.id AS interactionId,
        i.turn_id AS turnId,
        CASE
            WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = i.loop_id) = 1
-           THEN (SELECT COALESCE(um.source, um.address) FROM unanswered_messages um WHERE um.loop_id = i.loop_id ORDER BY um.ordinal ASC LIMIT 1)
+           THEN (SELECT COALESCE(um.address, um.source) FROM unanswered_messages um WHERE um.loop_id = i.loop_id ORDER BY um.ordinal ASC LIMIT 1)
            WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = i.loop_id) = 0
             AND (SELECT COUNT(*) FROM loop_messages lm WHERE lm.loop_id = i.loop_id) <= 1
-           THEN l.prompt_source
+           THEN COALESCE((SELECT lm.address FROM loop_messages lm WHERE lm.loop_id = i.loop_id AND lm.ordinal = 1), l.prompt_source)
        END AS promptSource,
        i.recipient,
        i.request,

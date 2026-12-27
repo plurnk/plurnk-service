@@ -642,6 +642,7 @@ export interface WorkloadIdentityAuthority {
 
 export interface ApplicationPersonaProjection {
     readonly name: string;
+    readonly title?: string;
     readonly description: string;
     readonly body: string;
     readonly source: string;
@@ -650,4 +651,5 @@ export interface ApplicationPersonaProjection {
     readonly outputSchema?: JsonSchema;
     readonly scopes?: readonly string[];
     readonly visibility?: SessionVisibility;
+    readonly metadata?: Readonly<Record<string, unknown>>;
 }

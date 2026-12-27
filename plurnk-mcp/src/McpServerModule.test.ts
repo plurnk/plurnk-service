@@ -3074,3 +3074,40 @@ test("{§mcp-http-server} {§session-capability-scope} entries:read:<workspace> 
         "HOST_SECRET=1\n",
     );
 });
+
+test("{§mcp-http-server} {§persona-discovery} projects bound persona.title onto serverInfo.title while preserving explicit session.title precedence (#1814)", async (t) => {
+    const h = await createHarness(t, {
+        initialWorkspaces: [{ id: 1, name: "family", archived: false, defaultPersona: "gookie" }],
+        initialSessions: [
+            { workspaceId: 1, id: 1, name: "_plurnk", origin: "_plurnk" },
+            { workspaceId: 1, id: 2, name: "untitled", origin: "model", persona: "gookie", title: null },
+            { workspaceId: 1, id: 3, name: "titled", origin: "model", persona: "gookie", title: "Custom Session Title" },
+        ],
+        personasByWorkspace: {
+            1: [
+                {
+                    name: "gookie",
+                    title: "Gookie Hamster",
+                    description: "Family study companion",
+                    body: "Encourage curiosity.",
+                    source: "persona://gookie/PERSONA.md",
+                },
+            ],
+        },
+    });
+
+    const wsClient = new Client({ name: "ws-probe", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+    await wsClient.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/family`)));
+    t.after(() => wsClient.close());
+    assert.equal(wsClient.getServerVersion()?.title, "Gookie Hamster");
+
+    const untitledClient = new Client({ name: "untitled-probe", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+    await untitledClient.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/family/untitled`)));
+    t.after(() => untitledClient.close());
+    assert.equal(untitledClient.getServerVersion()?.title, "Gookie Hamster");
+
+    const titledClient = new Client({ name: "titled-probe", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+    await titledClient.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/family/titled`)));
+    t.after(() => titledClient.close());
+    assert.equal(titledClient.getServerVersion()?.title, "Custom Session Title");
+});

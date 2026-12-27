@@ -16,6 +16,12 @@ import {
     type DaemonNotificationStreamEnvelope,
     type NotificationsSnapshotPayload,
 } from "@plurnk/plurnk-contracts";
+import {
+    PlurnkAcpClient,
+    createActorSession,
+    type ActorThreadMessage,
+    type ElicitationGateController,
+} from "@plurnk/plurnk-acp/client";
 import createMcpModules from "@plurnk/plurnk-mcp/module";
 import createPersonasModules from "@plurnk/plurnk-personas/module";
 import { Mock } from "@plurnk/plurnk-providers";
@@ -1474,6 +1480,324 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                     { op: "done", originMessageId: "m2", repliedToMessageIds: ["m2"] },
                 ],
             );
+        },
+    );
+
+    test(
+        "{§acp-actor-session} {§acp-daemon-client} {§notifications} end-to-end PlurnkActorSession.sendEvent and PlurnkAcpClient.schedule.watch over real Daemon SQLite, /acp, and /notifications (#1812, #1813)",
+        async (t) => {
+            const prevOpt = process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+            process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = "0";
+            t.after(() => {
+                if (prevOpt === undefined) delete process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+                else process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = prevOpt;
+            });
+
+            const db = await openMigrated();
+            const http = await bindListener();
+            const questionArgs = JSON.stringify({
+                message: "How confident did that deck feel?",
+                requestedSchema: {
+                    type: "object",
+                    properties: { confidence: { type: "string" } },
+                    required: ["confidence"],
+                },
+            });
+            const provider = new Mock({
+                contextWindow: viableWindow() * 4,
+                responses: [
+                    makeMockResponse(
+                        `await plurnk.question(${questionArgs});\nawait plurnk.wait({"text":"Await Alice reflection."});`,
+                    ),
+                    makeMockResponse(`await plurnk.done({"text":"Awesome 10/10 reflection, Alice!"});`),
+                ],
+            });
+            const daemon = new Daemon({ db, provider, http });
+            daemon.credentials.publish({
+                issuer: () => "https://auth.example.com",
+                scopesSupported: [
+                    "acp",
+                    "session",
+                    "actor",
+                    "entries:read",
+                    "entries:write",
+                    "schedule:read",
+                    "schedule:write",
+                ],
+                verify: async (token) => {
+                    if (token === "tok-steward") {
+                        return { subject: "parent", handle: "parent", name: "Parent", scopes: ["acp:gookie"] };
+                    }
+                    if (token === "tok-sched-read") {
+                        return { subject: "board", scopes: ["schedule:read:gookie"] };
+                    }
+                    if (token === "tok-alice") {
+                        return { subject: "alice", handle: "alice", name: "Alice", scopes: ["actor:gookie"] };
+                    }
+                    if (token === "tok-bob") {
+                        return { subject: "bob", handle: "bob", name: "Bob", scopes: ["actor:gookie"] };
+                    }
+                    return null;
+                },
+            });
+            t.after(async () => {
+                await daemon.stop();
+                await http.close();
+                await db.close();
+            });
+            await daemon.start();
+            const { port } = http.httpAddress();
+            const baseUrl = `http://127.0.0.1:${port}/acp`;
+
+            const { workspaceId: gookieId } = await daemon.createWorkspace({ name: "gookie" });
+            const { sessionId: coachSessionId } = await daemon.createSession({
+                workspaceId: gookieId,
+                name: "coach",
+                capabilityScope: ["entries:read"],
+                visibility: "actor",
+            });
+
+            // 1. #1813: Live passive `client.schedule.watch` over real `/notifications/gookie` with ZERO bound `/acp` sessions!
+            const stewardWatcher = new PlurnkAcpClient({
+                url: baseUrl,
+                passive: true,
+                token: "tok-steward",
+            });
+            const boardWatcher = new PlurnkAcpClient({
+                url: baseUrl,
+                passive: true,
+                token: "tok-sched-read",
+            });
+            const aliceClient = new PlurnkAcpClient({
+                url: baseUrl,
+                transport: "websocket",
+                token: "tok-alice",
+            });
+            const bobClient = new PlurnkAcpClient({
+                url: baseUrl,
+                transport: "websocket",
+                token: "tok-bob",
+            });
+            t.after(() => {
+                stewardWatcher.close();
+                boardWatcher.close();
+                aliceClient.close();
+                bobClient.close();
+            });
+
+            const stewardSchedEvents: string[] = [];
+            const boardSchedEvents: string[] = [];
+            const aliceSchedEvents: string[] = [];
+            const bobSchedEvents: string[] = [];
+
+            const stewardSub = stewardWatcher.schedule.watch(
+                (ev) => {
+                    stewardSchedEvents.push(`${ev.alias}:${ev.event}:${ev.status ?? "-"}`);
+                },
+                { workspace: "gookie" },
+            );
+            const boardSub = boardWatcher.schedule.watch(
+                (ev) => {
+                    boardSchedEvents.push(`${ev.alias}:${ev.event}:${ev.status ?? "-"}`);
+                },
+                { workspace: "gookie" },
+            );
+            const aliceSub = aliceClient.schedule.watch(
+                (ev) => {
+                    aliceSchedEvents.push(`${ev.alias}:${ev.event}:${ev.status ?? "-"}`);
+                },
+                { workspace: "gookie" },
+            );
+            const bobSub = bobClient.schedule.watch(
+                (ev) => {
+                    bobSchedEvents.push(`${ev.alias}:${ev.event}:${ev.status ?? "-"}`);
+                },
+                { workspace: "gookie" },
+            );
+
+            await waitFor(() => [stewardSub.state, boardSub.state, aliceSub.state, bobSub.state], (s) =>
+                s.every((st) => st === "connected"),
+            );
+            assert.equal(boardWatcher.connected, false, "schedule.watch opens zero /acp connection");
+
+            await stewardWatcher.schedule.add({
+                workspace: "gookie",
+                alias: "alice-reading",
+                rule: "manual",
+                title: "Read Chapter 4",
+                owner: "acp://parent",
+                assignee: "acp://alice",
+            });
+            await stewardWatcher.schedule.add({
+                workspace: "gookie",
+                alias: "bob-piano",
+                rule: "manual",
+                title: "Practice scales",
+                owner: "acp://parent",
+                assignee: "acp://bob",
+            });
+            await aliceClient.schedule.status({
+                workspace: "gookie",
+                alias: "alice-reading",
+                status: "review",
+            });
+
+            await waitFor(() => stewardSchedEvents, (items) => items.length === 3);
+            await waitFor(() => boardSchedEvents, (items) => items.length === 3);
+            await waitFor(() => aliceSchedEvents, (items) => items.length === 2);
+            await waitFor(() => bobSchedEvents, (items) => items.length === 1);
+
+            assert.deepEqual(stewardSchedEvents, [
+                "alice-reading:created:open",
+                "bob-piano:created:open",
+                "alice-reading:status:review",
+            ]);
+            assert.deepEqual(boardSchedEvents, stewardSchedEvents);
+            assert.deepEqual(
+                aliceSchedEvents,
+                ["alice-reading:created:open", "alice-reading:status:review"],
+                "actor:gookie Alice sees only her assigned obligations on schedule.watch",
+            );
+            assert.deepEqual(
+                bobSchedEvents,
+                ["bob-piano:created:open"],
+                "actor:gookie Bob never sees Alice's obligation transitions on schedule.watch",
+            );
+
+            // Disconnect Alice's watcher, transition alice-reading -> done, and reconnect with initialLastEventId to prove Last-Event-ID replay!
+            const cursorBeforeClose = aliceSub.lastEventId;
+            assert.ok(typeof cursorBeforeClose === "string" && cursorBeforeClose.length > 0);
+            aliceSub.close();
+            await stewardWatcher.schedule.status({
+                workspace: "gookie",
+                alias: "alice-reading",
+                status: "done",
+            });
+            await stewardWatcher.schedule.status({
+                workspace: "gookie",
+                alias: "bob-piano",
+                status: "done",
+            });
+            const replayedAliceEvents: string[] = [];
+            const aliceReplaySub = aliceClient.schedule.watch(
+                (ev) => {
+                    replayedAliceEvents.push(`${ev.alias}:${ev.event}:${ev.status ?? "-"}`);
+                },
+                { workspace: "gookie", initialLastEventId: cursorBeforeClose },
+            );
+            await waitFor(() => replayedAliceEvents, (items) => items.length === 1);
+            assert.deepEqual(replayedAliceEvents, ["alice-reading:status:done"]);
+            aliceReplaySub.close();
+
+            // 2. #1812: Real SQLite + /acp `sendEvent` turn with live isolated `actor:gookie` Alice & Bob subscribers and `question` elicitation!
+            const stewardInteractive = new PlurnkAcpClient({
+                url: baseUrl,
+                transport: "websocket",
+                token: "tok-steward",
+            });
+            t.after(() => stewardInteractive.close());
+
+            const stewardActorSession = createActorSession(stewardInteractive, {
+                sessionId: `${gookieId}#coach`,
+                scopes: ["entries:read"],
+                visibility: "actor",
+            });
+            const aliceDirectSession = createActorSession(aliceClient, {
+                sessionId: `${gookieId}#coach`,
+                delegateActor: false,
+            });
+            const bobDirectSession = createActorSession(bobClient, {
+                sessionId: `${gookieId}#coach`,
+                delegateActor: false,
+            });
+            t.after(() => {
+                stewardActorSession.close();
+                aliceDirectSession.close();
+                bobDirectSession.close();
+            });
+
+            await Promise.all([
+                stewardActorSession.open(),
+                aliceDirectSession.open(),
+                bobDirectSession.open(),
+            ]);
+
+            const aliceLiveMessages: ActorThreadMessage[] = [];
+            const aliceGates: ElicitationGateController[] = [];
+            const bobLiveMessages: ActorThreadMessage[] = [];
+            const bobGates: ElicitationGateController[] = [];
+
+            aliceDirectSession.subscribe("alice", {
+                onMessage: (m) => {
+                    aliceLiveMessages.push(m);
+                },
+                onElicitation: (gate) => {
+                    aliceGates.push(gate);
+                    gate.accept({ confidence: "Super confident!" });
+                },
+            });
+            bobDirectSession.subscribe("bob", {
+                onMessage: (m) => {
+                    bobLiveMessages.push(m);
+                },
+                onElicitation: (gate) => {
+                    bobGates.push(gate);
+                },
+            });
+
+            const eventTurn = await stewardActorSession.sendEvent(
+                { id: "alice", handle: "alice", name: "Alice" },
+                "Completed Fractions Deck 1 with score 10/10 in 95s.",
+                {
+                    messageId: "ev-frac-1",
+                    source: "funishments:///play/fractions-1#completed",
+                },
+            );
+
+            assert.equal(eventTurn.stopReason, "end_turn");
+            assert.equal(eventTurn.replies.length, 1);
+            assert.equal(eventTurn.replies[0]?.text, "Awesome 10/10 reflection, Alice!");
+            assert.equal(eventTurn.replies[0]?.inReplyTo, "ev-frac-1");
+
+            // Alice's direct `actor:gookie` session answered the elicitation (carrying originMessageId === 'ev-frac-1') and received ONLY the agent reply — ZERO fabricated user bubble!
+            assert.equal(aliceGates.length, 1);
+            assert.equal(aliceGates[0]?.originMessageId, "ev-frac-1");
+            assert.equal(aliceGates[0]?.targetActor?.id, "alice");
+
+            await waitFor(() => aliceLiveMessages, (items) => items.length === 1);
+            assert.deepEqual(
+                aliceLiveMessages.map((m) => ({ role: m.role, text: m.text, inReplyTo: m.inReplyTo })),
+                [{ role: "agent", text: "Awesome 10/10 reflection, Alice!", inReplyTo: "ev-frac-1" }],
+            );
+
+            const aliceHistory = await aliceDirectSession.history("alice");
+            assert.deepEqual(
+                aliceHistory.messages.map((m) => ({ role: m.role, text: m.text })),
+                [{ role: "agent", text: "Awesome 10/10 reflection, Alice!" }],
+                "GET /messages?actor=alice&projection=messages omits event prompt and retains causal agent reply",
+            );
+
+            // Bob received ZERO messages and ZERO elicitations!
+            assert.equal(bobGates.length, 0);
+            assert.equal(bobLiveMessages.length, 0);
+            const bobHistory = await bobDirectSession.history("bob");
+            assert.deepEqual(bobHistory.messages, []);
+
+            // Steward `readLog` retains the full auditable `_plurnk` event arrival and causal `done` correlation!
+            const coachLogs = (await daemon.readLog({ workspaceId: gookieId, sessionId: coachSessionId, limit: 20 })).toSorted(
+                (a, b) => a.id - b.id,
+            );
+            const arrival = coachLogs.find((r) => r.origin === "_plurnk" && r.op === "send");
+            assert.ok(arrival !== undefined);
+            assert.equal(arrival.source, "funishments:///play/fractions-1#completed");
+            assert.equal(arrival.originMessageId, "ev-frac-1");
+            assert.equal((arrival.attrs as { event?: boolean })?.event, true);
+
+            const doneRow = coachLogs.find((r) => r.origin === "model" && r.op === "done");
+            assert.ok(doneRow !== undefined);
+            assert.equal(doneRow.originMessageId, "ev-frac-1");
+            assert.deepEqual(doneRow.repliedToSources, ["funishments:///play/fractions-1#completed"]);
+            assert.deepEqual(doneRow.repliedToActors, [{ id: "alice", handle: "alice", name: "Alice" }]);
         },
     );
 });

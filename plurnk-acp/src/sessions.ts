@@ -57,6 +57,87 @@ type StreamProjectionItem = Awaited<ReturnType<ApplicationPort["readStreams"]>>[
 
 export const OWNER_ADDRESS = "acp://operator";
 
+const RESERVED_VM_EVENT_SOURCE_SCHEMES: ReadonlySet<string> = new Set([
+    "acp",
+    "env",
+    "exec",
+    "file",
+    "js",
+    "log",
+    "mcp",
+    "message",
+    "note",
+    "ops",
+    "persona",
+    "plurnk",
+    "python3",
+    "reasoning",
+    "schedule",
+    "session",
+    "sh",
+    "skill",
+    "storage",
+    "workspace",
+]);
+
+// oxlint-disable-next-line no-control-regex -- explicitly rejects ASCII control characters in URI sources
+const EVENT_SOURCE_CONTROL_CHAR_RE = /[\u0000-\u0020\u007f]/u;
+
+export const validateApplicationEventSource = (raw: unknown): string => {
+    if (typeof raw !== "string" || !raw.isWellFormed()) {
+        const problem = Problems.create(
+            "acp",
+            "event-source-invalid",
+            400,
+            "_meta.plurnk.source must be a valid non-reserved RFC 3986 URI.",
+        );
+        throw new RequestError(-32602, `${problem.detail} (event-source-invalid)`, { ...problem, problem });
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || EVENT_SOURCE_CONTROL_CHAR_RE.test(trimmed)) {
+        const problem = Problems.create(
+            "acp",
+            "event-source-invalid",
+            400,
+            "_meta.plurnk.source must be a valid non-reserved RFC 3986 URI.",
+        );
+        throw new RequestError(-32602, `${problem.detail} (event-source-invalid)`, { ...problem, problem });
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        const problem = Problems.create(
+            "acp",
+            "event-source-invalid",
+            400,
+            `_meta.plurnk.source '${trimmed}' is not a valid RFC 3986 URI.`,
+        );
+        throw new RequestError(-32602, `${problem.detail} (event-source-invalid)`, { ...problem, problem });
+    }
+    const scheme = parsed.protocol.endsWith(":") ? parsed.protocol.slice(0, -1).toLowerCase() : "";
+    if (!/^[a-z][a-z0-9+.-]*$/u.test(scheme)) {
+        const problem = Problems.create(
+            "acp",
+            "event-source-invalid",
+            400,
+            `_meta.plurnk.source '${trimmed}' does not carry a valid URI scheme.`,
+        );
+        throw new RequestError(-32602, `${problem.detail} (event-source-invalid)`, { ...problem, problem });
+    }
+    if (RESERVED_VM_EVENT_SOURCE_SCHEMES.has(scheme)) {
+        const problem = Problems.create(
+            "acp",
+            "event-source-invalid",
+            400,
+            `_meta.plurnk.source scheme '${scheme}:' is reserved for internal Plurnk VM provenance; use an application scheme (e.g. 'app:///...').`,
+            { scheme, retryable: false },
+        );
+        throw new RequestError(-32602, `${problem.detail} (event-source-invalid)`, { ...problem, problem });
+    }
+    return trimmed;
+};
+
 export interface BoundSession {
     readonly acpSessionId: string;
     readonly workspaceId: number;
@@ -572,6 +653,8 @@ export const extractPlurnkMeta = (meta: unknown): {
     readonly scopes?: readonly string[];
     readonly visibility?: SessionVisibility;
     readonly attenuate?: boolean;
+    readonly kind?: "message" | "event";
+    readonly rawEventSource?: unknown;
 } => {
     if (!isRecord(meta) || !isRecord(meta.plurnk)) return {};
     const p = meta.plurnk;
@@ -772,6 +855,20 @@ export const extractPlurnkMeta = (meta: unknown): {
         });
     }
     const attenuate = p.attenuate;
+    let kind: "message" | "event" | undefined;
+    if (p.kind !== undefined && p.kind !== null) {
+        if (p.kind !== "message" && p.kind !== "event") {
+            const problem = Problems.create(
+                "acp",
+                "invalid-session-metadata",
+                400,
+                "_meta.plurnk.kind must be 'message' or 'event'.",
+            );
+            throw new RequestError(-32602, `${problem.detail} (invalid-session-metadata)`, { ...problem, problem });
+        }
+        kind = p.kind;
+    }
+    const rawEventSource = p.source !== undefined && p.source !== null ? p.source : undefined;
     return {
         ...(workspaceId !== undefined ? { workspaceId } : {}),
         ...(workspaceName !== undefined ? { workspaceName } : {}),
@@ -806,6 +903,8 @@ export const extractPlurnkMeta = (meta: unknown): {
         ...(scopes !== undefined ? { scopes } : {}),
         ...(visibility !== undefined ? { visibility } : {}),
         ...(attenuate !== undefined ? { attenuate } : {}),
+        ...(kind !== undefined ? { kind } : {}),
+        ...(rawEventSource !== undefined ? { rawEventSource } : {}),
     };
 };
 

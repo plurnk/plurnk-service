@@ -156,11 +156,15 @@ export const resolveMcpServerIdentity = async (
             personaName !== null
                 ? personas.find((p) => p.name === personaName)
                 : undefined;
+        const personaTitle =
+            typeof persona?.title === "string" && persona.title.trim().length > 0
+                ? persona.title.trim()
+                : undefined;
         const personaDescription =
             typeof persona?.description === "string" && persona.description.trim().length > 0
                 ? persona.description.trim()
                 : undefined;
-        const title = sessionTitle ?? `Plurnk (${wsName}/${sessionLabel})`;
+        const title = sessionTitle ?? personaTitle ?? `Plurnk (${wsName}/${sessionLabel})`;
         const description =
             personaDescription ??
             (sessionTitle !== null ? `${sessionTitle} (${wsName}/${sessionLabel}).` : undefined);
@@ -180,6 +184,10 @@ export const resolveMcpServerIdentity = async (
         personaName !== null
             ? personas.find((p) => p.name === personaName)
             : undefined;
+    const personaTitle =
+        typeof persona?.title === "string" && persona.title.trim().length > 0
+            ? persona.title.trim()
+            : undefined;
     const personaDescription =
         typeof persona?.description === "string" && persona.description.trim().length > 0
             ? persona.description.trim()
@@ -188,7 +196,7 @@ export const resolveMcpServerIdentity = async (
         typeof ws?.projectLabel === "string" && ws.projectLabel.trim().length > 0
             ? ws.projectLabel.trim()
             : undefined;
-    const title = wsName !== "default" ? `Plurnk (${wsName})` : "Plurnk";
+    const title = personaTitle ?? (wsName !== "default" ? `Plurnk (${wsName})` : "Plurnk");
     const description =
         personaDescription ??
         (projectLabel !== undefined ? `Plurnk workspace '${wsName}' (${projectLabel}).` : undefined);

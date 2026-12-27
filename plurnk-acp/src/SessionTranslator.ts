@@ -266,12 +266,18 @@ export default class SessionTranslator {
             Array.isArray(entry.repliedToSources) && entry.repliedToSources.length > 0
                 ? entry.repliedToSources.filter((s): s is string => typeof s === "string" && s.length > 0)
                 : undefined;
-        const repliedToMessageIds =
+        const extractedReplyIds =
             repliedToSources !== undefined
                 ? repliedToSources
                       .map((src) => extractMessageId(src))
                       .filter((id): id is string => id !== null)
-                : undefined;
+                : [];
+        const repliedToMessageIds =
+            extractedReplyIds.length > 0
+                ? extractedReplyIds
+                : isResponse && typeof entry.originMessageId === "string" && entry.originMessageId.length > 0
+                  ? [entry.originMessageId]
+                  : undefined;
         const rawRepliedTo =
             isRecord(receipt) && Array.isArray(receipt.repliedTo)
                 ? receipt.repliedTo.map((src) => (typeof src === "string" ? src : undefined))

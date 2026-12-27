@@ -98,6 +98,7 @@ export const MCP_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze([
 
 export const PERSONAS_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze([
     { value: "--source", description: "Path to PERSONA.md file or directory" },
+    { value: "--title", description: "Human-readable display title (1..128 chars)" },
     { value: "--description", description: "Short persona summary" },
     { value: "--body", description: "Inline Markdown persona instructions" },
     { value: "--model", description: "Default model alias or provider/model" },
@@ -105,6 +106,7 @@ export const PERSONAS_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze
     { value: "--scopes", description: "Capability ceiling CSV/JSON (\"\" for zero-I/O)" },
     { value: "--visibility", description: "Session isolation visibility (workspace|actor)" },
     { value: "--output-schema", description: "JSON Schema 2020-12 deliverable contract" },
+    { value: "--metadata", description: "Extension metadata JSON object" },
 ]);
 
 export const INTERACTIVE_COMMANDS: readonly InteractiveCommandSpec[] = Object.freeze([
