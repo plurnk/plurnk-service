@@ -1307,4 +1307,263 @@ describe("@plurnk/plurnk-personas", () => {
         serviceState = null;
         await assert.rejects(() => functionality.read(1), /invalid disabledBy/u);
     });
+
+    test("{§persona-discovery} projects and validates optional title and Agent Skills metadata across PERSONA.md frontmatter, source overrides, inline definitions, discover, cold read, and persona:// EDIT (#1814)", async (t) => {
+        const root = await mkdtemp(join(tmpdir(), "plurnk-personas-title-meta-"));
+        t.after(() => rm(root, { recursive: true, force: true }));
+        const home = join(root, "home");
+        const project = join(root, "project");
+        const xdgPlurnk = join(root, "xdg-plurnk");
+        const extPack = join(root, "ext-pack");
+        await mkdir(join(project, ".agents", "personas", "gookie"), { recursive: true });
+        await mkdir(join(xdgPlurnk, "personas"), { recursive: true });
+        await mkdir(join(extPack, "tutor"), { recursive: true });
+        await mkdir(join(extPack, "tutor-raw"), { recursive: true });
+
+        await writeFile(
+            join(project, ".agents", "personas", "gookie", "PERSONA.md"),
+            [
+                "---",
+                "name: gookie",
+                'title: "  Gookie Hamster  "',
+                "description: Family study companion",
+                "metadata:",
+                '  emoji: "🐹"',
+                '  avatar: "/assets/gookie.png"',
+                "  funishments:",
+                "    gradeBand: [3, 5]",
+                "    adaptive: true",
+                "---",
+                "Encourage curiosity and never reveal answer keys.",
+                "",
+            ].join("\n"),
+        );
+        await writeFile(
+            join(extPack, "tutor", "PERSONA.md"),
+            [
+                "---",
+                "name: tutor",
+                "title: Base Tutor",
+                "description: Math coach",
+                "metadata:",
+                '  emoji: "📐"',
+                "---",
+                "Coach step by step.",
+                "",
+            ].join("\n"),
+        );
+        await writeFile(
+            join(extPack, "tutor-raw", "PERSONA.md"),
+            [
+                "---",
+                "name: tutor-raw",
+                "title: Raw Tutor",
+                "description: Geometry coach",
+                "metadata:",
+                '  emoji: "📐"',
+                "---",
+                "Coach geometry.",
+                "",
+            ].join("\n"),
+        );
+        // Invalid sibling with >128 char title is contained as a warning without breaking valid personas
+        await writeFile(
+            join(xdgPlurnk, "personas", "overlong.md"),
+            `---\nname: overlong\ntitle: ${JSON.stringify("T".repeat(129))}\ndescription: Overlong title\n---\nBody.\n`,
+        );
+
+        let workspaceState: unknown = null;
+        let refreshes = 0;
+        const seam: PersonaSourceSeam = {
+            servicePaths: () => ({
+                home,
+                projectRoot: null,
+                configurationRoots: [{ scope: "plurnk", directory: xdgPlurnk }],
+            }),
+            workspacePaths: async () => ({
+                home,
+                projectRoot: project,
+                configurationRoots: [
+                    { scope: "project", directory: join(project, ".agents") },
+                    { scope: "plurnk", directory: xdgPlurnk },
+                ],
+            }),
+            readWorkspaceModuleState: async () => workspaceState,
+        };
+        const functionality = new PersonasFunctionality(seam, {
+            env: { PLURNK_PERSONAS_ENABLED: "1" },
+        });
+        functionality.attach({
+            refresh: async (_id, opts) => {
+                if (opts?.ifChanged !== true) refreshes += 1;
+            },
+            invoke: async () => ({ status: 200, body: { family: "personas", definitions: [], offset: 0, total: 0 } }),
+        });
+
+        // 1. Cold available() and cold read() project trimmed title and metadata
+        const available = await functionality.available({ workspaceId: 1 });
+        assert.deepEqual(available, [
+            {
+                alias: "gookie",
+                definition: {
+                    source: await realpath(join(project, ".agents", "personas", "gookie")),
+                    title: "Gookie Hamster",
+                    metadata: {
+                        emoji: "🐹",
+                        avatar: "/assets/gookie.png",
+                        funishments: { gradeBand: [3, 5], adaptive: true },
+                    },
+                },
+                enabled: true,
+                provenance: {
+                    kind: "directory",
+                    source: await realpath(join(project, ".agents", "personas", "gookie")),
+                    reference: await realpath(join(project, ".agents", "personas", "gookie", "PERSONA.md")),
+                },
+            },
+        ]);
+
+        const coldRead = await functionality.read(1);
+        assert.equal(coldRead.length, 1);
+        assert.equal(coldRead[0]?.title, "Gookie Hamster");
+        assert.deepEqual(coldRead[0]?.metadata, {
+            emoji: "🐹",
+            avatar: "/assets/gookie.png",
+            funishments: { gradeBand: [3, 5], adaptive: true },
+        });
+
+        // 2. discover() matches title substring across both active roots and explicit { source }
+        const discoveredByTitle = await functionality.discover({ query: "hamster" }, { workspaceId: 1 });
+        assert.deepEqual(discoveredByTitle.map((c) => c.alias), ["gookie"]);
+        const discoveredSourceByTitle = await functionality.discover(
+            { source: extPack, query: "base tutor" },
+            { workspaceId: 1 },
+        );
+        assert.deepEqual(discoveredSourceByTitle.map((c) => c.alias), ["tutor"]);
+
+        // 3. admit() validates inline and source-override title & metadata and refuses invalid payloads
+        const admittedInline = await functionality.admit(
+            {
+                alias: "inline-guide",
+                title: "Inline Guide",
+                description: "Inline guide summary",
+                body: "Guide instructions.",
+                metadata: { emoji: "🧭", tags: ["onboarding"] },
+            },
+            { workspaceId: 1 },
+        );
+        assert.deepEqual(admittedInline, {
+            alias: "inline-guide",
+            definition: {
+                title: "Inline Guide",
+                description: "Inline guide summary",
+                body: "Guide instructions.",
+                metadata: { emoji: "🧭", tags: ["onboarding"] },
+            },
+        });
+
+        const admittedOverride = await functionality.admit(
+            {
+                alias: "tutor",
+                source: join(extPack, "tutor"),
+                title: "Custom Tutor",
+                metadata: { emoji: "🧮", level: "algebra" },
+            },
+            { workspaceId: 1 },
+        );
+        assert.equal(admittedOverride.definition.title, "Custom Tutor");
+        assert.deepEqual(admittedOverride.definition.metadata, { emoji: "🧮", level: "algebra" });
+
+        for (const badPayload of [
+            { alias: "bad", description: "d", body: "b", title: "   " },
+            { alias: "bad", description: "d", body: "b", title: "Line 1\nLine 2" },
+            { alias: "bad", description: "d", body: "b", title: "X".repeat(129) },
+            { alias: "bad", description: "d", body: "b", title: 42 },
+            { alias: "bad", description: "d", body: "b", metadata: null },
+            { alias: "bad", description: "d", body: "b", metadata: ["not-an-object"] },
+            { alias: "bad", description: "d", body: "b", metadata: "string" },
+            { alias: "bad", description: "d", body: "b", metadata: { badNum: Number.NaN } },
+        ]) {
+            await assert.rejects(
+                () => functionality.admit(badPayload, { workspaceId: 1 }),
+                (err: unknown) =>
+                    err instanceof PersonasActionError &&
+                    err.problem.status === 400 &&
+                    err.problem.type.endsWith("/persona-invalid"),
+            );
+        }
+
+        // 4. prepare() projects title and metadata onto active outcomes.detail and hotloads on frontmatter title/metadata edits
+        const [firstAvailable] = available;
+        assert.ok(firstAvailable !== undefined);
+        const prep = await functionality.prepare({
+            workspaceId: 1,
+            enabled: new Map([
+                ["gookie", { definition: firstAvailable.definition }],
+                ["inline-guide", { definition: admittedInline.definition }],
+                ["tutor", { definition: admittedOverride.definition }],
+                ["tutor-raw", { definition: { source: join(extPack, "tutor-raw") } }],
+            ]),
+            previous: null,
+            admissions: [],
+            failure: "reject",
+            signal: new AbortController().signal,
+            progress: () => {},
+            retain: () => () => {},
+        });
+        const detailOf = (alias: string): { readonly title?: unknown; readonly metadata?: unknown } | undefined => {
+            const out = prep.outcomes.get(alias) as
+                | { readonly state: string; readonly detail?: { readonly title?: unknown; readonly metadata?: unknown } }
+                | undefined;
+            return out !== undefined && out.state === "active" ? out.detail : undefined;
+        };
+        assert.equal(detailOf("gookie")?.title, "Gookie Hamster");
+        assert.deepEqual(detailOf("gookie")?.metadata, {
+            emoji: "🐹",
+            avatar: "/assets/gookie.png",
+            funishments: { gradeBand: [3, 5], adaptive: true },
+        });
+        assert.equal(detailOf("inline-guide")?.title, "Inline Guide");
+        assert.deepEqual(detailOf("inline-guide")?.metadata, { emoji: "🧭", tags: ["onboarding"] });
+        assert.equal(detailOf("tutor")?.title, "Custom Tutor");
+        assert.deepEqual(detailOf("tutor")?.metadata, { emoji: "🧮", level: "algebra" });
+        assert.equal(detailOf("tutor-raw")?.title, "Raw Tutor");
+        assert.deepEqual(detailOf("tutor-raw")?.metadata, { emoji: "📐" });
+
+        prep.publish();
+        await prep.commit();
+
+        await functionality.refreshIfChanged({ workspaceId: 1 });
+        assert.equal(refreshes, 0);
+        await writeFile(
+            join(extPack, "tutor-raw", "PERSONA.md"),
+            "---\nname: tutor-raw\ntitle: Updated Tutor\ndescription: Geometry coach\nmetadata:\n  emoji: \"📏\"\n---\nCoach geometry.\n",
+        );
+        await functionality.refreshIfChanged({ workspaceId: 1 });
+        assert.equal(refreshes, 1);
+
+        // 5. persona:// EDIT round-trips title and metadata from Markdown frontmatter and JSON definitions
+        const inlineDoc = functionality.trees(1).get("inline-guide")?.document.source ?? "";
+        assert.deepEqual(PersonasFunctionality.parseEditBody("inline-guide", inlineDoc), {
+            title: "Inline Guide",
+            description: "Inline guide summary",
+            body: "Guide instructions.",
+            metadata: { emoji: "🧭", tags: ["onboarding"] },
+        });
+
+        workspaceState = {
+            version: 1,
+            definitions: {
+                "cold-persisted": {
+                    origin: "workspace",
+                    enabled: true,
+                    definition: admittedInline.definition,
+                },
+            },
+        };
+        const coldPersisted = await functionality.read(2);
+        const persistedProj = coldPersisted.find((p) => p.name === "cold-persisted");
+        assert.equal(persistedProj?.title, "Inline Guide");
+        assert.deepEqual(persistedProj?.metadata, { emoji: "🧭", tags: ["onboarding"] });
+    });
 });

@@ -70,7 +70,7 @@ export const buildConfigOptions = async (
         { value: "none", name: "None (default)", description: null },
         ...personas.map((p) => ({
             value: p.name,
-            name: p.name,
+            name: p.title ?? p.name,
             description: p.description,
         })),
         ...(currentPersonaValue !== "none" && !personas.some((p) => p.name === currentPersonaValue)

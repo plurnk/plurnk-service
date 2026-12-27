@@ -23,23 +23,18 @@ export const PERSONAS_FAMILY = "personas";
 export const PERSONAS_OWNER = "@plurnk/plurnk-personas";
 export const PERSONAS_PREFIX = "PLURNK_PERSONAS_";
 
-export interface PersonaSourceDefinition {
+type PersonaConfigurableFields = Omit<
+    ApplicationPersonaProjection,
+    "name" | "description" | "body" | "source"
+>;
+
+export interface PersonaSourceDefinition extends PersonaConfigurableFields {
     readonly source: string;
-    readonly model?: string;
-    readonly effort?: Effort;
-    readonly outputSchema?: JsonSchema;
-    readonly scopes?: readonly string[];
-    readonly visibility?: SessionVisibility;
 }
 
-export interface PersonaInlineDefinition {
+export interface PersonaInlineDefinition extends PersonaConfigurableFields {
     readonly description: string;
     readonly body: string;
-    readonly model?: string;
-    readonly effort?: Effort;
-    readonly outputSchema?: JsonSchema;
-    readonly scopes?: readonly string[];
-    readonly visibility?: SessionVisibility;
 }
 
 export type PersonaDefinition = PersonaSourceDefinition | PersonaInlineDefinition;
@@ -93,6 +88,8 @@ const PERSONA_INLINE_SCHEMA: JsonSchema = Object.freeze({
         outputSchema: { type: "object", additionalProperties: true },
         scopes: { type: "array", items: { type: "string", minLength: 1 } },
         visibility: { type: "string", enum: [...SESSION_VISIBILITIES] },
+        title: { type: "string", minLength: 1, maxLength: 128 },
+        metadata: { type: "object", additionalProperties: true },
     },
 });
 
@@ -107,6 +104,8 @@ const PERSONA_SOURCE_SCHEMA: JsonSchema = Object.freeze({
         outputSchema: { type: "object", additionalProperties: true },
         scopes: { type: "array", items: { type: "string", minLength: 1 } },
         visibility: { type: "string", enum: [...SESSION_VISIBILITIES] },
+        title: { type: "string", minLength: 1, maxLength: 128 },
+        metadata: { type: "object", additionalProperties: true },
     },
 });
 
@@ -175,15 +174,89 @@ export const validatePersonaVisibility = (
     return value;
 };
 
+const PERSONA_TITLE_MAX_CODEPOINTS = 128;
+// oxlint-disable-next-line no-control-regex -- explicitly guards against ASCII control characters in single-line titles
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/u;
+
+const isJsonSerializableValue = (value: unknown, seen = new Set<object>()): boolean => {
+    if (value === null || typeof value === "boolean") return true;
+    if (typeof value === "number") return Number.isFinite(value);
+    if (typeof value === "string") return value.isWellFormed();
+    if (Array.isArray(value)) {
+        if (seen.has(value)) return false;
+        seen.add(value);
+        const ok = value.every((item) => isJsonSerializableValue(item, seen));
+        seen.delete(value);
+        return ok;
+    }
+    if (isRecord(value)) {
+        if (seen.has(value)) return false;
+        seen.add(value);
+        const ok = Object.entries(value).every(
+            ([k, v]) => k.isWellFormed() && isJsonSerializableValue(v, seen),
+        );
+        seen.delete(value);
+        return ok;
+    }
+    return false;
+};
+
+export const validatePersonaTitle = (
+    value: unknown,
+    label: string,
+    extensions: Readonly<Record<string, unknown>> = {},
+): string => {
+    if (typeof value !== "string" || !value.isWellFormed()) {
+        throw refusePersona(
+            "persona-invalid",
+            400,
+            `${label} 'title' must be a non-empty single-line string (1..128 characters).`,
+            extensions,
+        );
+    }
+    const trimmed = value.trim();
+    if (
+        trimmed.length === 0 ||
+        CONTROL_CHAR_RE.test(trimmed) ||
+        Array.from(trimmed).length > PERSONA_TITLE_MAX_CODEPOINTS
+    ) {
+        throw refusePersona(
+            "persona-invalid",
+            400,
+            `${label} 'title' must be a non-empty single-line string (1..128 characters).`,
+            extensions,
+        );
+    }
+    return trimmed;
+};
+
+export const validatePersonaMetadata = (
+    value: unknown,
+    label: string,
+    extensions: Readonly<Record<string, unknown>> = {},
+): Readonly<Record<string, unknown>> => {
+    if (!isRecord(value) || !isJsonSerializableValue(value)) {
+        throw refusePersona(
+            "persona-invalid",
+            400,
+            `${label} 'metadata' must be a JSON-serializable plain object.`,
+            extensions,
+        );
+    }
+    return structuredClone(value);
+};
+
 export const formatPersonaMarkdown = (name: string, def: PersonaInlineDefinition): string => [
     "---",
     `name: ${name}`,
+    ...(def.title === undefined ? [] : [`title: ${JSON.stringify(def.title)}`]),
     `description: ${JSON.stringify(def.description)}`,
     ...(def.model === undefined ? [] : [`model: ${JSON.stringify(def.model)}`]),
     ...(def.effort === undefined ? [] : [`effort: ${def.effort}`]),
     ...(def.outputSchema === undefined ? [] : [`outputSchema: ${JSON.stringify(def.outputSchema)}`]),
     ...(def.scopes === undefined ? [] : [`scopes: ${JSON.stringify(def.scopes)}`]),
     ...(def.visibility === undefined ? [] : [`visibility: ${def.visibility}`]),
+    ...(def.metadata === undefined ? [] : [`metadata: ${JSON.stringify(def.metadata)}`]),
     "---",
     "",
     def.body.trim(),
@@ -196,6 +269,7 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
     }
     const allowedKeys = new Set([
         "source",
+        "title",
         "description",
         "body",
         "model",
@@ -203,11 +277,16 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
         "outputSchema",
         "scopes",
         "visibility",
+        "metadata",
     ]);
     for (const key of Object.keys(raw)) {
         if (!allowedKeys.has(key)) {
             throw new Error(`Persona definition contains unsupported field '${key}'.`);
         }
+    }
+    let title: string | undefined;
+    if (raw.title !== undefined) {
+        title = validatePersonaTitle(raw.title, "Persona definition");
     }
     let model: string | undefined;
     if (raw.model !== undefined) {
@@ -235,6 +314,10 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
     if (raw.visibility !== undefined) {
         visibility = validatePersonaVisibility(raw.visibility, "Persona definition");
     }
+    let metadata: Readonly<Record<string, unknown>> | undefined;
+    if (raw.metadata !== undefined) {
+        metadata = validatePersonaMetadata(raw.metadata, "Persona definition");
+    }
     const hasSource = raw.source !== undefined;
     const hasInline = raw.description !== undefined || raw.body !== undefined;
     if (hasSource && hasInline) {
@@ -246,11 +329,13 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
         }
         return {
             source: raw.source.trim(),
+            ...(title === undefined ? {} : { title }),
             ...(model === undefined ? {} : { model }),
             ...(effort === undefined ? {} : { effort }),
             ...(outputSchema === undefined ? {} : { outputSchema }),
             ...(scopes === undefined ? {} : { scopes }),
             ...(visibility === undefined ? {} : { visibility }),
+            ...(metadata === undefined ? {} : { metadata }),
         };
     }
     if (typeof raw.description !== "string" || raw.description.trim().length === 0) {
@@ -266,11 +351,13 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
     return {
         description,
         body: raw.body.trim(),
+        ...(title === undefined ? {} : { title }),
         ...(model === undefined ? {} : { model }),
         ...(effort === undefined ? {} : { effort }),
         ...(outputSchema === undefined ? {} : { outputSchema }),
         ...(scopes === undefined ? {} : { scopes }),
         ...(visibility === undefined ? {} : { visibility }),
+        ...(metadata === undefined ? {} : { metadata }),
     };
 };
 
@@ -325,18 +412,22 @@ export const parsePersonaDocument = (
     file: string,
     expectedName: string,
     source: string,
-    overrides: {
-        readonly model?: string;
-        readonly effort?: Effort;
-        readonly outputSchema?: JsonSchema;
-        readonly scopes?: readonly string[];
-        readonly visibility?: SessionVisibility;
-    } = {},
+    overrides: PersonaConfigurableFields = {},
 ): { readonly projection: ApplicationPersonaProjection; readonly document: SkillDocument } => {
     const document = parseSkill(file, expectedName, source);
     const body = document.body.trim();
     if (body.length === 0) {
         throw new Error(`${file}: Persona '${expectedName}' requires non-empty instruction body.`);
+    }
+    const hasFrontmatterTitle = Object.hasOwn(document.metadata, "title");
+    let title: string | undefined;
+    if (overrides.title !== undefined) {
+        title = validatePersonaTitle(overrides.title, `${file}: Persona '${expectedName}'`);
+    } else if (hasFrontmatterTitle) {
+        title = validatePersonaTitle(
+            document.metadata.title,
+            `${file}: Persona '${expectedName}' frontmatter`,
+        );
     }
     const rawModel = overrides.model ?? document.metadata.model;
     let model: string | undefined;
@@ -395,10 +486,24 @@ export const parsePersonaDocument = (
             `${file}: Persona '${expectedName}' frontmatter`,
         );
     }
+    const hasFrontmatterMetadata = Object.hasOwn(document.metadata, "metadata");
+    let metadata: Readonly<Record<string, unknown>> | undefined;
+    if (overrides.metadata !== undefined) {
+        metadata = validatePersonaMetadata(
+            overrides.metadata,
+            `${file}: Persona '${expectedName}'`,
+        );
+    } else if (hasFrontmatterMetadata) {
+        metadata = validatePersonaMetadata(
+            document.metadata.metadata,
+            `${file}: Persona '${expectedName}' frontmatter`,
+        );
+    }
     return {
         document,
         projection: {
             name: document.name,
+            ...(title === undefined ? {} : { title }),
             description: document.description,
             body,
             source: document.source,
@@ -407,6 +512,7 @@ export const parsePersonaDocument = (
             ...(outputSchema === undefined ? {} : { outputSchema }),
             ...(scopes === undefined ? {} : { scopes }),
             ...(visibility === undefined ? {} : { visibility }),
+            ...(metadata === undefined ? {} : { metadata }),
         },
     };
 };
@@ -432,6 +538,7 @@ export const parsePersonaEditBody = (alias: string, rawBody: string): PersonaDef
         withName,
     );
     return {
+        ...(parsed.projection.title === undefined ? {} : { title: parsed.projection.title }),
         description: parsed.projection.description,
         body: parsed.projection.body,
         ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
@@ -439,5 +546,6 @@ export const parsePersonaEditBody = (alias: string, rawBody: string): PersonaDef
         ...(parsed.projection.outputSchema === undefined ? {} : { outputSchema: parsed.projection.outputSchema }),
         ...(parsed.projection.scopes === undefined ? {} : { scopes: parsed.projection.scopes }),
         ...(parsed.projection.visibility === undefined ? {} : { visibility: parsed.projection.visibility }),
+        ...(parsed.projection.metadata === undefined ? {} : { metadata: parsed.projection.metadata }),
     };
 };

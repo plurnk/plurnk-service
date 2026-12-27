@@ -728,3 +728,91 @@ test("{§client-config-and-entry-commands} Stage-2 remote config and zero-token 
         "ops://session1/1/1/1  #body  matches=2  — find\n(showing 1 of 3)",
     );
 });
+
+test("{§client-family-commands} personas add/replace parses --title and --metadata, supports none reset on replace, and formats row badges (#1814)", () => {
+    const added = ClientKit.parseFamilyCommand("personas", [
+        "add",
+        "gookie",
+        "--title",
+        "  Gookie Hamster  ",
+        "--description",
+        "Study buddy",
+        "--body",
+        "Be kind.",
+        "--metadata",
+        '{"emoji":"🐹","funishments":{"grade":4}}',
+    ]);
+    assert.deepEqual(added, {
+        scopePrefix: "workspace",
+        sub: "add",
+        rest: [
+            "gookie",
+            "--title",
+            "  Gookie Hamster  ",
+            "--description",
+            "Study buddy",
+            "--body",
+            "Be kind.",
+            "--metadata",
+            '{"emoji":"🐹","funishments":{"grade":4}}',
+        ],
+        actionName: "workspace.personas.add",
+        params: {
+            alias: "gookie",
+            title: "Gookie Hamster",
+            description: "Study buddy",
+            body: "Be kind.",
+            metadata: { emoji: "🐹", funishments: { grade: 4 } },
+        },
+    });
+
+    const cleared = ClientKit.parseFamilyCommand("personas", [
+        "replace",
+        "gookie",
+        "--source",
+        "./personas/gookie",
+        "--title=none",
+        "--metadata=none",
+    ]);
+    assert.deepEqual(cleared.params, {
+        alias: "gookie",
+        source: "./personas/gookie",
+    });
+
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("personas", ["add", "gookie", "./gookie.md", "--title", "none"]),
+        /--title none is only valid on `personas replace`/u,
+    );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("personas", ["add", "gookie", "./gookie.md", "--metadata", "none"]),
+        /--metadata none is only valid on `personas replace`/u,
+    );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("personas", ["add", "gookie", "./gookie.md", "--title", ""]),
+        /--title must be a non-empty single-line string/u,
+    );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("personas", ["add", "gookie", "./gookie.md", "--metadata", "[1,2]"]),
+        /--metadata must be a JSON object/u,
+    );
+
+    const formatted = ClientKit.formatFamilyRows("personas", {
+        definitions: [
+            {
+                alias: "gookie",
+                state: "active",
+                definition: {
+                    title: "Gookie Hamster",
+                    description: "Study buddy",
+                    visibility: "actor",
+                    metadata: { emoji: "🐹" },
+                },
+                provenance: { source: "/personas/gookie" },
+            },
+        ],
+    });
+    assert.equal(
+        formatted,
+        'gookie  active  Study buddy  title="Gookie Hamster"  visibility=actor  metadata  source=/personas/gookie\n',
+    );
+});

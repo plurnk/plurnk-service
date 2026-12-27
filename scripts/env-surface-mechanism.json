@@ -48,6 +48,7 @@
     "plurnk-mimetypes-application-pdf/src/ApplicationPdf.ts:SCAN_LIMIT": "bound on a page-tree scan that keeps a pathological file cheap; PLURNK_MIMETYPES_BINARY_INPUT_MAX_BYTES admits the file",
     "plurnk-mimetypes/src/TextCoordinates.ts:LINE_PREVIEW_CODEPOINTS": "length of a line excerpt inside a range error message",
     "plurnk-personas/src/Functionality.ts:COLD_WORKSPACE_CACHE_LIMIT": "bounded LRU cap on cold-workspace persona read caches outside active WorkspaceResidency",
+    "plurnk-personas/src/PersonaDefinition.ts:PERSONA_TITLE_MAX_CODEPOINTS": "fixed 128-code-point schema ceiling matching PERSONA_DEFINITION_SCHEMA title.maxLength",
     "plurnk-providers/src/InferenceAdmission.ts:MAX_COOLDOWN_MS": "upper clamp on upstream Retry-After cooldown shared across sibling callers (matches retry-deadline.ts's 60s header cap); transport safety bound, not a tuning knob",
     "plurnk-providers/src/attributionHeaders.ts:ATTRIBUTION_VALUE_MAX_LENGTH": "wire protocol safety bound on one outbound X-Plurnk-* attribution header value; prevents oversized workspace/session/module strings from overflowing upstream HTTP header limits",
     "plurnk-providers/src/attributionHeaders.ts:MODULE_METADATA_MAX_KEYS": "wire protocol safety bound on the number of X-Plurnk-Meta-* headers projected per model call",

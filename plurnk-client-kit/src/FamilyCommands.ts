@@ -113,6 +113,54 @@ export const parsePersonaOutputSchemaFlag = (
     return parsed;
 };
 
+// oxlint-disable-next-line no-control-regex -- explicitly guards against ASCII control characters in single-line titles
+const PERSONA_TITLE_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/u;
+
+export const parsePersonaTitleFlag = (raw: string, sub: string): string | undefined => {
+    const trimmed = raw.trim();
+    if (trimmed === "none") {
+        if (sub !== "replace") {
+            throw new FamilyCommandUsageError("--title none is only valid on `personas replace`.");
+        }
+        return undefined;
+    }
+    if (
+        trimmed.length === 0 ||
+        !trimmed.isWellFormed() ||
+        PERSONA_TITLE_CONTROL_CHAR_RE.test(trimmed) ||
+        Array.from(trimmed).length > 128
+    ) {
+        throw new FamilyCommandUsageError(
+            "--title must be a non-empty single-line string (1..128 characters).",
+        );
+    }
+    return trimmed;
+};
+
+export const parsePersonaMetadataFlag = (
+    raw: string,
+    sub: string,
+): Record<string, unknown> | "none" => {
+    const trimmed = raw.trim();
+    if (trimmed === "none") {
+        if (sub !== "replace") {
+            throw new FamilyCommandUsageError("--metadata none is only valid on `personas replace`.");
+        }
+        return "none";
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(trimmed);
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new FamilyCommandUsageError(`Invalid --metadata JSON: ${msg}`);
+    }
+    if (!isRecord(parsed)) {
+        throw new FamilyCommandUsageError("--metadata must be a JSON object.");
+    }
+    return parsed;
+};
+
 const parseHeaderPair = (raw: string): readonly [string, string] => {
     let sepIdx = -1;
     let sepChar = "";
@@ -905,6 +953,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
     }
     if ((sub === "add" || sub === "replace") && family === "personas") {
         let source: string | undefined;
+        let rawTitle: string | undefined;
         let model: string | undefined;
         let effort: string | undefined;
         let description: string | undefined;
@@ -912,6 +961,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
         let rawScopes: string | undefined;
         let rawVisibility: string | undefined;
         let rawOutputSchema: string | undefined;
+        let rawMetadata: string | undefined;
         const posArgs: string[] = [];
 
         const takePersonaOpt = (flag: string, next: string | undefined): string => {
@@ -927,6 +977,10 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
                 source = takePersonaOpt(tok, rest[++i]);
             } else if (tok.startsWith("--source=")) {
                 source = tok.slice("--source=".length);
+            } else if (tok === "--title") {
+                rawTitle = takePersonaOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--title=")) {
+                rawTitle = tok.slice("--title=".length);
             } else if (tok === "--model") {
                 model = takePersonaOpt(tok, rest[++i]);
             } else if (tok.startsWith("--model=")) {
@@ -955,6 +1009,10 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
                 rawOutputSchema = takePersonaOpt(tok, rest[++i]);
             } else if (tok.startsWith("--output-schema=")) {
                 rawOutputSchema = tok.slice("--output-schema=".length);
+            } else if (tok === "--metadata") {
+                rawMetadata = takePersonaOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--metadata=")) {
+                rawMetadata = tok.slice("--metadata=".length);
             } else if (tok.startsWith("--")) {
                 throw new FamilyCommandUsageError(`Unknown personas ${sub} option '${tok}'.`);
             } else {
@@ -962,6 +1020,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
             }
         }
 
+        const parsedTitle = rawTitle !== undefined ? parsePersonaTitleFlag(rawTitle, sub) : undefined;
         const parsedScopes = rawScopes !== undefined ? parsePersonaScopesInput(rawScopes, sub) : undefined;
         let parsedVisibility: SessionVisibility | undefined;
         if (rawVisibility !== undefined) {
@@ -979,6 +1038,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
             }
         }
         const parsedSchema = rawOutputSchema !== undefined ? parsePersonaOutputSchemaFlag(rawOutputSchema, sub) : undefined;
+        const parsedMetadata = rawMetadata !== undefined ? parsePersonaMetadataFlag(rawMetadata, sub) : undefined;
 
         const alias = posArgs[0] ?? "";
         const secondArg = posArgs[1];
@@ -997,6 +1057,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
             params: {
                 alias,
                 ...(resolvedSource !== undefined ? { source: resolvedSource } : {}),
+                ...(parsedTitle !== undefined ? { title: parsedTitle } : {}),
                 ...(resolvedDescription !== undefined ? { description: resolvedDescription } : {}),
                 ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
                 ...(model !== undefined ? { model } : {}),
@@ -1004,6 +1065,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
                 ...(parsedScopes !== undefined && parsedScopes !== "none" ? { scopes: parsedScopes } : {}),
                 ...(parsedVisibility !== undefined ? { visibility: parsedVisibility } : {}),
                 ...(parsedSchema !== undefined && parsedSchema !== "none" ? { outputSchema: parsedSchema } : {}),
+                ...(parsedMetadata !== undefined && parsedMetadata !== "none" ? { metadata: parsedMetadata } : {}),
             },
         };
     }
@@ -1029,9 +1091,9 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
             params: { alias, value },
         };
     }
-    if (family === "personas" && rest.some((tok) => /^--(scopes|visibility|output-schema)(?:=|$)/u.test(tok))) {
+    if (family === "personas" && rest.some((tok) => /^--(title|scopes|visibility|output-schema|metadata)(?:=|$)/u.test(tok))) {
         throw new FamilyCommandUsageError(
-            "`--scopes`, `--visibility`, and `--output-schema` are only supported on `personas add` and `personas replace`.",
+            "`--title`, `--scopes`, `--visibility`, `--output-schema`, and `--metadata` are only supported on `personas add` and `personas replace`.",
         );
     }
     return {
@@ -1085,6 +1147,11 @@ export const formatFamilyRows = (family: string, result: Readonly<Record<string,
                           : typeof detail.description === "string"
                             ? detail.description
                             : "";
+        const personaTitle = typeof def.title === "string" && def.title.length > 0
+            ? def.title
+            : typeof detail.title === "string" && detail.title.length > 0
+              ? detail.title
+              : "";
         const personaModel = typeof def.model === "string" && def.model.length > 0
             ? def.model
             : typeof detail.model === "string" && detail.model.length > 0
@@ -1111,14 +1178,19 @@ export const formatFamilyRows = (family: string, result: Readonly<Record<string,
                 : `scopes=${personaScopesRaw.filter((s): s is string => typeof s === "string").join(",")}`)
             : "";
         const hasOutputSchema = isRecord(def.outputSchema) || isRecord(detail.outputSchema);
+        const hasMetadata =
+            (isRecord(def.metadata) && Object.keys(def.metadata).length > 0) ||
+            (isRecord(detail.metadata) && Object.keys(detail.metadata).length > 0);
         const extra =
             family === "personas"
                 ? [
+                      personaTitle.length > 0 ? `title=${JSON.stringify(personaTitle)}` : "",
                       personaModel.length > 0 ? `model=${personaModel}` : "",
                       personaEffort.length > 0 ? `effort=${personaEffort}` : "",
                       personaVisibility.length > 0 ? `visibility=${personaVisibility}` : "",
                       personaScopesTag,
                       hasOutputSchema ? "outputSchema" : "",
+                      hasMetadata ? "metadata" : "",
                   ]
                       .filter((p) => p.length > 0)
                       .join("  ")

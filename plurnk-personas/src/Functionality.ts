@@ -87,15 +87,17 @@ const isInsidePath = (parent: string, child: string): boolean => {
 
 const buildSourceDefinition = (
     source: string,
-    projection: Pick<ApplicationPersonaProjection, "model" | "effort" | "outputSchema" | "scopes" | "visibility">,
+    projection: Pick<ApplicationPersonaProjection, "title" | "model" | "effort" | "outputSchema" | "scopes" | "visibility" | "metadata">,
     outputSchema = projection.outputSchema,
 ): PersonaSourceDefinition => ({
     source,
+    ...(projection.title === undefined ? {} : { title: projection.title }),
     ...(projection.model === undefined ? {} : { model: projection.model }),
     ...(projection.effort === undefined ? {} : { effort: projection.effort }),
     ...(outputSchema === undefined ? {} : { outputSchema }),
     ...(projection.scopes === undefined ? {} : { scopes: projection.scopes }),
     ...(projection.visibility === undefined ? {} : { visibility: projection.visibility }),
+    ...(projection.metadata === undefined ? {} : { metadata: projection.metadata }),
 });
 
 interface DiscoveredPersona {
@@ -594,11 +596,13 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
         if (
             preScanned !== undefined
             && preScanned.definition.source === resolvedPath
+            && (definition.title === undefined || definition.title === preScanned.projection.title)
             && (definition.model === undefined || definition.model === preScanned.projection.model)
             && (definition.effort === undefined || definition.effort === preScanned.projection.effort)
             && (definition.outputSchema === undefined || isDeepStrictEqual(definition.outputSchema, preScanned.projection.outputSchema))
             && (definition.scopes === undefined || isDeepStrictEqual(definition.scopes, preScanned.projection.scopes))
             && (definition.visibility === undefined || definition.visibility === preScanned.projection.visibility)
+            && (definition.metadata === undefined || isDeepStrictEqual(definition.metadata, preScanned.projection.metadata))
         ) {
             return { projection: preScanned.projection, tree: preScanned.tree };
         }
@@ -657,11 +661,13 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 alias,
                 injectPersonaNameIfMissing(alias, content),
                 {
+                    title: definition.title,
                     model: definition.model,
                     effort: definition.effort,
                     outputSchema: definition.outputSchema,
                     scopes: definition.scopes,
                     visibility: definition.visibility,
+                    metadata: definition.metadata,
                 },
             );
             const dirSchema = parsed.projection.outputSchema === undefined
@@ -702,11 +708,13 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 alias,
                 injectPersonaNameIfMissing(alias, content),
                 {
+                    title: definition.title,
                     model: definition.model,
                     effort: definition.effort,
                     outputSchema: definition.outputSchema,
                     scopes: definition.scopes,
                     visibility: definition.visibility,
+                    metadata: definition.metadata,
                 },
             );
             return {
@@ -741,11 +749,13 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     const loaded = await this.#loadDefinition(alias, definition, scanned.paths, scanned.discovered, enforceContainment);
                     hash.update(JSON.stringify([
                         loaded.projection.source,
+                        loaded.projection.title ?? null,
                         loaded.projection.model ?? null,
                         loaded.projection.effort ?? null,
                         loaded.projection.outputSchema ?? null,
                         loaded.projection.scopes ?? null,
                         loaded.projection.visibility ?? null,
+                        loaded.projection.metadata ?? null,
                     ]));
                 } catch (cause) {
                     hash.update(cause instanceof Error ? cause.message : String(cause));
@@ -973,9 +983,13 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
             const term = query.query?.trim().toLowerCase();
             return term === undefined || term.length === 0
                 ? candidates
-                : candidates.filter((c) =>
-                    (c.alias?.toLowerCase().includes(term) ?? false)
-                    || (c.summary?.toLowerCase().includes(term) ?? false));
+                : candidates.filter((c) => {
+                    const defRec = isRecord(c.definition) ? c.definition : null;
+                    const defTitle = typeof defRec?.title === "string" ? defRec.title.toLowerCase() : "";
+                    return (c.alias?.toLowerCase().includes(term) ?? false)
+                        || defTitle.includes(term)
+                        || (c.summary?.toLowerCase().includes(term) ?? false);
+                });
         }
 
         const serviceList = await this.available(identity);
@@ -997,6 +1011,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     term !== undefined
                     && term.length > 0
                     && !item.alias.toLowerCase().includes(term)
+                    && !(loaded.projection.title?.toLowerCase().includes(term) ?? false)
                     && !loaded.projection.description.toLowerCase().includes(term)
                 ) {
                     continue;
@@ -1088,6 +1103,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 outcomes.set(alias, {
                     state: "active",
                     detail: {
+                        ...(loaded.projection.title === undefined ? {} : { title: loaded.projection.title }),
                         description: loaded.projection.description,
                         body: loaded.projection.body,
                         ...(loaded.projection.model === undefined ? {} : { model: loaded.projection.model }),
@@ -1095,6 +1111,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                         ...(loaded.projection.outputSchema === undefined ? {} : { outputSchema: loaded.projection.outputSchema }),
                         ...(loaded.projection.scopes === undefined ? {} : { scopes: loaded.projection.scopes }),
                         ...(loaded.projection.visibility === undefined ? {} : { visibility: loaded.projection.visibility }),
+                        ...(loaded.projection.metadata === undefined ? {} : { metadata: loaded.projection.metadata }),
                     },
                 });
             } catch (cause) {
