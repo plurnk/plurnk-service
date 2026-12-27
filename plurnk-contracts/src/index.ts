@@ -264,6 +264,7 @@ export {
     SESSION_VISIBILITIES,
     SKILL_WORKSPACE_SOURCES,
     isSessionVisibility,
+    projectPersonaProfile,
 } from "./Application.ts";
 export type * from "./Application.ts";
 export { parseFunctionalityProvenance } from "./Functionality.ts";
