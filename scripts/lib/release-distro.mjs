@@ -184,7 +184,7 @@ const syncOneDistroRepo = async ({
         await run("git", ["add", "--", ...ownedFiles], targetRoot);
         await run("git", ["commit", "-S", "-m", `${commitSubject} (#${issueNumber})`], targetRoot);
         await run("git", ["checkout", "main"], targetRoot);
-        await run("git", ["merge", "--no-ff", "-S", "-m", `Merge branch '${branch}' (#${issueNumber})`], targetRoot);
+        await run("git", ["merge", "--no-ff", "-S", "-m", `Merge branch '${branch}' (#${issueNumber})`, branch], targetRoot);
         await run("git", ["branch", "-d", branch], targetRoot);
     } catch (error) {
         await run("git", ["checkout", "main"], targetRoot).catch(() => {});
