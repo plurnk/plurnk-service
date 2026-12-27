@@ -27,6 +27,7 @@ import type {
     FunctionalityDiscoverResult,
     FunctionalityListQuery,
     FunctionalityListResult,
+    FunctionalityMutationResult,
     FunctionalityPreparationActivity,
     GrantedEntryCapability,
     GrantedFileCapability,
@@ -42,6 +43,7 @@ import type {
     ModelRoute,
     OperationResult,
     PassiveStreamResult,
+    PersonaProfile,
     ProposalProjection,
     ProviderAccounting,
     ScheduleDefinitionState,
@@ -76,6 +78,7 @@ export type {
     GrantedEntryCapability,
     GrantedFileCapability,
     GrantedWorkspaceCapability,
+    PersonaProfile,
     ScheduleDefinitionState,
     ScheduleKind,
     ScheduleListQuery,
@@ -764,13 +767,17 @@ export interface PlurnkActionMap {
     readonly "workspace.skills.enable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.skills.disable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.skills.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.personas.profiles": {
+        readonly params: AcpActionTargetParams;
+        readonly result: { readonly personas: readonly PersonaProfile[] };
+    };
     readonly "workspace.personas.list": { readonly params: AcpActionTargetParams & FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "workspace.personas.discover": { readonly params: AcpActionTargetParams & FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
-    readonly "workspace.personas.add": { readonly params: AcpActionTargetParams & PersonaActionInput; readonly result: Readonly<Record<string, unknown>> };
-    readonly "workspace.personas.replace": { readonly params: AcpActionTargetParams & PersonaActionInput; readonly result: Readonly<Record<string, unknown>> };
-    readonly "workspace.personas.enable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
-    readonly "workspace.personas.disable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
-    readonly "workspace.personas.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.personas.add": { readonly params: AcpActionTargetParams & PersonaActionInput; readonly result: FunctionalityMutationResult & Readonly<Record<string, unknown>> };
+    readonly "workspace.personas.replace": { readonly params: AcpActionTargetParams & PersonaActionInput; readonly result: FunctionalityMutationResult & Readonly<Record<string, unknown>> };
+    readonly "workspace.personas.enable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: FunctionalityMutationResult & Readonly<Record<string, unknown>> };
+    readonly "workspace.personas.disable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: FunctionalityMutationResult & Readonly<Record<string, unknown>> };
+    readonly "workspace.personas.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: FunctionalityMutationResult & Readonly<Record<string, unknown>> };
     readonly "workspace.members.list": { readonly params: AcpActionTargetParams & FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "workspace.members.discover": { readonly params: AcpActionTargetParams & FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
     readonly "workspace.members.add": { readonly params: AcpActionTargetParams & { readonly files: readonly string[] }; readonly result: Readonly<Record<string, unknown>> };
@@ -864,6 +871,7 @@ export {
     type EntryUrlOptions,
     type PlurnkAcpClientOptions,
     type PlurnkActorsClient,
+    type PlurnkPersonasClient,
     type PlurnkScheduleClient,
     type PlurnkScheduleWatchOptions,
     type PlurnkWatchOptions,

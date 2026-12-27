@@ -119,6 +119,10 @@ const isPassiveQuiescentRpc = (method: string, params: unknown): boolean =>
             || params.kind === "workspace.mcp.disable"
             || params.kind === "workspace.mcp.list"
             || params.kind === "workspace.skills.list"
+            || params.kind === "workspace.personas.list"
+            || params.kind === "workspace.personas.profiles"
+            || params.kind === "workspace.actors.list"
+            || params.kind === "workspace.schedule.list"
             || params.kind === "workspace.config.list"));
 
 const extractPathlessAcpActorTarget = (

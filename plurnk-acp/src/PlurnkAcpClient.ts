@@ -269,6 +269,20 @@ export interface PlurnkActorsClient {
     ): Promise<PlurnkActionResult<"workspace.config.set">>;
 }
 
+export interface PlurnkPersonasClient {
+    profiles(
+        params?: PlurnkActionParams<"workspace.personas.profiles"> & AcpActionDelegationOptions,
+        options?: AcpActionDelegationOptions,
+    ): Promise<PlurnkActionResult<"workspace.personas.profiles">>;
+    list(params?: PlurnkActionParams<"workspace.personas.list">): Promise<PlurnkActionResult<"workspace.personas.list">>;
+    discover(params: PlurnkActionParams<"workspace.personas.discover">): Promise<PlurnkActionResult<"workspace.personas.discover">>;
+    add(params: PlurnkActionParams<"workspace.personas.add">): Promise<PlurnkActionResult<"workspace.personas.add">>;
+    replace(params: PlurnkActionParams<"workspace.personas.replace">): Promise<PlurnkActionResult<"workspace.personas.replace">>;
+    enable(params: PlurnkActionParams<"workspace.personas.enable">): Promise<PlurnkActionResult<"workspace.personas.enable">>;
+    disable(params: PlurnkActionParams<"workspace.personas.disable">): Promise<PlurnkActionResult<"workspace.personas.disable">>;
+    remove(params: PlurnkActionParams<"workspace.personas.remove">): Promise<PlurnkActionResult<"workspace.personas.remove">>;
+}
+
 export interface PlurnkWatchOptions
     extends Omit<
         NotificationsClientOptions,
@@ -750,6 +764,7 @@ export class PlurnkAcpClient {
     readonly #activeWatchers = new Set<PlurnkWatchSubscription>();
 
     readonly actors: PlurnkActorsClient;
+    readonly personas: PlurnkPersonasClient;
     readonly schedule: PlurnkScheduleClient;
 
     constructor(options: PlurnkAcpClientOptions) {
@@ -779,7 +794,7 @@ export class PlurnkAcpClient {
                     targetOptions,
                 ),
         };
-        const invokeSchedule = <K extends `workspace.schedule.${string}` & PlurnkActionName>(
+        const invokeDelegatedAction = <K extends PlurnkActionName>(
             kind: K,
             raw: (PlurnkActionParams<K> & AcpActionDelegationOptions) | undefined,
             callOpts?: AcpActionDelegationOptions,
@@ -800,20 +815,32 @@ export class PlurnkAcpClient {
                 delegatedActor !== undefined ? { actor: delegatedActor } : undefined,
             );
         };
+        this.personas = {
+            profiles: (params = {}, callOpts) =>
+                invokeDelegatedAction("workspace.personas.profiles", params, callOpts),
+            list: (params = {}) => this.action("workspace.personas.list", params),
+            discover: (params) => this.action("workspace.personas.discover", params),
+            add: (params) => this.action("workspace.personas.add", params),
+            replace: (params) => this.action("workspace.personas.replace", params),
+            enable: (params) => this.action("workspace.personas.enable", params),
+            disable: (params) => this.action("workspace.personas.disable", params),
+            remove: (params) => this.action("workspace.personas.remove", params),
+        };
         this.schedule = {
-            list: (params = {}, callOpts) => invokeSchedule("workspace.schedule.list", params, callOpts),
-            discover: (params, callOpts) => invokeSchedule("workspace.schedule.discover", params, callOpts),
-            add: (params, callOpts) => invokeSchedule("workspace.schedule.add", params, callOpts),
-            replace: (params, callOpts) => invokeSchedule("workspace.schedule.replace", params, callOpts),
-            run: (params, callOpts) => invokeSchedule("workspace.schedule.run", params, callOpts),
-            status: (params, callOpts) => invokeSchedule("workspace.schedule.status", params, callOpts),
-            enable: (params, callOpts) => invokeSchedule("workspace.schedule.enable", params, callOpts),
-            disable: (params, callOpts) => invokeSchedule("workspace.schedule.disable", params, callOpts),
-            remove: (params, callOpts) => invokeSchedule("workspace.schedule.remove", params, callOpts),
+            list: (params = {}, callOpts) => invokeDelegatedAction("workspace.schedule.list", params, callOpts),
+            discover: (params, callOpts) => invokeDelegatedAction("workspace.schedule.discover", params, callOpts),
+            add: (params, callOpts) => invokeDelegatedAction("workspace.schedule.add", params, callOpts),
+            replace: (params, callOpts) => invokeDelegatedAction("workspace.schedule.replace", params, callOpts),
+            run: (params, callOpts) => invokeDelegatedAction("workspace.schedule.run", params, callOpts),
+            status: (params, callOpts) => invokeDelegatedAction("workspace.schedule.status", params, callOpts),
+            enable: (params, callOpts) => invokeDelegatedAction("workspace.schedule.enable", params, callOpts),
+            disable: (params, callOpts) => invokeDelegatedAction("workspace.schedule.disable", params, callOpts),
+            remove: (params, callOpts) => invokeDelegatedAction("workspace.schedule.remove", params, callOpts),
             watch: (listener, watchOptions = {}) => {
                 const targetWorkspace = watchOptions.workspace ?? watchOptions.workspaceId;
                 return this.watch({
                     ...(targetWorkspace !== undefined ? { workspace: targetWorkspace } : {}),
+                    ...(watchOptions.cwd !== undefined ? { cwd: watchOptions.cwd } : {}),
                     events: ["schedule/changed"],
                     sinceNow: watchOptions.sinceNow ?? true,
                     ...(watchOptions.passive !== undefined ? { passive: watchOptions.passive } : {}),
@@ -982,6 +1009,25 @@ export class PlurnkAcpClient {
         return resolveClientRequestHeaders(this.#options);
     }
 
+    #wakeHibernatedWatchers(): void {
+        for (const watcher of [...this.#activeWatchers]) {
+            if (watcher.state === "hibernated") {
+                watcher.wake();
+            }
+        }
+    }
+
+    #recordHibernating(payload: ServiceHibernatingNotification): void {
+        const prev = this.#hibernating;
+        this.#hibernating = payload;
+        if (prev !== null && prev.idleSince === payload.idleSince && prev.nextWakeAt === payload.nextWakeAt) {
+            return;
+        }
+        for (const listener of this.#hibernatingListeners) {
+            void Promise.resolve(listener(payload)).catch(() => undefined);
+        }
+    }
+
     async #fetchWithAuth(
         input: Parameters<typeof globalThis.fetch>[0],
         init?: Parameters<typeof globalThis.fetch>[1],
@@ -994,13 +1040,20 @@ export class PlurnkAcpClient {
             }
             return { ...init, headers: merged };
         };
+        const finalizeReachableResponse = (res: Response): Response => {
+            if (res.status !== 503) {
+                this.#hibernating = null;
+                this.#wakeHibernatedWatchers();
+            }
+            return res;
+        };
         const first = await this.#fetchImpl(input, await mergeInit());
         if (first.status !== 401 || this.#options.onUnauthorized === undefined) {
-            return first;
+            return finalizeReachableResponse(first);
         }
         const refreshed = await this.#options.onUnauthorized({ status: 401 });
-        if (!refreshed) return first;
-        return await this.#fetchImpl(input, await mergeInit());
+        if (!refreshed) return finalizeReachableResponse(first);
+        return finalizeReachableResponse(await this.#fetchImpl(input, await mergeInit()));
     }
 
     #supportsElicitation(): boolean {
@@ -1073,10 +1126,7 @@ export class PlurnkAcpClient {
             }
             const hib = extractHibernatingTelemetry(update);
             if (hib !== null) {
-                this.#hibernating = hib;
-                for (const listener of this.#hibernatingListeners) {
-                    void Promise.resolve(listener(hib)).catch(() => undefined);
-                }
+                this.#recordHibernating(hib);
             }
             updateChain = updateChain
                 .then(async () => {
@@ -1224,6 +1274,7 @@ export class PlurnkAcpClient {
             });
             this.#initResponse = initRes;
             this.#hasConnected = true;
+            this.#wakeHibernatedWatchers();
             return initRes;
         } catch (err) {
             conn.close();
@@ -1349,7 +1400,10 @@ export class PlurnkAcpClient {
             updatesDuringCall += 1;
         });
         try {
-            return await fn(conn);
+            const out = await fn(conn);
+            this.#hibernating = null;
+            this.#wakeHibernatedWatchers();
+            return out;
         } catch (err) {
             if (options?.retryOnMidFlightAbort === false && conn.signal.aborted) {
                 throw err;
@@ -1866,30 +1920,22 @@ export class PlurnkAcpClient {
         }
         let abortCleanup: (() => void) | undefined;
         let handle!: PlurnkWatchSubscription;
+        const { signal, onHibernating, onStateChange, passive, ...watchOptions } = options;
         const innerOptions: NotificationsClientOptions = {
+            ...watchOptions,
             url: this.#options.url,
-            ...(options.workspace !== undefined ? { workspace: options.workspace } : {}),
-            ...(options.session !== undefined ? { session: options.session } : {}),
-            ...(options.events !== undefined ? { events: options.events } : {}),
-            ...(options.sinceNow !== undefined ? { sinceNow: options.sinceNow } : {}),
-            passive: options.passive ?? this.#passive,
-            ...(options.initialLastEventId !== undefined
-                ? { initialLastEventId: options.initialLastEventId }
-                : {}),
+            passive: passive ?? this.#passive,
             ...(this.#options.headers !== undefined ? { headers: this.#options.headers } : {}),
             ...(this.#options.getHeaders !== undefined ? { getHeaders: this.#options.getHeaders } : {}),
             ...(this.#options.token !== undefined ? { token: this.#options.token } : {}),
             ...(this.#options.getToken !== undefined ? { getToken: this.#options.getToken } : {}),
+            ...(this.#options.onUnauthorized !== undefined
+                ? { onUnauthorized: this.#options.onUnauthorized }
+                : {}),
             fetch: this.#fetchImpl,
-            ...(options.reconnect !== undefined ? { reconnect: options.reconnect } : {}),
-            ...(options.reconnectBaseMs !== undefined ? { reconnectBaseMs: options.reconnectBaseMs } : {}),
-            ...(options.reconnectMaxMs !== undefined ? { reconnectMaxMs: options.reconnectMaxMs } : {}),
-            ...(options.onEnvelope !== undefined ? { onEnvelope: options.onEnvelope } : {}),
-            ...(options.onNotification !== undefined ? { onNotification: options.onNotification } : {}),
-            ...(options.onSnapshot !== undefined ? { onSnapshot: options.onSnapshot } : {}),
-            ...(options.onResync !== undefined ? { onResync: options.onResync } : {}),
             onHibernating: (payload) => {
-                options.onHibernating?.(payload);
+                this.#recordHibernating(payload);
+                onHibernating?.(payload);
             },
             onStateChange: (state) => {
                 if (state === "closed" && handle !== undefined) {
@@ -1897,12 +1943,8 @@ export class PlurnkAcpClient {
                     abortCleanup = undefined;
                     this.#activeWatchers.delete(handle);
                 }
-                options.onStateChange?.(state);
+                onStateChange?.(state);
             },
-            ...(this.#options.onUnauthorized !== undefined
-                ? { onUnauthorized: this.#options.onUnauthorized }
-                : {}),
-            ...(options.onError !== undefined ? { onError: options.onError } : {}),
         };
         const notifications = new NotificationsClient(innerOptions);
         const stop = (): void => {
@@ -1933,16 +1975,16 @@ export class PlurnkAcpClient {
             unsubscribe: stop,
             [Symbol.dispose]: stop,
         };
-        if (options.signal !== undefined) {
-            if (options.signal.aborted) {
+        if (signal !== undefined) {
+            if (signal.aborted) {
                 notifications.close();
                 return handle;
             }
             const onAbort = (): void => {
                 stop();
             };
-            options.signal.addEventListener("abort", onAbort, { once: true });
-            abortCleanup = () => options.signal?.removeEventListener("abort", onAbort);
+            signal.addEventListener("abort", onAbort, { once: true });
+            abortCleanup = () => signal.removeEventListener("abort", onAbort);
         }
         this.#activeWatchers.add(handle);
         notifications.start();

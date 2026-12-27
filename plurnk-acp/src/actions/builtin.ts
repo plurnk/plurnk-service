@@ -22,6 +22,7 @@ import {
     isWorkspaceFullAuthority,
     lifecycleOfLoopStatus,
     parseExteriorActor,
+    projectPersonaProfile,
     requiredWorkspaceCapabilityForFileAction,
     resolveExecutionStreamTarget,
     satisfiesCapabilityScope,
@@ -58,6 +59,75 @@ import {
     type AcpPeer,
 } from "../sessions.ts";
 import { buildDiscovery, BUILTIN_ACTIONS } from "./schemas.ts";
+
+const admitWorkspaceParticipantViewer = async (args: {
+    readonly seam: ApplicationPort;
+    readonly wsTarget: ReturnType<typeof workspaceScopeTarget>;
+    readonly workspaceId: number;
+    readonly verifiedScopes: readonly string[] | undefined;
+    readonly verifiedSubject: string | null;
+    readonly verifiedHandle: string | undefined;
+    readonly verifiedName: string | undefined;
+    readonly verifiedPicture: string | undefined;
+    readonly verifiedLocale: string | undefined;
+    readonly verifiedZoneinfo: string | undefined;
+    readonly delegationEnabled: boolean;
+    readonly delegatedActor: ExteriorActorInput | undefined;
+    readonly actorDirectory: ActorDirectory | undefined;
+}): Promise<{
+    readonly callerActorId: string;
+    readonly isStewardViewer: boolean;
+}> => {
+    const caps = evaluatePeerCapabilities(args.seam, args.verifiedScopes);
+    if (!hasWorkspaceParticipantAccess(caps, args.wsTarget)) {
+        throwAcpInsufficientScope([
+            `acp:${args.workspaceId}`,
+            `session:${args.workspaceId}`,
+            `actor:${args.workspaceId}`,
+        ]);
+    }
+    const callerIdentity = resolveCallerIdentity(
+        args.seam,
+        {
+            subject: args.verifiedSubject,
+            handle: args.verifiedHandle,
+            name: args.verifiedName,
+            picture: args.verifiedPicture,
+            locale: args.verifiedLocale,
+            zoneinfo: args.verifiedZoneinfo,
+            canDelegateActor: args.delegationEnabled,
+            scopes: args.verifiedScopes,
+            wsTarget: args.wsTarget,
+        },
+        args.delegatedActor,
+    );
+    if (args.delegatedActor !== undefined && isDefaultExteriorActor(callerIdentity.principalId)) {
+        const problem = Problems.create(
+            "acp",
+            "actor-invalid",
+            400,
+            `Delegated actor '${callerIdentity.principalId}' must be a non-default exterior actor.`,
+            { retryable: false },
+        );
+        throw new RequestError(-32602, problem.detail, { ...problem, problem });
+    }
+    const isStewardViewer = isWorkspaceFullAuthority(caps, args.wsTarget) && args.delegatedActor === undefined;
+    if (args.actorDirectory !== undefined) {
+        await args.actorDirectory.assertActorRosterAdmitted({
+            workspaceId: args.workspaceId,
+            actorId: callerIdentity.principalId,
+            isFullWorkspaceAuthority: isStewardViewer,
+            isDelegatedExteriorActor: callerIdentity.isDelegatedExteriorActor,
+        });
+        if (args.delegatedActor !== undefined && callerIdentity.claims !== undefined) {
+            await args.actorDirectory.autoUpsertActorClaims(args.workspaceId, callerIdentity.claims);
+        }
+    }
+    return {
+        callerActorId: callerIdentity.principalId,
+        isStewardViewer,
+    };
+};
 
 export const resolveActionTarget = async (
     seam: ApplicationPort,
@@ -798,56 +868,28 @@ export const dispatchBuiltinAction = async (args: {
         const target = await resolveActionTarget(seam, rawParams, params, false);
         const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
         if (kind === "workspace.actors.list") {
-            const caps = evaluatePeerCapabilities(seam, verifiedScopes);
-            if (!hasWorkspaceParticipantAccess(caps, wsTarget)) {
-                throwAcpInsufficientScope([
-                    `acp:${target.workspaceId}`,
-                    `session:${target.workspaceId}`,
-                    `actor:${target.workspaceId}`,
-                ]);
-            }
-            const callerIdentity = resolveCallerIdentity(
+            const viewer = await admitWorkspaceParticipantViewer({
                 seam,
-                {
-                    subject: verifiedSubject,
-                    handle: verifiedHandle,
-                    name: verifiedName,
-                    picture: verifiedPicture,
-                    locale: verifiedLocale,
-                    zoneinfo: verifiedZoneinfo,
-                    canDelegateActor: delegationEnabled,
-                    scopes: verifiedScopes,
-                    wsTarget,
-                },
-                delegatedActor,
-            );
-            if (delegatedActor !== undefined && isDefaultExteriorActor(callerIdentity.principalId)) {
-                const problem = Problems.create(
-                    "acp",
-                    "actor-invalid",
-                    400,
-                    `Delegated actor '${callerIdentity.principalId}' must be a non-default exterior actor.`,
-                    { retryable: false },
-                );
-                throw new RequestError(-32602, problem.detail, { ...problem, problem });
-            }
-            const isStewardViewer = isWorkspaceFullAuthority(caps, wsTarget) && delegatedActor === undefined;
-            await actorDirectory.assertActorRosterAdmitted({
+                wsTarget,
                 workspaceId: target.workspaceId,
-                actorId: callerIdentity.principalId,
-                isFullWorkspaceAuthority: isStewardViewer,
-                isDelegatedExteriorActor: callerIdentity.isDelegatedExteriorActor,
+                verifiedScopes,
+                verifiedSubject,
+                verifiedHandle,
+                verifiedName,
+                verifiedPicture,
+                verifiedLocale,
+                verifiedZoneinfo,
+                delegationEnabled,
+                delegatedActor,
+                actorDirectory,
             });
-            if (delegatedActor !== undefined && callerIdentity.claims !== undefined) {
-                await actorDirectory.autoUpsertActorClaims(target.workspaceId, callerIdentity.claims);
-            }
             return {
                 handled: true,
                 result: await actorDirectory.listActorsForViewer(
                     target.workspaceId,
                     {
-                        isSteward: isStewardViewer,
-                        callerActorId: callerIdentity.principalId,
+                        isSteward: viewer.isStewardViewer,
+                        callerActorId: viewer.callerActorId,
                     },
                     { includeInactive: params.includeInactive === true },
                 ),
@@ -865,6 +907,33 @@ export const dispatchBuiltinAction = async (args: {
             typeof params.id === "string" ? params.id : "",
         );
         return { handled: true, result: removed };
+    }
+
+    if (kind === "workspace.personas.profiles") {
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
+        await admitWorkspaceParticipantViewer({
+            seam,
+            wsTarget,
+            workspaceId: target.workspaceId,
+            verifiedScopes,
+            verifiedSubject,
+            verifiedHandle,
+            verifiedName,
+            verifiedPicture,
+            verifiedLocale,
+            verifiedZoneinfo,
+            delegationEnabled,
+            delegatedActor,
+            actorDirectory,
+        });
+        const listed = await (seam.listPersonas?.({ workspaceId: target.workspaceId }) ?? Promise.resolve([]));
+        return {
+            handled: true,
+            result: {
+                personas: listed.map(projectPersonaProfile),
+            },
+        };
     }
 
     if (kind === "session.capability.attenuate") {

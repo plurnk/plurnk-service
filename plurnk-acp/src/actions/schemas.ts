@@ -473,6 +473,24 @@ export const BUILTIN_ACTIONS: Readonly<
             },
         },
     },
+    "workspace.personas.profiles": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["personas"],
+            additionalProperties: false,
+            properties: {
+                personas: { type: "array", items: { type: "object" } },
+            },
+        },
+    },
     "workspace.actors.set": {
         scope: "workspace",
         inputSchema: {
