@@ -194,6 +194,8 @@ export interface AcpSpendState {
 export interface AcpInboxItem {
     readonly path: string;
     readonly id: string | null;
+    readonly kind?: "message" | "event";
+    readonly source?: string;
     readonly actor?: string;
     readonly actorProfile?: ExteriorActorProfile;
     readonly loopId: number;
@@ -366,12 +368,15 @@ export type McpServerActionInput =
 export interface PersonaActionInput {
     readonly alias: string;
     readonly source?: string;
+    readonly title?: string;
     readonly description?: string;
     readonly body?: string;
     readonly model?: string;
     readonly effort?: Effort;
+    readonly outputSchema?: Readonly<Record<string, unknown>>;
     readonly scopes?: readonly string[];
     readonly visibility?: "workspace" | "actor";
+    readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface SkillActionInput {
@@ -860,11 +865,15 @@ export {
     type PlurnkAcpClientOptions,
     type PlurnkActorsClient,
     type PlurnkScheduleClient,
+    type PlurnkScheduleWatchOptions,
+    type PlurnkWatchOptions,
+    type PlurnkWatchSubscription,
     type ReadEntryOptions,
     type ReadEntryResponse,
     type ReadMessagesOptions,
     type ReadMessagesResult,
     type ReconnectReplayMode,
+    type ScheduleWatchListener,
     type WriteEntryOptions,
 } from "./PlurnkAcpClient.ts";
 export {
@@ -875,6 +884,7 @@ export {
     type ActorHistoryPageOptions,
     type ActorLifecycleState,
     type ActorMessageAttachment,
+    type ActorSendEventOptions,
     type ActorSendOptions,
     type ActorSendResult,
     type ActorSessionOptions,

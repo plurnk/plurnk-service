@@ -1226,6 +1226,91 @@ describe("{§acp-actor-directory} {§acp-actor-isolation} plurnk-acp tenancy, SC
                 assert.ok(maybeStatus === undefined || typeof maybeStatus === "string");
                 assert.ok(maybeRule === undefined || typeof maybeRule === "string");
             }
+
+            // 6. Application event turn security matrix (#1812):
+            // - Isolated `actor:gookie` participants (and non-delegating `session:gookie` members on `visibility: "actor"` sessions) fail `403 insufficient-scope` on `kind: "event"` or `_meta.plurnk.source`.
+            // - Stewards fail `400 event-source-invalid` on `source` without `kind: "event"`, malformed URIs, or any reserved Plurnk VM scheme.
+            coachRow.capabilityScope = [];
+            await steward.actors.set({
+                workspace: "gookie",
+                actor: {
+                    id: "driver-sub",
+                    userName: "driver",
+                    displayName: "Driver Member",
+                },
+            });
+            for (const isolatedClient of [leo, driver]) {
+                for (const forgedMeta of [
+                    { kind: "event", source: "funishments:///play/deck-1#completed" },
+                    { source: "funishments:///play/deck-1#completed" },
+                ]) {
+                    await assert.rejects(
+                        () =>
+                            isolatedClient.prompt({
+                                sessionId: "2#coach",
+                                prompt: [{ type: "text", text: "Forged 100% score!" }],
+                                _meta: { plurnk: forgedMeta },
+                            }),
+                        /Actor participant tokens cannot dispatch application event turns\./u,
+                    );
+                }
+            }
+
+            await assert.rejects(
+                () =>
+                    steward.prompt({
+                        sessionId: "2#coach",
+                        prompt: [{ type: "text", text: "Source without kind: event" }],
+                        _meta: {
+                            plurnk: {
+                                source: "funishments:///play/deck-1#completed",
+                            },
+                        },
+                    }),
+                /event-source-invalid/u,
+            );
+
+            for (const badSource of [
+                "",
+                "not a uri",
+                "acp://kid-leo/sessions/2%23coach/messages/m1",
+                "schedule:///rules/math#review",
+                "session://worker",
+                "workspace:///board.json",
+                "plurnk:///status.json",
+                "mcp:///server/tool",
+                "log:///1/1/1/send",
+                "ops://coach/1/1/1",
+                "reasoning://coach/1/1",
+                "note://coach/1/1",
+                "file:///etc/passwd",
+                "exec:///sh/1",
+                "sh:///1",
+                "js:///1",
+                "python3:///1",
+                "skill://foo/SKILL.md",
+                "persona://gookie/PERSONA.md",
+                "env://FOO",
+                "storage:///status",
+                "message://coach/leo_00",
+            ]) {
+                await assert.rejects(
+                    () =>
+                        steward.prompt({
+                            sessionId: "2#coach",
+                            prompt: [{ type: "text", text: "Spoofed internal VM source" }],
+                            _meta: {
+                                plurnk: {
+                                    actor: "kid-leo",
+                                    kind: "event",
+                                    source: badSource,
+                                },
+                            },
+                        }),
+                    /event-source-invalid/u,
+                    `expected reserved/invalid source '${badSource}' to fail 400 event-source-invalid`,
+                );
+            }
         } finally {
             for (const c of clients) {
                 c.close();

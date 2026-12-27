@@ -5,7 +5,9 @@
 -- PREP: log_entry_by_id
 -- loop_seq / turn_seq are the loop+turn ordinals (the logical coordinate clients
 -- render, e.g. 01/02/03) — distinct from the loop_id/turn_id DB keys ({§methods-invocation}).
-SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS loop_prompt_source, t.sequence AS turn_seq,
+SELECT le.*, w.name AS session_name, l.sequence AS loop_seq,
+       COALESCE((SELECT lm.address FROM loop_messages lm WHERE lm.loop_id = l.id AND lm.ordinal = 1), l.prompt_source) AS loop_prompt_source,
+       t.sequence AS turn_seq,
        CASE
            WHEN le.origin = 'model'
             AND le.op IS NOT NULL
@@ -161,10 +163,10 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
            THEN (
                SELECT json_group_array(open_src.src)
                FROM (
-                   SELECT COALESCE(ms.source, ms.address, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) AS src
+                   SELECT COALESCE(ms.address, ms.source, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) AS src
                    FROM json_each(le.rx, '$.repliedTo') reply
                    LEFT JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
-                   WHERE COALESCE(ms.source, ms.address, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) IS NOT NULL
+                   WHERE COALESCE(ms.address, ms.source, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) IS NOT NULL
                    ORDER BY reply.key ASC
                ) open_src
            )
@@ -176,7 +178,7 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
            THEN (
                SELECT json_group_array(open_msg.src)
                FROM (
-                   SELECT COALESCE(ms.source, ms.address, ms.path) AS src
+                   SELECT COALESCE(ms.address, ms.source, ms.path) AS src
                    FROM message_sources ms
                    WHERE ms.loop_id = le.loop_id
                      AND ms.log_entry_id IS NOT NULL
@@ -193,7 +195,7 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
        END AS replied_to_message_sources,
        CASE
            WHEN le.origin = '_plurnk' AND le.op = 'send'
-           THEN (SELECT COALESCE(ms.source, ms.address) FROM loop_messages ms WHERE ms.log_entry_id = le.id LIMIT 1)
+           THEN (SELECT COALESCE(ms.address, ms.source) FROM loop_messages ms WHERE ms.log_entry_id = le.id LIMIT 1)
        END AS arrival_message_source,
        (
            SELECT COUNT(*)
@@ -209,7 +211,7 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
              )
        ) AS open_message_count,
        (
-           SELECT COALESCE(ms.source, ms.address)
+           SELECT COALESCE(ms.address, ms.source)
            FROM message_sources ms
            WHERE ms.loop_id = le.loop_id
              AND ms.log_entry_id IS NOT NULL
@@ -251,7 +253,9 @@ WHERE l.session_id = $session_id AND l.sequence = $loop_seq;
 -- PREP: log_entries_recent
 -- {§methods}: the newest rows a client asks for, hydrated exactly as log_entry_by_id
 -- hydrates one — a page is one statement, never one statement per row.
-SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS loop_prompt_source, t.sequence AS turn_seq,
+SELECT le.*, w.name AS session_name, l.sequence AS loop_seq,
+       COALESCE((SELECT lm.address FROM loop_messages lm WHERE lm.loop_id = l.id AND lm.ordinal = 1), l.prompt_source) AS loop_prompt_source,
+       t.sequence AS turn_seq,
        CASE
            WHEN le.origin = 'model'
             AND le.op IS NOT NULL
@@ -407,10 +411,10 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
            THEN (
                SELECT json_group_array(open_src.src)
                FROM (
-                   SELECT COALESCE(ms.source, ms.address, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) AS src
+                   SELECT COALESCE(ms.address, ms.source, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) AS src
                    FROM json_each(le.rx, '$.repliedTo') reply
                    LEFT JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
-                   WHERE COALESCE(ms.source, ms.address, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) IS NOT NULL
+                   WHERE COALESCE(ms.address, ms.source, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) IS NOT NULL
                    ORDER BY reply.key ASC
                ) open_src
            )
@@ -422,7 +426,7 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
            THEN (
                SELECT json_group_array(open_msg.src)
                FROM (
-                   SELECT COALESCE(ms.source, ms.address, ms.path) AS src
+                   SELECT COALESCE(ms.address, ms.source, ms.path) AS src
                    FROM message_sources ms
                    WHERE ms.loop_id = le.loop_id
                      AND ms.log_entry_id IS NOT NULL
@@ -439,7 +443,7 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
        END AS replied_to_message_sources,
        CASE
            WHEN le.origin = '_plurnk' AND le.op = 'send'
-           THEN (SELECT COALESCE(ms.source, ms.address) FROM loop_messages ms WHERE ms.log_entry_id = le.id LIMIT 1)
+           THEN (SELECT COALESCE(ms.address, ms.source) FROM loop_messages ms WHERE ms.log_entry_id = le.id LIMIT 1)
        END AS arrival_message_source,
        (
            SELECT COUNT(*)
@@ -455,7 +459,7 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
              )
        ) AS open_message_count,
        (
-           SELECT COALESCE(ms.source, ms.address)
+           SELECT COALESCE(ms.address, ms.source)
            FROM message_sources ms
            WHERE ms.loop_id = le.loop_id
              AND ms.log_entry_id IS NOT NULL

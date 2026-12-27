@@ -204,7 +204,9 @@ export const projectInboxItems = (
         const actor = extractActor(msg.source ?? msg.path, msg.actor);
         return {
             path: msg.path,
-            id: extractMessageId(msg.source ?? msg.path, acpSessionId),
+            id: extractMessageId(msg.source, acpSessionId) ?? extractMessageId(msg.path, acpSessionId),
+            ...(msg.kind !== undefined ? { kind: msg.kind } : {}),
+            ...(msg.source !== undefined && msg.source !== null ? { source: msg.source } : {}),
             ...(actor !== undefined ? { actor } : {}),
             ...(msg.actor !== undefined ? { actorProfile: msg.actor } : {}),
             loopId: msg.loopId,

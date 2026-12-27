@@ -111,12 +111,18 @@ export interface ActorSendOptions {
     readonly messageId?: string;
     readonly idempotencyKey?: string;
     readonly dedupeWindowMs?: number;
+    readonly kind?: "message" | "event";
+    readonly source?: string;
     readonly outputSchema?: Readonly<Record<string, unknown>>;
     readonly reply?: boolean;
     readonly wake?: boolean;
     readonly waitForReply?: boolean;
     readonly delegateActor?: boolean;
     readonly signal?: AbortSignal;
+}
+
+export interface ActorSendEventOptions extends Omit<ActorSendOptions, "kind"> {
+    readonly source: string;
 }
 
 export interface ActorSendResult {
@@ -179,6 +185,8 @@ interface PendingSendTurn {
     readonly key: string;
     readonly actor: ExteriorActorProfile;
     readonly messageId: string;
+    readonly deliveryKind: "message" | "event";
+    readonly eventSource: string | undefined;
     readonly trimmedText: string | null;
     readonly hasExplicitMessageId: boolean;
     readonly promise: Promise<ActorSendResult>;
@@ -905,6 +913,14 @@ export class PlurnkActorSession {
         };
     }
 
+    async sendEvent(
+        actor: ExteriorActorInput,
+        prompt: string | PromptRequest["prompt"],
+        options: ActorSendEventOptions,
+    ): Promise<ActorSendResult> {
+        return await this.send(actor, prompt, { ...options, kind: "event" });
+    }
+
     async send(
         actor: ExteriorActorInput,
         prompt: string | PromptRequest["prompt"],
@@ -914,13 +930,19 @@ export class PlurnkActorSession {
             throw new Error("PlurnkActorSession is closed.");
         }
         const profile = this.#rememberActor(actor);
+        const deliveryKind = options.kind ?? "message";
+        const eventSource = options.source?.trim();
         const hasExplicitMessageId =
             options.messageId !== undefined || options.idempotencyKey !== undefined;
         const trimmedText = extractTrimmedPromptText(prompt);
         const effectiveDedupeWindowMs =
             options.dedupeWindowMs ?? this.#options.dedupeWindowMs ?? 0;
+        const textDedupeKey =
+            trimmedText !== null
+                ? `${profile.id}\0${deliveryKind}\0${eventSource ?? ""}\0${trimmedText}`
+                : null;
 
-        if (effectiveDedupeWindowMs > 0 && trimmedText !== null) {
+        if (effectiveDedupeWindowMs > 0 && textDedupeKey !== null) {
             const now = Date.now();
             for (const [k, entry] of this.#recentSettledSends) {
                 if (now > entry.settledAt + Math.max(effectiveDedupeWindowMs, 60_000)) {
@@ -931,6 +953,8 @@ export class PlurnkActorSession {
                 for (const inFlight of this.#inFlightSends.values()) {
                     if (
                         inFlight.actor.id === profile.id &&
+                        inFlight.deliveryKind === deliveryKind &&
+                        inFlight.eventSource === eventSource &&
                         !inFlight.hasExplicitMessageId &&
                         inFlight.trimmedText === trimmedText
                     ) {
@@ -938,7 +962,6 @@ export class PlurnkActorSession {
                     }
                 }
             }
-            const textDedupeKey = `${profile.id}\0${trimmedText}`;
             const cached = this.#recentSettledSends.get(textDedupeKey);
             if (
                 cached !== undefined &&
@@ -987,6 +1010,8 @@ export class PlurnkActorSession {
             key: dedupKey,
             actor: profile,
             messageId,
+            deliveryKind,
+            eventSource,
             trimmedText,
             hasExplicitMessageId,
             promise: deferred.promise,
@@ -1025,13 +1050,13 @@ export class PlurnkActorSession {
                 };
                 if (
                     effectiveDedupeWindowMs > 0 &&
-                    trimmedText !== null &&
+                    textDedupeKey !== null &&
                     effectiveProblem === undefined &&
                     stopReason !== "error" &&
                     stopReason !== "cancelled" &&
                     stopReason !== "refusal"
                 ) {
-                    this.#recentSettledSends.set(`${profile.id}\0${trimmedText}`, {
+                    this.#recentSettledSends.set(textDedupeKey, {
                         result: sendResult,
                         settledAt: Date.now(),
                     });
@@ -1073,6 +1098,8 @@ export class PlurnkActorSession {
             sessionOpenedForTurn = true;
             const plurnkMeta: Record<string, unknown> = {
                 messageId,
+                ...(options.kind !== undefined ? { kind: options.kind } : {}),
+                ...(options.source !== undefined ? { source: options.source } : {}),
                 ...(shouldDelegateActor
                     ? {
                           actor: {
@@ -1110,8 +1137,8 @@ export class PlurnkActorSession {
                     stopReason: null,
                     replies: [],
                 };
-                if (effectiveDedupeWindowMs > 0 && trimmedText !== null) {
-                    this.#recentSettledSends.set(`${profile.id}\0${trimmedText}`, {
+                if (effectiveDedupeWindowMs > 0 && textDedupeKey !== null) {
+                    this.#recentSettledSends.set(textDedupeKey, {
                         result: immediateResult,
                         settledAt: Date.now(),
                     });

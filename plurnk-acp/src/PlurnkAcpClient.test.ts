@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { WebSocket } from "ws";
 import type { WebSocketConstructor } from "@agentclientprotocol/sdk/experimental/ws-client";
-import type {
-    ClientInteractionProjection,
-    ProposalProjection,
-    ServiceHibernatingNotification,
+import {
+    toDaemonNotification,
+    type ClientInteractionProjection,
+    type ProposalProjection,
+    type ServiceHibernatingNotification,
 } from "@plurnk/plurnk-contracts";
 import {
     ElicitationGateController,
@@ -1400,5 +1401,363 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
         } finally {
             await h.close();
         }
+    });
+
+    test("{§acp-daemon-client} {§acp-actor-session}: sendEvent dispatches actor-attributed application event turns without fabricating user chat bubbles and isolates dedupeWindowMs by (kind, source) (#1812, #1814)", async () => {
+        const h = await createHarness({
+            extraWorkspaces: [
+                {
+                    id: 2,
+                    name: "gookie",
+                    projectRoot: null,
+                    projectLabel: "gookie",
+                    createdAt: "2026-12-27T00:00:00.000Z",
+                    archivedAt: null,
+                },
+            ],
+        });
+        try {
+            h.port.listPersonas = async () => [
+                {
+                    name: "gookie",
+                    title: "Gookie Hamster",
+                    description: "Family study companion",
+                    body: "Coach curiously.",
+                    source: "persona://gookie/PERSONA.md",
+                    metadata: { emoji: "🐹" },
+                },
+            ];
+            h.port.sessions.push({
+                id: 214,
+                workspaceId: 2,
+                name: "coach",
+                createdAt: "2026-12-27T00:00:00.000Z",
+                origin: "model",
+                owner: "acp://operator",
+                parentSessionId: null,
+                kind: "root",
+                lifecycle: "idle",
+                archivedAt: null,
+                persona: "gookie",
+                capabilityScope: ["entries:read"],
+                visibility: "actor",
+            });
+
+            const alice = { id: "kid-alice", handle: "alice", name: "Alice" };
+            const bob = { id: "kid-bob", handle: "bob", name: "Bob" };
+            const observedRunLoops: Array<Record<string, unknown>> = [];
+            let logIdSeq = 30_000;
+
+            h.port.runLoop = async (args) => {
+                observedRunLoops.push({ ...args });
+                const isEvent = args.kind === "event";
+                const msgIdMatch = /\/messages\/([^/]+)$/u.exec(args.messageAddress ?? "");
+                const extractedId = msgIdMatch?.[1] ? decodeURIComponent(msgIdMatch[1]) : undefined;
+                const arrivalRow = makeLogEntry({
+                    id: ++logIdSeq,
+                    sessionId: 214,
+                    sessionName: "coach",
+                    loopId: observedRunLoops.length,
+                    loopSeq: observedRunLoops.length,
+                    turnId: observedRunLoops.length * 2 - 1,
+                    turnSeq: 1,
+                    sequence: 1,
+                    origin: "_plurnk",
+                    source: args.source ?? args.messageAddress ?? null,
+                    op: "send",
+                    tx: { op: "send", body: { raw: args.prompt } },
+                    mimetypeTx: "application/json",
+                    rx: { status: 200 },
+                    mimetypeRx: "application/json",
+                    attrs: {
+                        kind: "message",
+                        ...(isEvent ? { event: true } : {}),
+                        ...(args.actor !== undefined ? { actor: args.actor } : {}),
+                    },
+                    ...(extractedId !== undefined ? { originMessageId: extractedId } : {}),
+                });
+                const replyRow = makeLogEntry({
+                    id: ++logIdSeq,
+                    sessionId: 214,
+                    sessionName: "coach",
+                    loopId: observedRunLoops.length,
+                    loopSeq: observedRunLoops.length,
+                    turnId: observedRunLoops.length * 2,
+                    turnSeq: 2,
+                    sequence: 1,
+                    origin: "model",
+                    op: "done",
+                    tx: {
+                        op: "done",
+                        body: { raw: isEvent ? `Celebrated ${args.source}` : `Chat reply: ${args.prompt}` },
+                    },
+                    mimetypeTx: "application/json",
+                    rx: { status: 200, repliedTo: ["message://coach/alice_00"] },
+                    mimetypeRx: "application/json",
+                    attrs: { kind: "response" },
+                    repliedToSources: [args.source ?? args.messageAddress ?? ""],
+                    ...(args.actor !== undefined ? { repliedToActors: [args.actor] } : {}),
+                    ...(extractedId !== undefined ? { originMessageId: extractedId } : {}),
+                });
+                h.port.logs.push(arrivalRow, replyRow);
+                queueMicrotask(() => {
+                    h.port.emitEvent(2, "log/entry", { entry: arrivalRow });
+                    h.port.emitEvent(2, "log/entry", { entry: replyRow });
+                    h.port.emitEvent(2, "loop/terminated", {
+                        sessionId: 214,
+                        loopId: observedRunLoops.length,
+                        loopSeq: observedRunLoops.length,
+                        result: { status: 200 },
+                        hitMaxTurns: false,
+                        turnIds: [1, 2],
+                        attributions: [],
+                        terminatedAt: Date.now(),
+                        usage: {
+                            requests: 1,
+                            usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 },
+                            knownUsage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 },
+                            costUsd: "0.0001",
+                            knownCostUsd: "0.0001",
+                        },
+                    });
+                });
+                return {
+                    status: 200,
+                    loopId: observedRunLoops.length,
+                    action: "enqueued_new_loop" as const,
+                    resource: "message://coach/alice_00",
+                };
+            };
+
+            const client = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+                WebSocket: WsConstructor,
+            });
+
+            // Verify #1814: session/options displays persona.title ?? persona.name and PersonaActionInput accepts title & metadata
+            const personaInputCheck: PersonaActionInput = {
+                alias: "gookie",
+                title: "Gookie Hamster",
+                description: "Family study companion",
+                body: "Coach curiously.",
+                metadata: { emoji: "🐹" },
+            };
+            assert.equal(personaInputCheck.title, "Gookie Hamster");
+            const optsRes = await client.sessionOptions({ sessionId: "2#coach", cwd: "/" });
+            const personaOpt = (optsRes.configOptions ?? []).find((o) => o.configId === "persona");
+            assert.equal(personaOpt?.type, "select");
+            if (personaOpt?.type === "select" && Array.isArray(personaOpt.options)) {
+                const rawChoices = personaOpt.options as ReadonlyArray<{
+                    readonly value?: string;
+                    readonly name?: string;
+                }>;
+                const gookieChoice = rawChoices.find((item) => item.value === "gookie");
+                assert.equal(gookieChoice?.name, "Gookie Hamster");
+            }
+
+            const actorSession = createActorSession(client, {
+                sessionId: "2#coach",
+                scopes: ["entries:read"],
+                visibility: "actor",
+                dedupeWindowMs: 5_000,
+            });
+
+            const aliceMessages: ActorThreadMessage[] = [];
+            const aliceStates: ActorThreadState[] = [];
+            const bobMessages: ActorThreadMessage[] = [];
+            const offAlice = actorSession.subscribe(alice, {
+                onMessage: (m) => {
+                    aliceMessages.push(m);
+                },
+                onState: (s) => {
+                    aliceStates.push(s);
+                },
+            });
+            const offBob = actorSession.subscribe(bob, {
+                onMessage: (m) => {
+                    bobMessages.push(m);
+                },
+            });
+
+            const eventRes = await actorSession.sendEvent(alice, "Completed multiplication deck (10/10)", {
+                messageId: "ev-deck-1",
+                source: "funishments:///play/mult-deck#completed",
+            });
+            assert.equal(observedRunLoops.length, 1);
+            assert.equal(observedRunLoops[0]?.kind, "event");
+            assert.equal(observedRunLoops[0]?.source, "funishments:///play/mult-deck#completed");
+            const firstMsgAddr =
+                typeof observedRunLoops[0]?.messageAddress === "string" ? observedRunLoops[0].messageAddress : "";
+            assert.match(firstMsgAddr, /^acp:\/\/kid-alice\/sessions\//u);
+            assert.equal(eventRes.replies.length, 1);
+            assert.equal(eventRes.replies[0]?.text, "Celebrated funishments:///play/mult-deck#completed");
+            assert.equal(eventRes.replies[0]?.inReplyTo, "ev-deck-1");
+
+            await waitFor(() => aliceMessages.length === 1);
+            assert.deepEqual(
+                aliceMessages.map((m) => ({ role: m.role, text: m.text })),
+                [{ role: "agent", text: "Celebrated funishments:///play/mult-deck#completed" }],
+                "live stream delivers agent reply without fabricating a user chat bubble",
+            );
+            assert.equal(aliceStates.some((s) => s.thinking), true);
+            assert.equal(actorSession.getState(alice).thinking, false);
+            assert.equal(bobMessages.length, 0, "sibling actor receives zero cross-actor messages");
+
+            // Same prompt text from a DIFFERENT event source or as an ordinary user message is NOT falsely deduplicated!
+            const secondEventRes = await actorSession.sendEvent(alice, "Completed multiplication deck (10/10)", {
+                source: "funishments:///play/mult-deck-2#completed",
+            });
+            assert.equal(observedRunLoops.length, 2);
+            assert.equal(secondEventRes.replies[0]?.text, "Celebrated funishments:///play/mult-deck-2#completed");
+
+            const chatRes = await actorSession.send(alice, "Completed multiplication deck (10/10)", {
+                messageId: "chat-1",
+            });
+            assert.equal(observedRunLoops.length, 3);
+            assert.equal(chatRes.replies[0]?.text, "Chat reply: Completed multiplication deck (10/10)");
+
+            // History projection=messages omits the two event prompts while keeping both agent event replies and the real user+agent chat pair!
+            const historyPage = await actorSession.history(alice);
+            assert.deepEqual(
+                historyPage.messages.map((m) => ({ role: m.role, text: m.text })),
+                [
+                    { role: "agent", text: "Celebrated funishments:///play/mult-deck#completed" },
+                    { role: "agent", text: "Celebrated funishments:///play/mult-deck-2#completed" },
+                    { role: "user", text: "Completed multiplication deck (10/10)" },
+                    { role: "agent", text: "Chat reply: Completed multiplication deck (10/10)" },
+                ],
+            );
+
+            offAlice();
+            offBob();
+            actorSession.close();
+            client.close();
+        } finally {
+            await h.close();
+        }
+    });
+
+    test("{§acp-daemon-client}: PlurnkAcpClient.watch and client.schedule.watch stream /notifications with 401 refresh, Last-Event-ID replay, hibernation wake, and lifecycle disposal (#1813)", async () => {
+        const encoder = new TextEncoder();
+        const requests: Array<{ url: string; headers: Record<string, string> }> = [];
+        let token = "expired-jwt";
+        let refreshCount = 0;
+        let closeActiveStream: (() => void) | undefined;
+
+        const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+            const hdrs = Object.fromEntries(new Headers(init?.headers).entries());
+            requests.push({ url, headers: hdrs });
+
+            if (hdrs.authorization !== "Bearer fresh-jwt") {
+                return new Response(
+                    JSON.stringify({
+                        type: "https://problems.plurnk.xyz/daemon/auth/bearer-token-invalid",
+                        title: "Bearer token invalid",
+                        status: 401,
+                        detail: "Expired.",
+                    }),
+                    { status: 401, headers: { "content-type": "application/problem+json" } },
+                );
+            }
+
+            const lastId = hdrs["last-event-id"];
+            const stream = new ReadableStream<Uint8Array>({
+                start(controller) {
+                    closeActiveStream = () => {
+                        controller.close();
+                    };
+                    controller.enqueue(encoder.encode(": heartbeat\n\n"));
+                    if (lastId === undefined) {
+                        const evt1 = toDaemonNotification(10, 2, "schedule/changed", {
+                            workspaceId: 2,
+                            alias: "piano-practice",
+                            event: "status",
+                            status: "review",
+                            owner: "parent",
+                            assignee: "kid-leo",
+                        });
+                        controller.enqueue(
+                            encoder.encode(`id: epoch1:10\nevent: schedule/changed\ndata: ${JSON.stringify(evt1)}\n\n`),
+                        );
+                        const hib = toDaemonNotification(11, null, "service/hibernating", {
+                            idleSince: "2026-12-27T12:01:00.000Z",
+                            nextWakeAt: null,
+                        });
+                        controller.enqueue(
+                            encoder.encode(`id: epoch1:11\nevent: service/hibernating\ndata: ${JSON.stringify(hib)}\n\n`),
+                        );
+                        controller.close();
+                    } else {
+                        const evt2 = toDaemonNotification(12, 2, "schedule/changed", {
+                            workspaceId: 2,
+                            alias: "piano-practice",
+                            event: "status",
+                            status: "done",
+                            owner: "parent",
+                            assignee: "kid-leo",
+                        });
+                        controller.enqueue(
+                            encoder.encode(`id: epoch1:12\nevent: schedule/changed\ndata: ${JSON.stringify(evt2)}\n\n`),
+                        );
+                    }
+                },
+            });
+            return new Response(stream, {
+                status: 200,
+                headers: { "content-type": "text/event-stream" },
+            });
+        };
+
+        const client = new PlurnkAcpClient({
+            url: "https://agent.example.com/acp",
+            passive: true,
+            getToken: () => token,
+            headers: { "X-Custom-Client": "funishments" },
+            fetch: fakeFetch,
+            onUnauthorized: () => {
+                refreshCount += 1;
+                token = "fresh-jwt";
+                return true;
+            },
+        });
+
+        const received: Array<{ alias: string; status?: string; id: string }> = [];
+        const states: string[] = [];
+        const sub = client.schedule.watch(
+            (change, envelope) => {
+                received.push({ alias: change.alias, status: change.status, id: String(envelope.id) });
+            },
+            {
+                workspace: "gookie",
+                onStateChange: (st) => states.push(st),
+            },
+        );
+
+        assert.equal(
+            sub.url,
+            "https://agent.example.com/notifications/gookie?event=schedule%2Fchanged&since=now&passive=1",
+        );
+
+        await waitFor(() => sub.state === "hibernated");
+        assert.equal(refreshCount, 1);
+        assert.equal(requests.length, 2);
+        assert.equal(requests[1]?.headers["x-custom-client"], "funishments");
+        assert.deepEqual(received, [{ alias: "piano-practice", status: "review", id: "10" }]);
+        assert.equal(sub.lastEventId, "epoch1:11");
+        assert.equal(client.connected, false, "schedule.watch requires zero /acp JSON-RPC connection");
+
+        // Waking the watch subscription resumes from Last-Event-ID epoch1:11!
+        sub.wake();
+        await waitFor(() => received.length === 2);
+        assert.equal(requests[2]?.headers["last-event-id"], "epoch1:11");
+        assert.deepEqual(received[1], { alias: "piano-practice", status: "done", id: "12" });
+
+        // client.close() automatically closes active watchers
+        client.close();
+        assert.equal(sub.state, "closed");
+        closeActiveStream?.();
+        assert.throws(() => client.watch(), /PlurnkAcpClient is closed/u);
     });
 });
