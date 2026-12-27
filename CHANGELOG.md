@@ -8,6 +8,27 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.5.0 — 2026-12-26
+
+Features:
+
+- schemes-http: complete SSE, WebSocket header, and HTTP PATCH support (#1809)
+- schedule: add status/exhausted list filters and ephemeral retirement (#1805)
+
+Fixes:
+
+- schedule: retain overdue sticky ephemeral VALUE=DATE tasks until midnight (#1810)
+- sessions: reap session entries on deleteSession and confine cross-session targets (#1807)
+- acp: resolve canonical session name and messageId across /messages and replay (#1808)
+
+Performance:
+
+- packet: intern assistantReplay entries and filter by provider replay identity (#1806)
+
+Documentation:
+
+- changelog: record v14.4.0 release (#1804)
+
 ## 14.4.0 — 2026-12-26
 
 Features:
