@@ -1,5 +1,14 @@
 # @plurnk/plurnk-auth
 
+## 14.6.0
+
+### Patch Changes
+
+- Updated dependencies [6ded04e]
+  - @plurnk/plurnk-contracts@14.6.0
+  - @plurnk/plurnk-client-kit@14.6.0
+  - @plurnk/plurnk-meta@14.6.0
+
 ## 14.5.0
 
 ### Patch Changes

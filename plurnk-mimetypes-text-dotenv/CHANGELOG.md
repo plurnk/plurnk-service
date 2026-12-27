@@ -1,5 +1,9 @@
 # @plurnk/plurnk-mimetypes-text-dotenv
 
+## 14.6.0
+
+No changes in this release.
+
 ## 14.5.0
 
 No changes in this release.

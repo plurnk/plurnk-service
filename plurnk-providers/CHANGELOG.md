@@ -1,5 +1,15 @@
 # @plurnk/plurnk-providers
 
+## 14.6.0
+
+### Patch Changes
+
+- Updated dependencies [6ded04e]
+  - @plurnk/plurnk-contracts@14.6.0
+  - @plurnk/plurnk-aliases@14.6.0
+  - @plurnk/plurnk-meta@14.6.0
+  - @plurnk/plurnk-models@14.6.0
+
 ## 14.5.0
 
 ### Patch Changes

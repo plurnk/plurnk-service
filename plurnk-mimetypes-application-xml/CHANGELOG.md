@@ -1,5 +1,9 @@
 # @plurnk/plurnk-mimetypes-application-xml
 
+## 14.6.0
+
+No changes in this release.
+
 ## 14.5.0
 
 No changes in this release.
