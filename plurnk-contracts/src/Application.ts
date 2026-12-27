@@ -653,3 +653,21 @@ export interface ApplicationPersonaProjection {
     readonly visibility?: SessionVisibility;
     readonly metadata?: Readonly<Record<string, unknown>>;
 }
+
+/**
+ * {§persona-discovery} {§acp-action-binding} Prompt-confidential public presentation profile of an
+ * enabled workspace persona, omitting instruction `body`, host `source` path, and model/capability ceilings.
+ */
+export type PersonaProfile = Pick<
+    ApplicationPersonaProjection,
+    "name" | "title" | "description" | "metadata"
+>;
+
+export const projectPersonaProfile = (
+    persona: Pick<ApplicationPersonaProjection, "name" | "title" | "description" | "metadata">,
+): PersonaProfile => ({
+    name: persona.name,
+    ...(persona.title !== undefined ? { title: persona.title } : {}),
+    description: persona.description,
+    ...(persona.metadata !== undefined ? { metadata: persona.metadata } : {}),
+});

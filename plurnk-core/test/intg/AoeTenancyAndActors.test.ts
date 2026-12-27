@@ -1484,7 +1484,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
     );
 
     test(
-        "{§acp-actor-session} {§acp-daemon-client} {§notifications} end-to-end PlurnkActorSession.sendEvent and PlurnkAcpClient.schedule.watch over real Daemon SQLite, /acp, and /notifications (#1812, #1813)",
+        "{§acp-actor-session} {§acp-daemon-client} {§acp-actor-isolation} {§persona-discovery} {§notifications} end-to-end PlurnkActorSession.sendEvent, PlurnkAcpClient.schedule.watch, and cold persona hydration over real Daemon SQLite, /acp, and /notifications (#1812, #1813, #1814)",
         async (t) => {
             const prevOpt = process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
             process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = "0";
@@ -1492,6 +1492,26 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 if (prevOpt === undefined) delete process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
                 else process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = prevOpt;
             });
+
+            const gookieRoot = await mkdtemp(join(tmpdir(), "plurnk-aoe-gookie-"));
+            t.after(() => rm(gookieRoot, { recursive: true, force: true }));
+            await mkdir(join(gookieRoot, ".agents", "personas", "gookie"), { recursive: true });
+            await writeFile(
+                join(gookieRoot, ".agents", "personas", "gookie", "PERSONA.md"),
+                [
+                    "---",
+                    "name: gookie",
+                    "title: Coach Gookie",
+                    "description: Friendly family coach",
+                    "metadata:",
+                    '  emoji: "🍪"',
+                    "  accent: amber",
+                    "---",
+                    "Secret system instructions for Coach Gookie.",
+                    "",
+                ].join("\n"),
+                "utf8",
+            );
 
             const db = await openMigrated();
             const http = await bindListener();
@@ -1510,6 +1530,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                         `await plurnk.question(${questionArgs});\nawait plurnk.wait({"text":"Await Alice reflection."});`,
                     ),
                     makeMockResponse(`await plurnk.done({"text":"Awesome 10/10 reflection, Alice!"});`),
+                    makeMockResponse(`await plurnk.done({});`),
                 ],
             });
             const daemon = new Daemon({ db, provider, http });
@@ -1549,15 +1570,12 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             const { port } = http.httpAddress();
             const baseUrl = `http://127.0.0.1:${port}/acp`;
 
-            const { workspaceId: gookieId } = await daemon.createWorkspace({ name: "gookie" });
-            const { sessionId: coachSessionId } = await daemon.createSession({
-                workspaceId: gookieId,
-                name: "coach",
-                capabilityScope: ["entries:read"],
-                visibility: "actor",
+            const { workspaceId: gookieId } = await daemon.createWorkspace({
+                name: "gookie",
+                projectRoot: gookieRoot,
             });
 
-            // 1. #1813: Live passive `client.schedule.watch` over real `/notifications/gookie` with ZERO bound `/acp` sessions!
+            // 1. #1813 & #1814: Cold-boot persona detail hydration + sanitized participant profiles + passive `client.schedule.watch` (`?cwd=` and `/notifications/gookie`) with ZERO bound `/acp` sessions!
             const stewardWatcher = new PlurnkAcpClient({
                 url: baseUrl,
                 passive: true,
@@ -1585,6 +1603,47 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 bobClient.close();
             });
 
+            const coldPersonas = await stewardWatcher.personas.list({ cwd: gookieRoot });
+            const coldGookieDef = coldPersonas.definitions.find((d) => d.alias === "gookie");
+            assert.equal(coldGookieDef?.state, "dormant");
+            const coldGookieDetail:
+                | {
+                      readonly title?: string;
+                      readonly description?: string;
+                      readonly body?: string;
+                      readonly metadata?: Record<string, unknown>;
+                  }
+                | undefined = coldGookieDef?.detail;
+            assert.equal(coldGookieDetail?.title, "Coach Gookie");
+            assert.equal(coldGookieDetail?.description, "Friendly family coach");
+            assert.equal(coldGookieDetail?.body, "Secret system instructions for Coach Gookie.");
+            assert.deepEqual(coldGookieDetail?.metadata, { emoji: "🍪", accent: "amber" });
+
+            const aliceProfiles = await aliceClient.personas.profiles({ cwd: gookieRoot });
+            const aliceGookieProfile = aliceProfiles.personas.find((p) => p.name === "gookie");
+            assert.deepEqual(aliceGookieProfile, {
+                name: "gookie",
+                title: "Coach Gookie",
+                description: "Friendly family coach",
+                metadata: { emoji: "🍪", accent: "amber" },
+            });
+            assert.equal("body" in (aliceGookieProfile ?? {}), false);
+            assert.equal("source" in (aliceGookieProfile ?? {}), false);
+            await assert.rejects(aliceClient.personas.list({ cwd: gookieRoot }));
+            const coldPersonasAgain = await stewardWatcher.personas.list({ cwd: gookieRoot });
+            assert.equal(
+                coldPersonasAgain.definitions.find((d) => d.alias === "gookie")?.state,
+                "dormant",
+                "cold personas.list and personas.profiles must not warm workspace residency",
+            );
+
+            const { sessionId: coachSessionId } = await daemon.createSession({
+                workspaceId: gookieId,
+                name: "coach",
+                capabilityScope: ["entries:read"],
+                visibility: "actor",
+            });
+
             const stewardSchedEvents: string[] = [];
             const boardSchedEvents: string[] = [];
             const aliceSchedEvents: string[] = [];
@@ -1600,7 +1659,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 (ev) => {
                     boardSchedEvents.push(`${ev.alias}:${ev.event}:${ev.status ?? "-"}`);
                 },
-                { workspace: "gookie" },
+                { cwd: gookieRoot },
             );
             const aliceSub = aliceClient.schedule.watch(
                 (ev) => {
@@ -1798,6 +1857,25 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             assert.equal(doneRow.originMessageId, "ev-frac-1");
             assert.deepEqual(doneRow.repliedToSources, ["funishments:///play/fractions-1#completed"]);
             assert.deepEqual(doneRow.repliedToActors, [{ id: "alice", handle: "alice", name: "Alice" }]);
+
+            // Silent `plurnk.done({})` on an event turn resolves cleanly with empty replies and clears thinking!
+            const silentTurn = await stewardActorSession.sendEvent(
+                { id: "alice", handle: "alice", name: "Alice" },
+                "Reviewed Fractions Deck 1 summary card.",
+                {
+                    messageId: "ev-frac-2",
+                    source: "funishments:///play/fractions-1#reviewed",
+                },
+            );
+            assert.equal(silentTurn.stopReason, "end_turn");
+            assert.deepEqual(silentTurn.replies, []);
+            await waitFor(
+                () => [
+                    stewardActorSession.getState("alice").thinking,
+                    aliceDirectSession.getState("alice").thinking,
+                ],
+                (th) => th.every((v) => !v),
+            );
         },
     );
 });

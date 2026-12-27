@@ -110,6 +110,33 @@ const startEndpoint = async (options?: {
             }
             return all;
         },
+        attachWorkspace: async (args: {
+            readonly workspaceId?: number;
+            readonly name?: string;
+            readonly projectRoot?: string;
+        }) => {
+            const all = [
+                { workspaceId: 1, workspaceName: "alpha", projectRoot: "/tmp/alpha", projectLabel: "alpha" },
+                { workspaceId: 2, workspaceName: "beta", projectRoot: "/tmp/beta", projectLabel: "beta" },
+            ];
+            const found = all.find(
+                (w) =>
+                    (args.workspaceId !== undefined && w.workspaceId === args.workspaceId) ||
+                    (args.name !== undefined && w.workspaceName === args.name) ||
+                    (args.projectRoot !== undefined && w.projectRoot === args.projectRoot),
+            );
+            if (found === undefined) {
+                throw Object.assign(new Error("Workspace not found"), {
+                    problem: {
+                        type: "https://problems.plurnk.xyz/daemon/workspace/workspace-not-found",
+                        title: "Workspace not found",
+                        status: 404,
+                        detail: "Workspace does not exist.",
+                    },
+                });
+            }
+            return found;
+        },
         readSessionOverview: async () =>
             options?.overview ?? {
                 sessions: [],
@@ -481,4 +508,66 @@ test("{§notifications} {§credential-authority} {§workspace-files} files-only 
         expiringText += decoder.decode(chunk, { stream: true });
     }
     assert.match(expiringText, /event: notifications\/snapshot/u);
+});
+
+test("{§notifications} {§http-host} GET /notifications?cwd=<absPath> resolves workspace without path-probing ungranted workspaces and rejects invalid combinations (#1813)", async (t) => {
+    const fx = await startEndpoint({ oauth: true, epoch: "fedcba9876543210", latestId: 20 });
+    t.after(() => fx.close());
+    const baseUrl = `http://127.0.0.1:${fx.port}/notifications`;
+    const adminHeaders = { authorization: "Bearer notifications-token" };
+    const scopedHeaders = { authorization: "Bearer files-ws1-token" };
+    const decoder = new TextDecoder();
+
+    // 1. Invalid cwd filters return 400 invalid-filter
+    for (const badUrl of [
+        `${baseUrl}?cwd=relative/path`,
+        `${baseUrl}?cwd=`,
+        `${baseUrl}?cwd=%2Ftmp%2Falpha&cwd=%2Ftmp%2Fbeta`,
+        `${baseUrl}/alpha?cwd=%2Ftmp%2Falpha`,
+    ]) {
+        const res = await fetch(badUrl, { headers: adminHeaders });
+        assert.equal(res.status, 400, `expected 400 on ${badUrl}`);
+    }
+
+    // 2. Scoped token (`files:read:1` -> alpha only) gets uniform 404 for both ungranted existing `/tmp/beta` and nonexistent `/tmp/missing`
+    const ungrantedBeta = await fetch(`${baseUrl}?cwd=%2Ftmp%2Fbeta&since=now`, { headers: scopedHeaders });
+    assert.equal(ungrantedBeta.status, 404);
+    const missingDir = await fetch(`${baseUrl}?cwd=%2Ftmp%2Fmissing&since=now`, { headers: scopedHeaders });
+    assert.equal(missingDir.status, 404);
+    const betaBody = (await ungrantedBeta.json()) as { type?: string };
+    const missingBody = (await missingDir.json()) as { type?: string };
+    assert.equal(betaBody.type, missingBody.type);
+
+    // 3. Valid ?cwd=/tmp/alpha scopes live notifications strictly to workspace 1 (alpha)
+    const ac = new AbortController();
+    t.after(() => ac.abort());
+    const sse = await fetch(`${baseUrl}?cwd=%2Ftmp%2Falpha&event=workspace%2Ffile-changed&since=now&passive=1`, {
+        headers: scopedHeaders,
+        signal: ac.signal,
+    });
+    assert.equal(sse.status, 200);
+    let text = "";
+    let emitted = false;
+    for await (const chunk of sse.body!) {
+        text += decoder.decode(chunk, { stream: true });
+        if (!emitted) {
+            emitted = true;
+            fx.emit(toDaemonNotification(21, 2, "workspace/file-changed", {
+                workspaceId: 2,
+                paths: ["beta-only.md"],
+                source: "client",
+                event: "write",
+            }));
+            fx.emit(toDaemonNotification(22, 1, "workspace/file-changed", {
+                workspaceId: 1,
+                paths: ["alpha-hit.md"],
+                source: "client",
+                event: "write",
+            }));
+        }
+        if (text.includes("alpha-hit.md")) break;
+    }
+    ac.abort();
+    assert.match(text, /alpha-hit\.md/u);
+    assert.doesNotMatch(text, /beta-only\.md/u);
 });

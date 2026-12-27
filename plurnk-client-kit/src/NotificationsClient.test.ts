@@ -214,3 +214,33 @@ test("{§application-session-observation} {§notifications} {§service-quiescenc
         assert.equal(client.state, "closed");
     }
 });
+
+test("{§notifications} {§client-session-status} buildNotificationsUrl and NotificationsClient encode ?cwd=<path> when workspace is omitted (#1813)", () => {
+    assert.equal(
+        buildNotificationsUrl("ws://127.0.0.1:1066/acp", {
+            cwd: "/srv/funishments/gookie",
+            events: ["schedule/changed"],
+            sinceNow: true,
+            passive: true,
+        }),
+        "http://127.0.0.1:1066/notifications?cwd=%2Fsrv%2Ffunishments%2Fgookie&event=schedule%2Fchanged&since=now&passive=1",
+    );
+    assert.equal(
+        buildNotificationsUrl("https://agent.example.com/acp", {
+            workspace: "gookie",
+            cwd: "/srv/funishments/gookie",
+            events: ["schedule/changed"],
+        }),
+        "https://agent.example.com/notifications/gookie?event=schedule%2Fchanged",
+    );
+    const client = new NotificationsClient({
+        url: "https://agent.example.com/acp",
+        cwd: "/srv/funishments/gookie",
+        passive: true,
+    });
+    assert.equal(
+        client.url,
+        "https://agent.example.com/notifications?cwd=%2Fsrv%2Ffunishments%2Fgookie&passive=1",
+    );
+    client.close();
+});

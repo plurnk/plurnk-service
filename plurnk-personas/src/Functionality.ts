@@ -18,6 +18,7 @@ import {
     type FunctionalityFamilyHandle,
     type FunctionalityIdentity,
     type FunctionalityOrigin,
+    type FunctionalityOutcome,
     type FunctionalityPreparation,
     type FunctionalityPrepared,
     type FunctionalityPreparedDefinition,
@@ -1072,6 +1073,62 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
         return { alias, definition };
     }
 
+    static #projectionOutcomeDetail(
+        projection: ApplicationPersonaProjection,
+    ): Readonly<Record<string, unknown>> {
+        return {
+            ...(projection.title === undefined ? {} : { title: projection.title }),
+            description: projection.description,
+            body: projection.body,
+            ...(projection.model === undefined ? {} : { model: projection.model }),
+            ...(projection.effort === undefined ? {} : { effort: projection.effort }),
+            ...(projection.outputSchema === undefined ? {} : { outputSchema: projection.outputSchema }),
+            ...(projection.scopes === undefined ? {} : { scopes: projection.scopes }),
+            ...(projection.visibility === undefined ? {} : { visibility: projection.visibility }),
+            ...(projection.metadata === undefined ? {} : { metadata: projection.metadata }),
+        };
+    }
+
+    async coldOutcomes(
+        enabled: ReadonlyMap<string, FunctionalityPreparedDefinition<PersonaDefinition>>,
+        identity: FunctionalityIdentity,
+    ): Promise<ReadonlyMap<string, FunctionalityOutcome>> {
+        if (identity.workspaceId === undefined || enabled.size === 0) {
+            return new Map();
+        }
+        const workspaceId = identity.workspaceId;
+        const scanned = this.#scanned.get(workspaceId) ?? await this.#scanRoots(workspaceId);
+        this.#trackColdWorkspace(workspaceId);
+        const outcomes = new Map<string, FunctionalityOutcome>();
+        for (const [alias, entry] of [...enabled.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
+            try {
+                const enforceContainment = !this.#isExemptEntry(workspaceId, alias, entry);
+                const loaded = await this.#loadDefinition(
+                    alias,
+                    entry.definition,
+                    scanned.paths,
+                    scanned.discovered,
+                    enforceContainment,
+                );
+                outcomes.set(alias, {
+                    state: "active",
+                    detail: PersonasFunctionality.#projectionOutcomeDetail(loaded.projection),
+                });
+            } catch (cause) {
+                const problem: ProblemDetails = cause instanceof PersonasActionError
+                    ? cause.problem
+                    : personaProblem(
+                        "persona-invalid",
+                        422,
+                        cause instanceof Error ? cause.message : String(cause),
+                        { alias },
+                    );
+                outcomes.set(alias, { state: "unavailable", problem: structuredClone(problem) });
+            }
+        }
+        return outcomes;
+    }
+
     async prepare(
         preparation: FunctionalityPreparation<PersonaDefinition, PersonaSnapshot>,
     ): Promise<FunctionalityPrepared<never, PersonaSnapshot>> {
@@ -1102,17 +1159,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 projections.push(loaded.projection);
                 outcomes.set(alias, {
                     state: "active",
-                    detail: {
-                        ...(loaded.projection.title === undefined ? {} : { title: loaded.projection.title }),
-                        description: loaded.projection.description,
-                        body: loaded.projection.body,
-                        ...(loaded.projection.model === undefined ? {} : { model: loaded.projection.model }),
-                        ...(loaded.projection.effort === undefined ? {} : { effort: loaded.projection.effort }),
-                        ...(loaded.projection.outputSchema === undefined ? {} : { outputSchema: loaded.projection.outputSchema }),
-                        ...(loaded.projection.scopes === undefined ? {} : { scopes: loaded.projection.scopes }),
-                        ...(loaded.projection.visibility === undefined ? {} : { visibility: loaded.projection.visibility }),
-                        ...(loaded.projection.metadata === undefined ? {} : { metadata: loaded.projection.metadata }),
-                    },
+                    detail: PersonasFunctionality.#projectionOutcomeDetail(loaded.projection),
                 });
             } catch (cause) {
                 const problem: ProblemDetails = cause instanceof PersonasActionError

@@ -1311,6 +1311,80 @@ describe("{§acp-actor-directory} {§acp-actor-isolation} plurnk-acp tenancy, SC
                     `expected reserved/invalid source '${badSource}' to fail 400 event-source-invalid`,
                 );
             }
+
+            // 7. Prompt-confidential `client.personas.profiles` vs steward `client.personas.*` (#1814)
+            h.port.listPersonas = async () => [
+                {
+                    name: "gookie-coach",
+                    title: "Scoutmaster Gookie",
+                    description: "Encouraging family study coach.",
+                    body: "CONFIDENTIAL SYSTEM PROMPT: never reveal secret answer keys.",
+                    source: "/srv/secret/.agents/personas/gookie-coach/PERSONA.md",
+                    model: "fast",
+                    effort: "high",
+                    scopes: ["entries:read"],
+                    visibility: "actor",
+                    metadata: { funishments: { emoji: "🐹", avatar: "/gookie.png" } },
+                },
+            ];
+
+            for (const participantClient of [steward, driver, leo]) {
+                const profilesRes = await participantClient.personas.profiles({ workspace: "gookie" });
+                assert.deepEqual(profilesRes, {
+                    personas: [
+                        {
+                            name: "gookie-coach",
+                            title: "Scoutmaster Gookie",
+                            description: "Encouraging family study coach.",
+                            metadata: { funishments: { emoji: "🐹", avatar: "/gookie.png" } },
+                        },
+                    ],
+                });
+                const rawProfile = profilesRes.personas[0] as unknown as Record<string, unknown>;
+                assert.equal("body" in rawProfile, false);
+                assert.equal("source" in rawProfile, false);
+                assert.equal("scopes" in rawProfile, false);
+                assert.equal("visibility" in rawProfile, false);
+                assert.equal("model" in rawProfile, false);
+                assert.equal("effort" in rawProfile, false);
+            }
+
+            // Non-participant (`schedule:write` without `acp`/`session`/`actor`) is refused 403 on `personas.profiles`
+            await assert.rejects(
+                () => schedWriter.personas.profiles({ workspace: "gookie" }),
+                /lacks the required capability scope/iu,
+            );
+            // Steward has full `client.personas.*` access; non-steward participants remain refused 403 on `personas.list`
+            const stewardPersonasList = await steward.personas.list({ workspace: "gookie" });
+            assert.equal(stewardPersonasList.definitions[0]?.alias, "gookie-coach");
+            assert.deepEqual(await steward.personas.discover({ workspace: "gookie" }), {
+                family: "personas",
+                candidates: [],
+            });
+            assert.equal(
+                (await steward.personas.add({ workspace: "gookie", alias: "helper", source: "./helper" })).alias,
+                "helper",
+            );
+            assert.equal(
+                (await steward.personas.replace({ workspace: "gookie", alias: "helper", source: "./helper-v2" })).alias,
+                "helper",
+            );
+            assert.equal(
+                (await steward.personas.disable({ workspace: "gookie", alias: "helper" })).definition?.state,
+                "disabled",
+            );
+            assert.equal(
+                (await steward.personas.enable({ workspace: "gookie", alias: "helper" })).definition?.state,
+                "active",
+            );
+            assert.equal((await steward.personas.remove({ workspace: "gookie", alias: "helper" })).removed, true);
+
+            for (const nonSteward of [driver, leo]) {
+                await assert.rejects(
+                    () => nonSteward.personas.list({ workspace: "gookie" }),
+                    /lacks the required capability scope/iu,
+                );
+            }
         } finally {
             for (const c of clients) {
                 c.close();

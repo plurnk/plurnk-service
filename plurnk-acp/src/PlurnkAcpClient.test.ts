@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { WebSocket } from "ws";
+import type { UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { WebSocketConstructor } from "@agentclientprotocol/sdk/experimental/ws-client";
 import {
     toDaemonNotification,
@@ -1759,5 +1760,387 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
         assert.equal(sub.state, "closed");
         closeActiveStream?.();
         assert.throws(() => client.watch(), /PlurnkAcpClient is closed/u);
+    });
+
+    test("{§acp-daemon-client}: PlurnkAcpClient couples watcher hibernation state, wakes hibernated watchers after reachability succeeds, and forwards cwd (#1813)", async () => {
+        const encoder = new TextEncoder();
+        const requests: string[] = [];
+        let failEntry503 = false;
+        let daemonHibernating = true;
+
+        const fakeFetch: typeof globalThis.fetch = async (input) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+            requests.push(url);
+            if (url.includes("/notifications")) {
+                const isHib = daemonHibernating;
+                const stream = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        controller.enqueue(encoder.encode(": heartbeat\n\n"));
+                        if (isHib) {
+                            const hib = toDaemonNotification(1, null, "service/hibernating", {
+                                idleSince: "2026-12-27T13:00:00.000Z",
+                                nextWakeAt: null,
+                            });
+                            controller.enqueue(
+                                encoder.encode(`id: ep1:1\nevent: service/hibernating\ndata: ${JSON.stringify(hib)}\n\n`),
+                            );
+                            controller.close();
+                        } else {
+                            const evt = toDaemonNotification(2, 2, "schedule/changed", {
+                                workspaceId: 2,
+                                alias: "clean-kitchen",
+                                event: "status",
+                                status: "done",
+                            });
+                            controller.enqueue(
+                                encoder.encode(`id: ep2:2\nevent: schedule/changed\ndata: ${JSON.stringify(evt)}\n\n`),
+                            );
+                        }
+                    },
+                });
+                return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+            }
+            if (failEntry503) {
+                return new Response(
+                    JSON.stringify({
+                        type: "https://problems.plurnk.xyz/acp/service-stopping",
+                        title: "Service stopping",
+                        status: 503,
+                        detail: "Stopping.",
+                    }),
+                    { status: 503, headers: { "content-type": "application/problem+json" } },
+                );
+            }
+            return new Response("hello", {
+                status: 200,
+                headers: { "content-type": "text/plain", etag: "\"rev1\"" },
+            });
+        };
+
+        const hibEvents: Array<{ idleSince: string }> = [];
+        const client = new PlurnkAcpClient({
+            url: "https://agent.example.com/acp",
+            passive: true,
+            token: "tok",
+            fetch: fakeFetch,
+            onHibernating: (h) => {
+                hibEvents.push({ idleSince: h.idleSince });
+            },
+        });
+
+        const changes: string[] = [];
+        const sub1 = client.schedule.watch(
+            (ev) => {
+                changes.push(`${ev.alias}:${ev.status}`);
+            },
+            { cwd: "/srv/gookie" },
+        );
+        const sub2 = client.watch({ cwd: "/srv/gookie", sinceNow: true });
+        assert.equal(
+            sub1.url,
+            "https://agent.example.com/notifications?cwd=%2Fsrv%2Fgookie&event=schedule%2Fchanged&since=now&passive=1",
+        );
+
+        await waitFor(() => sub1.state === "hibernated" && sub2.state === "hibernated");
+        assert.equal(client.hibernating?.idleSince, "2026-12-27T13:00:00.000Z");
+        assert.equal(hibEvents.length, 1, "client.onHibernating deduplicates identical hibernation epoch across watchers");
+
+        // A 503 response does NOT clear hibernating or spuriously wake hibernated watchers
+        failEntry503 = true;
+        await assert.rejects(() =>
+            client.readEntry({ workspace: "gookie", target: "workspace:///notes.txt" }),
+        );
+        assert.equal(sub1.state, "hibernated");
+        assert.equal(client.hibernating?.idleSince, "2026-12-27T13:00:00.000Z");
+
+        // Once reachability succeeds (200 response), client clears hibernating and wakes hibernated watchers!
+        failEntry503 = false;
+        daemonHibernating = false;
+        const entryRes = await client.readEntry({ workspace: "gookie", target: "workspace:///notes.txt" });
+        assert.equal(entryRes.status, 200);
+        assert.equal(client.hibernating, null);
+        await waitFor(() => changes.includes("clean-kitchen:done"));
+
+        client.close();
+    });
+
+    test("{§acp-actor-session}: PlurnkActorSession settles silent done() post-prompt catch-up, multi-actor silent done, published_passive, and waitForReply: false thinking state (#1812)", async () => {
+        const sentPrompts: Array<Record<string, unknown>> = [];
+        let nextLoopId = 1;
+        let promptMode:
+            | "silent_pre_idle"
+            | "multi_actor_hold"
+            | "published_passive"
+            | "waking_deferred_telemetry"
+            | "cast_reply_false" = "silent_pre_idle";
+
+        let emitNotification: ((n: UpdateSessionNotification) => void | Promise<void>) | undefined;
+        const clientStub = {
+            connected: true,
+            hibernating: null,
+            activeElicitationGates: [],
+            trackedSessionIds: ["2#coach"],
+            onSessionUpdate(fn: (n: UpdateSessionNotification) => void | Promise<void>) {
+                emitNotification = fn;
+                return () => {
+                    if (emitNotification === fn) emitNotification = undefined;
+                };
+            },
+            onElicitationGate: () => () => {},
+            onHibernating: () => () => {},
+            onDisconnect: () => () => {},
+            wake: async () => ({ protocolVersion: 2, agentInfo: { name: "test", version: "1" }, capabilities: {} }),
+            resumeSession: async () => ({
+                sessionId: "2#coach",
+                configOptions: [],
+                availableCommands: [],
+                _meta: {
+                    plurnk: {
+                        session: { id: 214, name: "coach", capabilityScope: ["entries:read"], visibility: "actor" },
+                    },
+                },
+            }),
+            ensureSession: async () => ({
+                sessionId: "2#coach",
+                configOptions: [],
+                availableCommands: [],
+                _meta: {
+                    plurnk: {
+                        session: { id: 214, name: "coach", capabilityScope: ["entries:read"], visibility: "actor" },
+                    },
+                },
+            }),
+            prompt: async (req: { sessionId: string; _meta?: { plurnk?: Record<string, unknown> } }) => {
+                const pl = req._meta?.plurnk ?? {};
+                sentPrompts.push(pl);
+                const msgId = typeof pl.messageId === "string" ? pl.messageId : "m";
+                const loopId = nextLoopId++;
+                if (promptMode === "silent_pre_idle") {
+                    // Simulate WebSocket state_update: idle arriving BEFORE prompt() RPC resolves, with ZERO agent_message_chunk frames!
+                    await emitNotification?.({
+                        sessionId: "2#coach",
+                        update: {
+                            sessionUpdate: "state_update",
+                            state: "idle",
+                            stopReason: "end_turn",
+                            _meta: {
+                                plurnk: {
+                                    terminal: { loopId },
+                                    status: { inbox: [], openMessages: [] },
+                                },
+                            },
+                        } as unknown as UpdateSessionNotification["update"],
+                    });
+                    return {
+                        messageId: msgId,
+                        _meta: { plurnk: { loopId, action: "enqueued_new_loop" } },
+                    };
+                }
+                if (promptMode === "published_passive") {
+                    return {
+                        messageId: msgId,
+                        _meta: { plurnk: { loopId, action: "published_passive" } },
+                    };
+                }
+                if (promptMode === "multi_actor_hold") {
+                    // Both actors share loopId 50
+                    return {
+                        messageId: msgId,
+                        _meta: { plurnk: { loopId: 50, action: "injected_next_turn" } },
+                    };
+                }
+                return {
+                    messageId: msgId,
+                    _meta: { plurnk: { loopId, action: "enqueued_new_loop" } },
+                };
+            },
+            close: () => {},
+        } as unknown as PlurnkAcpClient;
+
+        const session = createActorSession(clientStub, {
+            sessionId: "2#coach",
+            scopes: ["entries:read"],
+            visibility: "actor",
+        });
+
+        // 1. Silent done() where state_update: idle arrives BEFORE prompt() resolves settles cleanly with replies: []
+        promptMode = "silent_pre_idle";
+        const silentRes = await session.sendEvent("kid-alice", "Logged reading minutes", {
+            messageId: "ev-silent-1",
+            source: "funishments:///reading/logged",
+        });
+        assert.equal(silentRes.stopReason, "end_turn");
+        assert.deepEqual(silentRes.replies, []);
+        assert.equal(session.getState("kid-alice").thinking, false);
+
+        // 2. Concurrent multi-actor silent done({ target }): Actor A discharges from openMessages while Actor B stays running
+        promptMode = "multi_actor_hold";
+        const pAlice = session.sendEvent("kid-alice", "Silent event A", {
+            messageId: "ev-multi-a",
+            source: "funishments:///play/a",
+        });
+        const pBob = session.send("kid-bob", "Question from Bob", {
+            messageId: "msg-multi-b",
+        });
+        await waitFor(() => sentPrompts.length === 3);
+        await emitNotification?.({
+            sessionId: "2#coach",
+            update: {
+                sessionUpdate: "_plurnk_telemetry",
+                _meta: {
+                    plurnk: {
+                        status: {
+                            openMessages: [
+                                {
+                                    id: "ev-multi-a",
+                                    actor: "kid-alice",
+                                    actorProfile: { id: "kid-alice", handle: "kid-alice" },
+                                    loopId: 50,
+                                    lifecycle: "running",
+                                },
+                                {
+                                    id: "msg-multi-b",
+                                    actor: "kid-bob",
+                                    actorProfile: { id: "kid-bob", handle: "kid-bob" },
+                                    loopId: 50,
+                                    lifecycle: "running",
+                                },
+                            ],
+                        },
+                    },
+                },
+            } as unknown as UpdateSessionNotification["update"],
+        });
+        // Now Actor A's obligation discharges silently (`ev-multi-a` removed from openMessages) while Actor B continues!
+        await emitNotification?.({
+            sessionId: "2#coach",
+            update: {
+                sessionUpdate: "_plurnk_telemetry",
+                _meta: {
+                    plurnk: {
+                        status: {
+                            openMessages: [
+                                {
+                                    id: "msg-multi-b",
+                                    actor: "kid-bob",
+                                    actorProfile: { id: "kid-bob", handle: "kid-bob" },
+                                    loopId: 50,
+                                    lifecycle: "running",
+                                },
+                            ],
+                        },
+                    },
+                },
+            } as unknown as UpdateSessionNotification["update"],
+        });
+        const settledAlice = await pAlice;
+        assert.equal(settledAlice.stopReason, "end_turn");
+        assert.deepEqual(settledAlice.replies, []);
+        assert.equal(session.getState("kid-alice").thinking, false);
+        assert.equal(session.getState("kid-bob").thinking, true, "Bob remains thinking while his turn runs");
+
+        // Now finish Bob's turn
+        await emitNotification?.({
+            sessionId: "2#coach",
+            update: {
+                sessionUpdate: "state_update",
+                state: "idle",
+                stopReason: "end_turn",
+                _meta: {
+                    plurnk: {
+                        terminal: { loopId: 50 },
+                        status: { inbox: [], openMessages: [] },
+                    },
+                },
+            } as unknown as UpdateSessionNotification["update"],
+        });
+        const settledBob = await pBob;
+        assert.equal(settledBob.stopReason, "end_turn");
+        assert.equal(session.getState("kid-bob").thinking, false);
+
+        // 3. Passive delivery (`wake: false`, `published_passive`) neither seeds thinking on waitForReply: false nor hangs on waitForReply: true
+        promptMode = "published_passive";
+        await session.sendEvent("kid-alice", "Passive breadcrumb", {
+            messageId: "ev-passive-1",
+            source: "funishments:///nav/viewed",
+            reply: false,
+            wake: false,
+        });
+        assert.equal(session.getState("kid-alice").thinking, false);
+        const passiveExplicitWait = await session.sendEvent("kid-alice", "Passive explicit wait", {
+            messageId: "ev-passive-2",
+            source: "funishments:///nav/viewed-2",
+            reply: false,
+            wake: false,
+            waitForReply: true,
+        });
+        assert.equal(passiveExplicitWait.stopReason, "end_turn");
+
+        // 4. Post-303 SSR `waitForReply: false` sets `thinking: true` synchronously upon admission, then clears on idle (both reply: true and reply: false, wake: true)
+        nextLoopId = 60;
+        promptMode = "waking_deferred_telemetry";
+        const asyncAdmitted = await session.sendEvent("kid-alice", "Deck completed", {
+            messageId: "ev-ssr-1",
+            source: "funishments:///play/ssr-1#completed",
+            waitForReply: false,
+        });
+        assert.equal(asyncAdmitted.loopId, 60);
+        assert.equal(
+            session.getState("kid-alice").thinking,
+            true,
+            "SSR getState reads thinking: true immediately after waitForReply: false admission",
+        );
+        await emitNotification?.({
+            sessionId: "2#coach",
+            update: {
+                sessionUpdate: "state_update",
+                state: "idle",
+                stopReason: "end_turn",
+                _meta: {
+                    plurnk: {
+                        terminal: { loopId: 60 },
+                        status: { inbox: [], openMessages: [] },
+                    },
+                },
+            } as unknown as UpdateSessionNotification["update"],
+        });
+        assert.equal(session.getState("kid-alice").thinking, false);
+
+        promptMode = "cast_reply_false";
+        const castAdmitted = await session.sendEvent("kid-alice", "Cast wake event", {
+            messageId: "ev-cast-1",
+            source: "funishments:///play/cast-1#completed",
+            reply: false,
+            wake: true,
+            waitForReply: false,
+        });
+        assert.equal(castAdmitted.loopId, 61);
+        assert.equal(session.getState("kid-alice").thinking, true);
+        // Mid-loop telemetry with empty openMessages & empty inbox (after Turn 1 published inbox) must NOT drop thinking before loop 61 finishes!
+        await emitNotification?.({
+            sessionId: "2#coach",
+            update: {
+                sessionUpdate: "_plurnk_telemetry",
+                _meta: { plurnk: { status: { inbox: [], openMessages: [] } } },
+            } as unknown as UpdateSessionNotification["update"],
+        });
+        assert.equal(session.getState("kid-alice").thinking, true);
+        await emitNotification?.({
+            sessionId: "2#coach",
+            update: {
+                sessionUpdate: "state_update",
+                state: "idle",
+                stopReason: "end_turn",
+                _meta: {
+                    plurnk: {
+                        terminal: { loopId: 61 },
+                        status: { inbox: [], openMessages: [] },
+                    },
+                },
+            } as unknown as UpdateSessionNotification["update"],
+        });
+        assert.equal(session.getState("kid-alice").thinking, false);
+
+        session.close();
     });
 });

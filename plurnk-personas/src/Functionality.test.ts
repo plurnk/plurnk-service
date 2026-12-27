@@ -1565,5 +1565,42 @@ describe("@plurnk/plurnk-personas", () => {
         const persistedProj = coldPersisted.find((p) => p.name === "cold-persisted");
         assert.equal(persistedProj?.title, "Inline Guide");
         assert.deepEqual(persistedProj?.metadata, { emoji: "🧭", tags: ["onboarding"] });
+
+        // 6. coldOutcomes() hydrates outcome.detail identically on cold workspaces while containing broken sources
+        const coldOutcomes = await functionality.coldOutcomes(
+            new Map([
+                ["gookie", { definition: firstAvailable.definition, origin: "host" as const }],
+                ["cold-inline", { definition: admittedInline.definition, origin: "workspace" as const }],
+                ["tutor-raw", { definition: { source: join(extPack, "tutor-raw") }, origin: "workspace" as const }],
+                ["cold-missing", { definition: { source: join(extPack, "does-not-exist") }, origin: "workspace" as const }],
+            ]),
+            { workspaceId: 3 },
+        );
+        const coldGookie = coldOutcomes.get("gookie");
+        assert.equal(coldGookie?.state, "active");
+        if (coldGookie?.state === "active") {
+            const detail = coldGookie.detail as Record<string, unknown>;
+            assert.equal(detail.title, "Gookie Hamster");
+            assert.equal(detail.description, "Family study companion");
+            assert.deepEqual(detail.metadata, {
+                emoji: "🐹",
+                avatar: "/assets/gookie.png",
+                funishments: { gradeBand: [3, 5], adaptive: true },
+            });
+        }
+        const coldTutorRaw = coldOutcomes.get("tutor-raw");
+        assert.equal(coldTutorRaw?.state, "active");
+        if (coldTutorRaw?.state === "active") {
+            const detail = coldTutorRaw.detail as Record<string, unknown>;
+            assert.equal(detail.title, "Updated Tutor");
+            assert.equal(detail.description, "Geometry coach");
+            assert.deepEqual(detail.metadata, { emoji: "📏" });
+        }
+        const coldMissing = coldOutcomes.get("cold-missing");
+        assert.equal(coldMissing?.state, "unavailable");
+        assert.deepEqual(
+            await functionality.coldOutcomes(new Map(), { workspaceId: 3 }),
+            new Map(),
+        );
     });
 });

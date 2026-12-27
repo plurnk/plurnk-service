@@ -697,6 +697,73 @@ export const createHarness = async (options?: {
                 },
                 outputSchema: { type: "object" },
             },
+            {
+                name: "workspace.personas.list",
+                scope: "workspace",
+                inputSchema: { type: "object", additionalProperties: true, properties: {} },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.personas.discover",
+                scope: "workspace",
+                inputSchema: { type: "object", additionalProperties: true, properties: {} },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.personas.add",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: true,
+                    required: ["alias"],
+                    properties: { alias: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.personas.replace",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: true,
+                    required: ["alias"],
+                    properties: { alias: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.personas.enable",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["alias"],
+                    properties: { alias: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.personas.disable",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["alias"],
+                    properties: { alias: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.personas.remove",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["alias"],
+                    properties: { alias: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
         ],
         invokeModuleAction: async (name, input, context) => {
             invokeModuleActionCalls.push({ name, input, context });
@@ -808,6 +875,49 @@ export const createHarness = async (options?: {
             if (name === "workspace.schedule.run") {
                 const { alias } = input as { alias: string };
                 return { alias, firedAt: "2026-12-21T00:00:00.000Z" };
+            }
+            if (name === "workspace.personas.list") {
+                const list = (await port.listPersonas?.({ workspaceId: wsId })) ?? [];
+                return {
+                    family: "personas",
+                    definitions: list.map((p) => ({
+                        alias: p.name,
+                        origin: "workspace",
+                        state: "active",
+                        detail: p,
+                    })),
+                    offset: 0,
+                    total: list.length,
+                };
+            }
+            if (name === "workspace.personas.discover") {
+                return { family: "personas", candidates: [] };
+            }
+            if (name === "workspace.personas.add" || name === "workspace.personas.replace") {
+                const { alias } = input as { alias: string };
+                return {
+                    status: 200,
+                    family: "personas",
+                    alias,
+                    definition: { alias, origin: "workspace", state: "active", detail: input },
+                };
+            }
+            if (name === "workspace.personas.enable" || name === "workspace.personas.disable") {
+                const { alias } = input as { alias: string };
+                return {
+                    status: 200,
+                    family: "personas",
+                    alias,
+                    definition: {
+                        alias,
+                        origin: "workspace",
+                        state: name.endsWith(".enable") ? "active" : "disabled",
+                    },
+                };
+            }
+            if (name === "workspace.personas.remove") {
+                const { alias } = input as { alias: string };
+                return { status: 200, family: "personas", alias, removed: true };
             }
             throw new Error(`Unexpected module action ${name}`);
         },

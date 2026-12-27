@@ -77,6 +77,7 @@ export const isAllowedActorParticipantAction = (kind: string): boolean =>
     kind === "discover" ||
     kind === "workspace.list" ||
     kind === "workspace.actors.list" ||
+    kind === "workspace.personas.profiles" ||
     kind === "workspace.mcp.oauth.begin" ||
     kind === "workspace.mcp.oauth.complete" ||
     kind.startsWith("workspace.schedule.");

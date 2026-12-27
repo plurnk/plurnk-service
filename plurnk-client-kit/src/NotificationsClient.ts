@@ -31,6 +31,7 @@ export interface SseFrame {
 export interface NotificationsUrlOptions {
     readonly workspace?: string | number;
     readonly session?: string | number;
+    readonly cwd?: string;
     readonly events?: readonly DaemonNotificationEvent[];
     readonly sinceNow?: boolean;
     readonly passive?: boolean;
@@ -50,6 +51,7 @@ export interface NotificationsClientOptions {
     readonly url: string;
     readonly workspace?: string | number;
     readonly session?: string | number;
+    readonly cwd?: string;
     readonly events?: readonly DaemonNotificationEvent[];
     readonly sinceNow?: boolean;
     readonly passive?: boolean;
@@ -107,6 +109,15 @@ export const buildNotificationsUrl = (rawBaseUrl: string, options?: Notification
         }
     }
     parsed.pathname = basePath;
+
+    if (
+        options?.workspace === undefined &&
+        !basePath.includes("/notifications/") &&
+        options?.cwd !== undefined &&
+        options.cwd.trim().length > 0
+    ) {
+        parsed.searchParams.set("cwd", options.cwd.trim());
+    }
 
     if (options?.events !== undefined && options.events.length > 0) {
         parsed.searchParams.set("event", options.events.join(","));
@@ -326,6 +337,7 @@ export class NotificationsClient {
         this.#endpointUrl = buildNotificationsUrl(options.url, {
             ...(options.workspace !== undefined ? { workspace: options.workspace } : {}),
             ...(options.session !== undefined ? { session: options.session } : {}),
+            ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
             ...(options.events !== undefined ? { events: options.events } : {}),
             ...(this.#sinceNow ? { sinceNow: true } : {}),
             ...(this.#passive ? { passive: true } : {}),

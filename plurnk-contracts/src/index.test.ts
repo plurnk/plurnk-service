@@ -128,6 +128,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "primaryScimPhotoUrl",
         "projectAdmissionSubject",
         "projectExteriorActorProfile",
+        "projectPersonaProfile",
         "projectPublicScimUser",
         "renderJsonResult",
         "requestOrigin",
@@ -480,4 +481,22 @@ test("{§contract-representations} mimetypeForExtension and extensionForMimetype
         { kind: "source", source: "rewards:///skills/rubric", reference: "v1" },
     );
     assert.equal(Contracts.parseFunctionalityProvenance({ kind: 42 }), undefined);
+    const fullPersona: Contracts.ApplicationPersonaProjection = {
+        name: "gookie",
+        title: "Coach Gookie",
+        description: "Family coach",
+        body: "Secret prompt",
+        source: "/srv/gookie/PERSONA.md",
+        model: "fast",
+        effort: "high",
+        scopes: ["entries:read"],
+        visibility: "actor",
+        metadata: { emoji: "🐹" },
+    };
+    assert.deepEqual(Contracts.projectPersonaProfile(fullPersona), {
+        name: "gookie",
+        title: "Coach Gookie",
+        description: "Family coach",
+        metadata: { emoji: "🐹" },
+    });
 });

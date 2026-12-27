@@ -5,6 +5,7 @@ import {
     SessionUpdate,
     type ContentBlock as AcpContentBlock,
     type PromptRequest,
+    type PromptResponse,
     type UpdateSessionNotification,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
@@ -211,6 +212,17 @@ interface TrackedOpenMessage {
     readonly actorProfile?: ExteriorActorProfile;
     readonly loopId?: number;
     readonly lifecycle?: string;
+}
+
+interface ProvisionalWakingMessage {
+    readonly item: TrackedOpenMessage;
+    readonly expectsOpenObligation: boolean;
+}
+
+interface InFlightPromptObserver {
+    sawOpen: boolean;
+    dischargedFromOpen: boolean;
+    sawTerminalReply: boolean;
 }
 
 interface CachedSettledSend {
@@ -644,9 +656,12 @@ export class PlurnkActorSession {
     readonly #actorLastError = new Map<string, string>();
     readonly #actorLastStopReason = new Map<string, ActorStopReason>();
     readonly #lastNotifiedStateSignature = new Map<string, string>();
+    readonly #provisionalWakingMessages = new Map<string, ProvisionalWakingMessage>();
+    readonly #inFlightPromptObservers = new Map<string, InFlightPromptObserver>();
     readonly #unsubscribers: Array<() => void> = [];
 
     #openMessages: TrackedOpenMessage[] = [];
+    #inboxMessages: TrackedOpenMessage[] = [];
     #boundSessionId: string | null = null;
     #openPromise: Promise<string> | null = null;
     #closed = false;
@@ -665,11 +680,15 @@ export class PlurnkActorSession {
             client.onHibernating((hib) => {
                 this.#sessionLifecycle = "hibernating";
                 this.#openMessages = [];
+                this.#inboxMessages = [];
+                this.#provisionalWakingMessages.clear();
                 this.#broadcastAllActorStates({ hibernating: hib });
             }),
             client.onDisconnect(({ hibernating }) => {
                 this.#sessionLifecycle = hibernating !== null ? "hibernating" : "disconnected";
                 this.#openMessages = [];
+                this.#inboxMessages = [];
+                this.#provisionalWakingMessages.clear();
                 this.#pendingChunks.clear();
                 if (this.#inFlightSends.size > 0) {
                     const disconnectProblem = Problems.create(
@@ -986,6 +1005,7 @@ export class PlurnkActorSession {
         const blocks: PromptRequest["prompt"] =
             typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt;
         const effectiveReply = options.reply ?? true;
+        const effectiveWake = options.wake ?? effectiveReply;
         const waitForReply = options.waitForReply ?? effectiveReply;
         const shouldDelegateActor = options.delegateActor ?? this.#options.delegateActor ?? true;
 
@@ -1113,25 +1133,72 @@ export class PlurnkActorSession {
                 ...(options.reply !== undefined ? { reply: options.reply } : {}),
                 ...(options.wake !== undefined ? { wake: options.wake } : {}),
             };
-            const promptRes = await this.#client.prompt(
-                {
-                    sessionId: targetSessionId,
-                    idempotencyKey: options.idempotencyKey ?? messageId,
-                    prompt: blocks,
-                    _meta: { plurnk: plurnkMeta },
-                },
-                { retryOnMidFlightAbort: false },
-            );
+            let promptObserver: InFlightPromptObserver | undefined;
+            if (!waitForReply) {
+                promptObserver = {
+                    sawOpen: false,
+                    dischargedFromOpen: false,
+                    sawTerminalReply: false,
+                };
+                this.#inFlightPromptObservers.set(messageId, promptObserver);
+            }
+            let promptRes: PromptResponse;
+            try {
+                promptRes = await this.#client.prompt(
+                    {
+                        sessionId: targetSessionId,
+                        idempotencyKey: options.idempotencyKey ?? messageId,
+                        prompt: blocks,
+                        _meta: { plurnk: plurnkMeta },
+                    },
+                    { retryOnMidFlightAbort: false },
+                );
+            } finally {
+                if (!waitForReply) {
+                    this.#inFlightPromptObservers.delete(messageId);
+                }
+            }
             const resPlurnk = extractPlurnkRecord(promptRes._meta);
+            const isPublishedPassive = resPlurnk?.action === "published_passive";
             pending.admittedLoopId = typeof resPlurnk?.loopId === "number" ? resPlurnk.loopId : null;
             if (typeof resPlurnk?.resource === "string") {
                 pending.resource = resPlurnk.resource;
             }
             if (!waitForReply) {
+                const admittedMessageId = promptRes.messageId ?? messageId;
+                this.#ensureKnownMessageIdSet(profile.id).add(admittedMessageId);
+                const loopAlreadySettled =
+                    this.#lastTerminalLoopId !== null &&
+                    pending.admittedLoopId !== null &&
+                    this.#lastTerminalLoopId >= pending.admittedLoopId &&
+                    this.#sessionLifecycle === "idle";
+                const dischargedDuringPrompt =
+                    promptObserver?.dischargedFromOpen === true ||
+                    promptObserver?.sawTerminalReply === true;
+                const alreadyInOpen = this.#openMessages.some((m) => m.id === admittedMessageId);
+                if (
+                    effectiveWake &&
+                    !isPublishedPassive &&
+                    !loopAlreadySettled &&
+                    !dischargedDuringPrompt &&
+                    !(effectiveReply && alreadyInOpen)
+                ) {
+                    this.#provisionalWakingMessages.set(admittedMessageId, {
+                        item: {
+                            id: admittedMessageId,
+                            actor: profile.handle,
+                            actorProfile: profile,
+                            ...(pending.admittedLoopId !== null ? { loopId: pending.admittedLoopId } : {}),
+                            lifecycle: "queued",
+                        },
+                        expectsOpenObligation: effectiveReply,
+                    });
+                    this.#notifyActorState(profile.id);
+                }
                 const immediateResult: ActorSendResult = {
                     sessionId: targetSessionId,
                     actor: profile,
-                    messageId: promptRes.messageId ?? messageId,
+                    messageId: admittedMessageId,
                     loopId: pending.admittedLoopId,
                     ...(pending.resource !== undefined ? { resource: pending.resource } : {}),
                     stopReason: null,
@@ -1145,16 +1212,24 @@ export class PlurnkActorSession {
                 }
                 return immediateResult;
             }
+            if (isPublishedPassive) {
+                pending.settle({ stopReason: "end_turn" });
+                return await pending.promise;
+            }
+            const hasTerminalReplyOp = pending.replyIds.some((id) => {
+                const op = pending.repliesById.get(id)?.op;
+                return op === "done" || op === "fail";
+            });
+            const admittedLoopSettled =
+                this.#lastTerminalLoopId !== null &&
+                pending.admittedLoopId !== null &&
+                this.#lastTerminalLoopId >= pending.admittedLoopId;
             if (
-                pending.replyIds.some((id) => {
-                    const op = pending.repliesById.get(id)?.op;
-                    return op === "done" || op === "fail";
-                }) &&
                 this.#sessionLifecycle === "idle" &&
                 !this.#isPendingStillOpen(pending) &&
-                (this.#lastTerminalLoopId === null ||
-                    pending.admittedLoopId === null ||
-                    this.#lastTerminalLoopId >= pending.admittedLoopId)
+                (admittedLoopSettled ||
+                    (hasTerminalReplyOp &&
+                        (this.#lastTerminalLoopId === null || pending.admittedLoopId === null)))
             ) {
                 const effectiveProblem = this.#lastProblem ?? pending.lastNoticeProblem;
                 pending.settle({
@@ -1167,6 +1242,8 @@ export class PlurnkActorSession {
             if (sessionOpenedForTurn && !this.#client.connected) {
                 this.#sessionLifecycle = this.#client.hibernating !== null ? "hibernating" : "disconnected";
                 this.#openMessages = [];
+                this.#inboxMessages = [];
+                this.#provisionalWakingMessages.clear();
                 this.#pendingChunks.clear();
                 if (!settled) {
                     const disconnectProblem = Problems.create(
@@ -1201,8 +1278,11 @@ export class PlurnkActorSession {
             pending.reject(new Error("PlurnkActorSession closed before turn settled."));
         }
         this.#inFlightSends.clear();
+        this.#inFlightPromptObservers.clear();
         this.#recentSettledSends.clear();
         this.#openMessages = [];
+        this.#inboxMessages = [];
+        this.#provisionalWakingMessages.clear();
         this.#pendingChunks.clear();
         this.#subscriptions.clear();
         this.#lastNotifiedStateSignature.clear();
@@ -1252,6 +1332,14 @@ export class PlurnkActorSession {
             if (!isActiveOpenMessageLifecycle(item.lifecycle)) continue;
             if (openMessageMatchesActor(item, actorId, knownIds)) return true;
         }
+        for (const item of this.#inboxMessages) {
+            if (!isActiveOpenMessageLifecycle(item.lifecycle)) continue;
+            if (openMessageMatchesActor(item, actorId, knownIds)) return true;
+        }
+        for (const prov of this.#provisionalWakingMessages.values()) {
+            if (!isActiveOpenMessageLifecycle(prov.item.lifecycle)) continue;
+            if (openMessageMatchesActor(prov.item, actorId, knownIds)) return true;
+        }
         return false;
     }
 
@@ -1272,21 +1360,52 @@ export class PlurnkActorSession {
             if (
                 pending.admittedLoopId !== null &&
                 item.loopId === pending.admittedLoopId &&
-                (item.id === undefined || openMessageMatchesActor(item, pending.actor.id, knownIds))
+                item.id === undefined &&
+                openMessageMatchesActor(item, pending.actor.id, knownIds)
             ) {
                 return true;
             }
+        }
+        for (const item of this.#inboxMessages) {
+            if (!isActiveOpenMessageLifecycle(item.lifecycle)) continue;
+            if (item.id === pending.messageId) return true;
         }
         return false;
     }
 
     #syncOpenMessagesFromPlurnk(plurnk: Readonly<Record<string, unknown>> | null): boolean {
         const statusRec = isRecord(plurnk?.status) ? plurnk.status : null;
-        if (statusRec === null || !Array.isArray(statusRec.openMessages)) {
+        if (statusRec === null) {
             return false;
         }
-        this.#openMessages = parseOpenMessagesList(statusRec.openMessages);
-        return true;
+        let changed = false;
+        if (Array.isArray(statusRec.inbox)) {
+            this.#inboxMessages = parseOpenMessagesList(statusRec.inbox);
+            changed = true;
+        }
+        if (Array.isArray(statusRec.openMessages)) {
+            this.#openMessages = parseOpenMessagesList(statusRec.openMessages);
+            const activeOpenIds = new Set(
+                this.#openMessages
+                    .filter((item) => isActiveOpenMessageLifecycle(item.lifecycle))
+                    .map((item) => item.id)
+                    .filter((id): id is string => typeof id === "string"),
+            );
+            for (const [msgId, observer] of this.#inFlightPromptObservers) {
+                if (activeOpenIds.has(msgId)) {
+                    observer.sawOpen = true;
+                } else if (observer.sawOpen) {
+                    observer.dischargedFromOpen = true;
+                }
+            }
+            for (const [provId, prov] of [...this.#provisionalWakingMessages.entries()]) {
+                if (prov.expectsOpenObligation && activeOpenIds.has(provId)) {
+                    this.#provisionalWakingMessages.delete(provId);
+                }
+            }
+            changed = true;
+        }
+        return changed;
     }
 
     #computeActorState(
@@ -1549,7 +1668,6 @@ export class PlurnkActorSession {
                         pending.seenInOpenMessages = true;
                     } else if (
                         (pending.seenInOpenMessages || pending.replyIds.length > 0) &&
-                        pending.replyIds.length > 0 &&
                         !this.#hasUnflushedReplyChunk(pending) &&
                         !this.#isPendingStillOpen(pending)
                     ) {
@@ -1593,6 +1711,15 @@ export class PlurnkActorSession {
                     this.#lastProblem = termProblem;
                     if (terminalLoopId !== null) {
                         this.#lastTerminalLoopId = terminalLoopId;
+                    }
+                    for (const [provId, prov] of [...this.#provisionalWakingMessages.entries()]) {
+                        if (
+                            terminalLoopId === null ||
+                            prov.item.loopId === undefined ||
+                            terminalLoopId >= prov.item.loopId
+                        ) {
+                            this.#provisionalWakingMessages.delete(provId);
+                        }
                     }
 
                     if (stopReason !== null) {
@@ -1653,6 +1780,24 @@ export class PlurnkActorSession {
 
     #recordReplyForPendingSends(message: ActorThreadMessage): void {
         if (message.role !== "agent") return;
+        if (message.op === "done" || message.op === "fail") {
+            for (const [msgId, observer] of this.#inFlightPromptObservers) {
+                if (
+                    message.inReplyTo === msgId ||
+                    message.repliedToMessageIds?.includes(msgId) === true
+                ) {
+                    observer.sawTerminalReply = true;
+                }
+            }
+            for (const [provId] of [...this.#provisionalWakingMessages.entries()]) {
+                if (
+                    message.inReplyTo === provId ||
+                    message.repliedToMessageIds?.includes(provId) === true
+                ) {
+                    this.#provisionalWakingMessages.delete(provId);
+                }
+            }
+        }
         for (const pending of this.#inFlightSends.values()) {
             const matchesByMessageId =
                 message.inReplyTo === pending.messageId ||

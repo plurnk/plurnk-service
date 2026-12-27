@@ -1581,7 +1581,7 @@ test("{§http-host} {§application-session-observation} GET /notifications[/<wor
     assert.equal(badParamProblem.code, "daemon/notifications/invalid-filter");
     assert.equal(
         badParamProblem.recovery,
-        "Supported query parameters: event, since, passive, access_token, assume_scope.",
+        "Supported query parameters: event, since, cwd, passive, access_token, assume_scope.",
     );
 
     const missingWs = await fetch(`${baseUrl}/999999`, { headers: authHeaders });

@@ -2,6 +2,7 @@
 // Server-Sent Events (SSE) Watch stream of DaemonNotificationStreamEnvelope frames mounted at GET /notifications[/<workspace>[/<session>]].
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isAbsolute } from "node:path";
 import {
     hydrateWatchState,
     projectWatchOverview,
@@ -898,6 +899,7 @@ export default class NotificationsEndpoint implements DaemonModule {
             if (
                 key !== "event" &&
                 key !== "since" &&
+                key !== "cwd" &&
                 key !== "access_token" &&
                 key !== "assume_scope" &&
                 key !== "passive"
@@ -911,12 +913,67 @@ export default class NotificationsEndpoint implements DaemonModule {
                         {
                             parameter: key,
                             stage: "validation",
-                            recovery: "Supported query parameters: event, since, passive, access_token, assume_scope.",
+                            recovery: "Supported query parameters: event, since, cwd, passive, access_token, assume_scope.",
                             retryable: false,
                         },
                     ),
                 };
             }
+        }
+
+        const rawCwd = params.getAll("cwd");
+        if (rawCwd.length > 1) {
+            return {
+                ok: false,
+                problem: notificationsProblem(
+                    "invalid-filter",
+                    400,
+                    `Notification query parameter 'cwd' must not be repeated.`,
+                    {
+                        parameter: "cwd",
+                        value: rawCwd.join(","),
+                        stage: "validation",
+                        retryable: false,
+                    },
+                ),
+            };
+        }
+        let cwdFilter: string | undefined;
+        if (rawCwd.length === 1) {
+            const trimmedCwd = rawCwd[0]?.trim() ?? "";
+            if (trimmedCwd.length === 0 || !isAbsolute(trimmedCwd)) {
+                return {
+                    ok: false,
+                    problem: notificationsProblem(
+                        "invalid-filter",
+                        400,
+                        `Notification query parameter 'cwd' must be an absolute path.`,
+                        {
+                            parameter: "cwd",
+                            value: rawCwd[0] ?? "",
+                            stage: "validation",
+                            retryable: false,
+                        },
+                    ),
+                };
+            }
+            if (workspaceSegment !== undefined) {
+                return {
+                    ok: false,
+                    problem: notificationsProblem(
+                        "invalid-filter",
+                        400,
+                        `Notification query parameter 'cwd' cannot be combined with a '/notifications/<workspace>' path segment.`,
+                        {
+                            parameter: "cwd",
+                            value: trimmedCwd,
+                            stage: "validation",
+                            retryable: false,
+                        },
+                    ),
+                };
+            }
+            cwdFilter = trimmedCwd;
         }
 
         const rawPassive = params.getAll("passive");
@@ -1026,6 +1083,50 @@ export default class NotificationsEndpoint implements DaemonModule {
                     }
                     throw error;
                 }
+            }
+        } else if (cwdFilter !== undefined) {
+            const notFoundProblem = (): ProblemDetails =>
+                notificationsProblem(
+                    "workspace-not-found",
+                    404,
+                    `Workspace for cwd ${JSON.stringify(cwdFilter)} does not exist.`,
+                    {
+                        cwd: cwdFilter,
+                        stage: "routing",
+                        retryable: false,
+                    },
+                );
+            try {
+                const env = await this.#seam.attachWorkspace({ projectRoot: cwdFilter });
+                if (grantedWorkspaces !== null) {
+                    const matched = grantedWorkspaces.find((ws) => ws.id === env.workspaceId);
+                    if (matched === undefined) {
+                        return { ok: false, problem: notFoundProblem() };
+                    }
+                    workspaceId = matched.id;
+                    workspaceName = matched.name;
+                } else {
+                    workspaceId = env.workspaceId;
+                    workspaceName = env.workspaceName;
+                }
+            } catch (error) {
+                if (grantedWorkspaces !== null) {
+                    const extracted =
+                        error instanceof OperationFailureError
+                            ? error.result.problem
+                            : Problems.fromError(error);
+                    if (extracted !== null && extracted.status === 404) {
+                        return { ok: false, problem: notFoundProblem() };
+                    }
+                }
+                if (error instanceof OperationFailureError) {
+                    return { ok: false, problem: error.result.problem };
+                }
+                const problem = Problems.fromError(error);
+                if (problem !== null) {
+                    return { ok: false, problem };
+                }
+                throw error;
             }
         }
 
