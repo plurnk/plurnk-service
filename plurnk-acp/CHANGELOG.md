@@ -1,5 +1,31 @@
 # @plurnk/plurnk-acp
 
+## 14.5.0
+
+### Minor Changes
+
+- 6678527: Project honest `exhausted` state across settled `"once"` and active
+  `VALUE=DATE` schedules, add first-class `status` and `exhausted` filters on
+  `schedule` `list`, and support opt-in `ephemeral: true` automatic retirement
+  (retaining completed `VALUE=DATE` calendar obligations until end-of-day
+  midnight) (#1805).
+
+### Patch Changes
+
+- 4755c71: Resolve the target session's canonical name in
+  `GET /acp/<workspace>/<session>/messages` instead of falling back to
+  `<workspaceId>#session1`, preserving client `messageId` extraction and
+  preventing duplicate user messages on non-`session1` sessions (#1808).
+- dcc65bb: Atomically delete `session://<name>/*` entries across the deleted session
+  subtree on `deleteSession`, and enforce cross-session capability confinement on
+  absent or higher-privilege `session://<other>/<path>` targets across model
+  dispatch, non-text/shrinking `writeEntry`, and HTTP `/entries` (#1807).
+- Updated dependencies [6678527]
+- Updated dependencies [4cf45ec]
+  - @plurnk/plurnk-contracts@14.5.0
+  - @plurnk/plurnk-client-kit@14.5.0
+  - @plurnk/plurnk-parser@14.5.0
+
 ## 14.4.0
 
 ### Minor Changes

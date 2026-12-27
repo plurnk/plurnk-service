@@ -1,5 +1,16 @@
 # @plurnk/plurnk-digest
 
+## 14.5.0
+
+### Patch Changes
+
+- Updated dependencies [8602d32]
+- Updated dependencies [6678527]
+- Updated dependencies [4cf45ec]
+  - @plurnk/plurnk-providers@14.5.0
+  - @plurnk/plurnk-contracts@14.5.0
+  - @plurnk/plurnk-meta@14.5.0
+
 ## 14.4.0
 
 ### Patch Changes

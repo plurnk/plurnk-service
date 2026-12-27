@@ -1,5 +1,11 @@
 # @plurnk/plurnk-mimetypes-application-jsonl
 
+## 14.5.0
+
+### Patch Changes
+
+- @plurnk/plurnk-mimetypes-application-json@14.5.0
+
 ## 14.4.0
 
 ### Patch Changes

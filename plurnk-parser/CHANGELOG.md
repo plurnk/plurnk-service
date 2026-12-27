@@ -1,5 +1,20 @@
 # @plurnk/plurnk-parser
 
+## 14.5.0
+
+### Minor Changes
+
+- 4cf45ec: Complete universal web support across live in-place SSE `read`/`find`,
+  method-neutral (`GET`/`POST`/`PUT`/`PATCH`) structured `application/jsonl` W3C
+  SSE event streaming, authenticated `ws(s)://` opening-handshake `headers`,
+  RFC 9113 `:method: "PATCH"` HTTP requests, and addressed-scheme preservation on
+  accepted `http://`/`ws://` proposals (#1809).
+
+### Patch Changes
+
+- Updated dependencies [6678527]
+  - @plurnk/plurnk-contracts@14.5.0
+
 ## 14.4.0
 
 ### Patch Changes
