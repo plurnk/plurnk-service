@@ -927,6 +927,7 @@ const V4_3_0: TaggedRelease = Object.freeze({ version: 33, release: "4.3.0", tag
 const V4_0_0: TaggedRelease = Object.freeze({ version: 32, release: "4.0.0", tag: "v4.0.0", shape: "76b1dff2af95661a15e32ebea23fddaf4b07cfdc0c06af58e6ca2640e2034263" });
 const V13_0_0_BASELINE: BaselineChapter = Object.freeze({ version: 41, label: "13.0.0 baseline", shape: "e4a85fbcc19aee32b5051c0b4c8ad4818b177537ee385ac8baa6e8a8240a12ec" });
 const V14_1_0_CHAPTER: BaselineChapter = Object.freeze({ version: 42, label: "14.1.0 aoe tenancy and module entries", shape: "295d03ca2775ff9986eebc685e82692016745b5131ab71040fcb2366c7f361ca" });
+const V14_5_0_CHAPTER: BaselineChapter = Object.freeze({ version: 43, label: "14.5.0 content-addressed assistant replay", shape: "2b8a283989f22ba7fa145c185a7944aaf4ac01260a12253ee52bea1f62dcd4b7" });
 
 const REPO_ROOT = resolve(dirname(MIGRATIONS_DIR), "..");
 
@@ -1192,7 +1193,7 @@ for (const release of [V12_4_0, V12_0_0, V11_0_0, V10_0_1, V9_0_0_TAG, V8_0_0, V
     });
 }
 
-for (const chapter of [V13_0_0_BASELINE, V14_1_0_CHAPTER]) {
+for (const chapter of [V13_0_0_BASELINE, V14_1_0_CHAPTER, V14_5_0_CHAPTER]) {
     test(`{§db-migrations}: version ${chapter.version} keeps the ${chapter.label} shape`, async (t) => {
         assert.equal(shape(await baseline(t, chapter)), chapter.shape, `a baseline migration changed shape; add the next MIGRATE version instead of editing version ${chapter.version}`);
     });

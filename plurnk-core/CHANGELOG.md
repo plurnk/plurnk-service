@@ -1,5 +1,60 @@
 # @plurnk/plurnk-service
 
+## 14.5.0
+
+### Minor Changes
+
+- 6678527: Project honest `exhausted` state across settled `"once"`, `"review"`,
+  overdue `sticky: true`, and active `VALUE=DATE` schedules (including
+  `ACTION_OUTPUT.exhausted`), add first-class `status` and `exhausted` filters
+  on `schedule` `list`, and support opt-in `ephemeral: true` automatic
+  retirement (holding completed `VALUE=DATE` obligations through local
+  completion-day midnight and active `on.done` prompt hooks) (#1805, #1810).
+- 4cf45ec: Complete universal web support across live in-place SSE `read`/`find`,
+  method-neutral (`GET`/`POST`/`PUT`/`PATCH`) structured `application/jsonl` W3C
+  SSE event streaming, authenticated `ws(s)://` opening-handshake `headers`,
+  RFC 9113 `:method: "PATCH"` HTTP requests, and addressed-scheme preservation on
+  accepted `http://`/`ws://` proposals (#1809).
+
+### Patch Changes
+
+- 8602d32: Intern per-turn `assistantReplay` entries into content-addressed `contents` via
+  `turn_assistant_replays` (`043_content_addressed_assistant_replay.sql`) to
+  eliminate $O(N^2)$ inline `turns.packet` signature duplication, and filter
+  `RequestPacket.assistantReplay` to the active target model's `(api, provider,
+  model)` while preserving round-trip replay across model switches (#1806).
+- dcc65bb: Atomically delete `session://<name>/*` entries across the deleted session
+  subtree on `deleteSession`, and enforce cross-session capability confinement on
+  absent or higher-privilege `session://<other>/<path>` targets across model
+  dispatch, non-text/shrinking `writeEntry`, and HTTP `/entries` (#1807).
+- Updated dependencies [4755c71]
+- Updated dependencies [8602d32]
+- Updated dependencies [6678527]
+- Updated dependencies [4cf45ec]
+- Updated dependencies [dcc65bb]
+  - @plurnk/plurnk-acp@14.5.0
+  - @plurnk/plurnk-providers@14.5.0
+  - @plurnk/plurnk-contracts@14.5.0
+  - @plurnk/plurnk-modules@14.5.0
+  - @plurnk/plurnk-schedule@14.5.0
+  - @plurnk/plurnk-client-kit@14.5.0
+  - @plurnk/plurnk-meta@14.5.0
+  - @plurnk/plurnk-parser@14.5.0
+  - @plurnk/plurnk-agent-skills@14.5.0
+  - @plurnk/plurnk-auth@14.5.0
+  - @plurnk/plurnk-digest@14.5.0
+  - @plurnk/plurnk-execs@14.5.0
+  - @plurnk/plurnk-mcp@14.5.0
+  - @plurnk/plurnk-mimetypes@14.5.0
+  - @plurnk/plurnk-mimetypes-application-json@14.5.0
+  - @plurnk/plurnk-mimetypes-text-diff@14.5.0
+  - @plurnk/plurnk-mimetypes-text-markdown@14.5.0
+  - @plurnk/plurnk-mimetypes-text-plain@14.5.0
+  - @plurnk/plurnk-models@14.5.0
+  - @plurnk/plurnk-personas@14.5.0
+  - @plurnk/plurnk-schemes@14.5.0
+  - @plurnk/plurnk-skills@14.5.0
+
 ## 14.4.0
 
 ### Minor Changes

@@ -1,5 +1,21 @@
 # @plurnk/plurnk-schedule
 
+## 14.5.0
+
+### Minor Changes
+
+- 6678527: Project honest `exhausted` state across settled `"once"`, `"review"`,
+  overdue `sticky: true`, and active `VALUE=DATE` schedules (including
+  `ACTION_OUTPUT.exhausted`), add first-class `status` and `exhausted` filters
+  on `schedule` `list`, and support opt-in `ephemeral: true` automatic
+  retirement (holding completed `VALUE=DATE` obligations through local
+  completion-day midnight and active `on.done` prompt hooks) (#1805, #1810).
+
+### Patch Changes
+
+- Updated dependencies [4cf45ec]
+  - @plurnk/plurnk-meta@14.5.0
+
 ## 14.4.0
 
 ### Patch Changes

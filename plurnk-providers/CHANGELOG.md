@@ -1,5 +1,21 @@
 # @plurnk/plurnk-providers
 
+## 14.5.0
+
+### Patch Changes
+
+- 8602d32: Intern per-turn `assistantReplay` entries into content-addressed `contents` via
+  `turn_assistant_replays` (`043_content_addressed_assistant_replay.sql`) to
+  eliminate $O(N^2)$ inline `turns.packet` signature duplication, and filter
+  `RequestPacket.assistantReplay` to the active target model's `(api, provider,
+  model)` while preserving round-trip replay across model switches (#1806).
+- Updated dependencies [6678527]
+- Updated dependencies [4cf45ec]
+  - @plurnk/plurnk-contracts@14.5.0
+  - @plurnk/plurnk-meta@14.5.0
+  - @plurnk/plurnk-aliases@14.5.0
+  - @plurnk/plurnk-models@14.5.0
+
 ## 14.4.0
 
 ### Patch Changes

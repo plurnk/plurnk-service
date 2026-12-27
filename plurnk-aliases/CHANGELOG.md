@@ -1,5 +1,14 @@
 # @plurnk/plurnk-aliases
 
+## 14.5.0
+
+### Patch Changes
+
+- Updated dependencies [6678527]
+- Updated dependencies [4cf45ec]
+  - @plurnk/plurnk-contracts@14.5.0
+  - @plurnk/plurnk-meta@14.5.0
+
 ## 14.4.0
 
 ### Patch Changes

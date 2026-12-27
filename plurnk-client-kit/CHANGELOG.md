@@ -1,5 +1,20 @@
 # @plurnk/plurnk-client-kit
 
+## 14.5.0
+
+### Minor Changes
+
+- 6678527: Project honest `exhausted` state across settled `"once"` and active
+  `VALUE=DATE` schedules, add first-class `status` and `exhausted` filters on
+  `schedule` `list`, and support opt-in `ephemeral: true` automatic retirement
+  (retaining completed `VALUE=DATE` calendar obligations until end-of-day
+  midnight) (#1805).
+
+### Patch Changes
+
+- Updated dependencies [6678527]
+  - @plurnk/plurnk-contracts@14.5.0
+
 ## 14.4.0
 
 ### Patch Changes

@@ -1,4 +1,5 @@
 -- MIGRATE: 43 content_addressed_assistant_replay
+-- Released in 14.5.0 and frozen ({§db-migrations})
 -- {§db-migrations} {§content-store} {§packet} {§emission-history}
 
 CREATE TABLE turn_assistant_replays (

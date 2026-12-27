@@ -1,5 +1,13 @@
 # @plurnk/plurnk-personas
 
+## 14.5.0
+
+### Patch Changes
+
+- Updated dependencies [4cf45ec]
+  - @plurnk/plurnk-meta@14.5.0
+  - @plurnk/plurnk-agent-skills@14.5.0
+
 ## 14.4.0
 
 ### Patch Changes
