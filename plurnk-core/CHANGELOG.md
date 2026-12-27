@@ -1,5 +1,45 @@
 # @plurnk/plurnk-service
 
+## 14.6.0
+
+### Minor Changes
+
+- 6ded04e: Support actor-attributed application event turns (`_meta.plurnk.kind: "event"`,
+  `_meta.plurnk.source`, `actorSession.sendEvent`, silent `done()` settlement, and
+  post-`303` `waitForReply: false` provisional `thinking` state), expose DOM-safe
+  passive `/notifications` Watch helpers (`client.watch`, `client.schedule.watch`,
+  `GET /notifications?cwd=`, and reachability-gated hibernation wake) on
+  `PlurnkAcpClient`, and add `PERSONA.md` `title`/`metadata`, cold
+  `workspace.personas.list` detail hydration, `client.personas`, and
+  participant-safe `workspace.personas.profiles` (`PersonaProfile`)
+  (#1812, #1813, #1814).
+
+### Patch Changes
+
+- Updated dependencies [6ded04e]
+  - @plurnk/plurnk-contracts@14.6.0
+  - @plurnk/plurnk-personas@14.6.0
+  - @plurnk/plurnk-mcp@14.6.0
+  - @plurnk/plurnk-client-kit@14.6.0
+  - @plurnk/plurnk-acp@14.6.0
+  - @plurnk/plurnk-agent-skills@14.6.0
+  - @plurnk/plurnk-auth@14.6.0
+  - @plurnk/plurnk-digest@14.6.0
+  - @plurnk/plurnk-execs@14.6.0
+  - @plurnk/plurnk-meta@14.6.0
+  - @plurnk/plurnk-mimetypes@14.6.0
+  - @plurnk/plurnk-mimetypes-application-json@14.6.0
+  - @plurnk/plurnk-mimetypes-text-diff@14.6.0
+  - @plurnk/plurnk-mimetypes-text-markdown@14.6.0
+  - @plurnk/plurnk-mimetypes-text-plain@14.6.0
+  - @plurnk/plurnk-models@14.6.0
+  - @plurnk/plurnk-modules@14.6.0
+  - @plurnk/plurnk-parser@14.6.0
+  - @plurnk/plurnk-providers@14.6.0
+  - @plurnk/plurnk-schedule@14.6.0
+  - @plurnk/plurnk-schemes@14.6.0
+  - @plurnk/plurnk-skills@14.6.0
+
 ## 14.5.0
 
 ### Minor Changes
