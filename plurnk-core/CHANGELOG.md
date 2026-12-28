@@ -1,5 +1,41 @@
 # @plurnk/plurnk-service
 
+## 14.7.1
+
+### Patch Changes
+
+- 7aab086: Bound `kind: "event"` arrivals (`attrs.event: true`) with `BodyPreview` and
+  `meta.event: true` in packet rows while preserving lossless `log:///` and
+  `message://` reads (#1824), resolve `skill://`, `workspace:///`, and `/files`
+  HTTP downloads across `.svg` and non-handler media extensions via
+  `mimetypeForExtension` without mutating VM `text/markdown` channels (#1825),
+  and update `music-metadata` to `^13.10.0`.
+- 3ad2076: Arm `SIGINT`, `SIGTERM`, and `SIGHUP` handlers before annotating `DaemonLock`
+  or printing the `plurnk-service acp=` readiness line so immediate post-banner
+  signals never hit `SIG_DFL` (`#1823`).
+- @plurnk/plurnk-acp@14.7.1
+  - @plurnk/plurnk-agent-skills@14.7.1
+  - @plurnk/plurnk-auth@14.7.1
+  - @plurnk/plurnk-client-kit@14.7.1
+  - @plurnk/plurnk-contracts@14.7.1
+  - @plurnk/plurnk-digest@14.7.1
+  - @plurnk/plurnk-execs@14.7.1
+  - @plurnk/plurnk-mcp@14.7.1
+  - @plurnk/plurnk-meta@14.7.1
+  - @plurnk/plurnk-mimetypes@14.7.1
+  - @plurnk/plurnk-mimetypes-application-json@14.7.1
+  - @plurnk/plurnk-mimetypes-text-diff@14.7.1
+  - @plurnk/plurnk-mimetypes-text-markdown@14.7.1
+  - @plurnk/plurnk-mimetypes-text-plain@14.7.1
+  - @plurnk/plurnk-models@14.7.1
+  - @plurnk/plurnk-modules@14.7.1
+  - @plurnk/plurnk-parser@14.7.1
+  - @plurnk/plurnk-personas@14.7.1
+  - @plurnk/plurnk-providers@14.7.1
+  - @plurnk/plurnk-schedule@14.7.1
+  - @plurnk/plurnk-schemes@14.7.1
+  - @plurnk/plurnk-skills@14.7.1
+
 ## 14.7.0
 
 ### Minor Changes
