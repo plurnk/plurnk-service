@@ -102,6 +102,7 @@ export default class PacketRowFacts {
         // for the model, or it reads as the model's own SEND.
         if (PacketRowFacts.isArrival(e) && meta.source === undefined) meta.origin = "user";
         if (PacketRowFacts.isArrival(e)) {
+            if (attrs.event === true) meta.event = true;
             const actor = projectExteriorActorProfile(attrs.actor);
             if (actor !== undefined) meta.actor = actor;
         }

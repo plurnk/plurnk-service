@@ -165,10 +165,12 @@ export default class PacketBodyFormat {
 
     // {§packet} — a body the model did not author or ask for exactly takes its first page in
     // the packet: not the model's own row, not a retrieval (paged at its source), not an emission row,
-    // and not the operator's message, which keeps its own rule ({§message-arrival}).
+    // and not an inbound conversational message other than a peer session deliverable or a machine/application
+    // `kind: "event"` arrival ({§message-arrival}).
     static #receivedBody(e: LogEntryView, op: string | null): boolean {
         if (e.origin === "model" || op === "read" || op === "find" || LogEntryProjection.isEmission(e)) return false;
         if (PacketRowFacts.isArrival(e)) {
+            if (PacketRowFacts.attrsOf(e).event === true) return true;
             const source = typeof e.source === "string" ? e.source : null;
             return source !== null && source.startsWith("session://");
         }

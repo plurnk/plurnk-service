@@ -33,9 +33,9 @@ import { sqlFunctionPaths } from "../../src/sql/sql-functions.ts";
 import { ownSession, serverProposals, TEST_OWNER } from "./_approval.ts";
 import { MIGRATIONS_DIR, openMigrated } from "./_db.ts";
 import { bindListener } from "./_http.ts";
-import { makeMockResponse } from "./_mock.ts";
+import { makeMockResponse, userText } from "./_mock.ts";
 import { viableWindow } from "./_provider.ts";
-import { waitFor } from "./_rpc.ts";
+import { waitFor, waitForDb } from "./_rpc.ts";
 
 const PROJECT_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
@@ -1876,6 +1876,73 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 ],
                 (th) => th.every((v) => !v),
             );
+        },
+    );
+
+    test(
+        "{§packet} {§message-arrival} oversized kind=event arrivals render their BodyPreview first page with event: true in the packet while remaining losslessly readable and searchable at log:/// and message://",
+        async (t) => {
+            const db = await openMigrated();
+            const provider = new Mock({
+                contextWindow: viableWindow() * 4,
+                responses: [
+                    makeMockResponse(
+                        [
+                            'await plurnk.read({"path":"log:///1/2/1/send","range":"121,125"});',
+                            'await plurnk.read({"path":"message://coach/alice_00","range":"241,245"});',
+                            'await plurnk.read({"path":"message://coach/alice_00","pattern":"/event-marker-299/"});',
+                            'await plurnk.find({"path":"message://coach/alice_00","pattern":"/event-marker-299/"});',
+                        ].join("\n"),
+                    ),
+                    makeMockResponse('await plurnk.done({"text":"Inspected full event payload."});'),
+                ],
+            });
+            const daemon = new Daemon({ db, provider });
+            t.after(async () => {
+                await daemon.stop();
+                await db.close();
+            });
+            await daemon.start();
+
+            const { workspaceId } = await daemon.createWorkspace({ name: "event-preview-ws" });
+            const { sessionId } = await daemon.createSession({ workspaceId, name: "coach" });
+            const fullEventBody = Array.from({ length: 300 }, (_, i) => `event-marker-${i + 1}: attempt=${i + 1}`).join("\n");
+            const previewLines = Number(process.env.PLURNK_SERVICE_PREVIEW_LINES ?? "40");
+
+            const { loopId } = await daemon.runLoop({
+                workspaceId,
+                sessionId,
+                prompt: fullEventBody,
+                kind: "event",
+                source: "funishments:///play/deck-99#completed",
+                actor: { id: "alice", handle: "alice", name: "Alice" },
+            });
+            await waitForDb(
+                async () => (await daemon.listSessionLoops({ workspaceId, sessionId })).find((l) => l.id === loopId),
+                (loop) => loop?.status === 200,
+                { timeoutMs: 10_000 },
+            );
+
+            const turn1Prompt = userText(provider.received[0] ?? []);
+            const turn2Prompt = userText(provider.received[1] ?? []);
+
+            assert.match(turn1Prompt, /"event":true/u, "arrival metadata projects event: true");
+            assert.match(
+                turn1Prompt,
+                new RegExp(`"preview":"<1,${previewLines}> of 300 lines"`, "u"),
+                "arrival metadata projects BodyPreview extent",
+            );
+            assert.match(turn1Prompt, /event-marker-1: attempt=1/u);
+            assert.doesNotMatch(
+                turn1Prompt,
+                new RegExp(`event-marker-${previewLines + 1}: attempt=${previewLines + 1}`, "u"),
+                "lines past PLURNK_SERVICE_PREVIEW_LINES are excluded from Turn 1's packet",
+            );
+
+            assert.match(turn2Prompt, /event-marker-121: attempt=121/u, "log:///1/2/1/send slices lines 121..125 losslessly");
+            assert.match(turn2Prompt, /event-marker-245: attempt=245/u, "message://<session>/<key> slices lines 241..245 losslessly");
+            assert.match(turn2Prompt, /event-marker-299: attempt=299/u, "pattern plurnk.read retrieves line 299 from the unclipped message:// entry");
+            assert.match(turn2Prompt, /<299,1,299,17>/u, "plurnk.find locates line 299 coordinates in the unclipped message:// entry");
         },
     );
 });
