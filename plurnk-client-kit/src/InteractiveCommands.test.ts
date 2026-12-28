@@ -7,6 +7,7 @@ import {
     classifyComposerInput,
     completeInteractiveCommand,
     formatShellTurnPrompt,
+    formatVersionReport,
     longestCommonPrefix,
 } from "./InteractiveCommands.ts";
 
@@ -39,6 +40,19 @@ test("{§contract-representations} {§client-interactive-commands} completeInter
     assert.ok(!webRoot.suggestions.some((s) => s.value === "/quit"));
     assert.ok(!webRoot.suggestions.some((s) => s.value === "/script"));
     assert.ok(webRoot.suggestions.some((s) => s.value === "/logout"));
+    assert.ok(webRoot.suggestions.some((s) => s.value === "/version"));
+    assert.equal(
+        completeInteractiveCommand("/ver", snapshot).suggestions[0]?.trailingSpace,
+        false,
+    );
+    assert.equal(
+        formatVersionReport({ clientName: "@plurnk/plurnk", clientVersion: "14.3.0", daemonVersion: "14.6.0" }),
+        "@plurnk/plurnk 14.3.0 · @plurnk/plurnk-service 14.6.0",
+    );
+    assert.equal(
+        formatVersionReport({ clientName: "@plurnk/plurnk-web", clientVersion: "14.3.0", daemonVersion: null }),
+        "@plurnk/plurnk-web 14.3.0 · @plurnk/plurnk-service disconnected",
+    );
     assert.ok(webRoot.suggestions.some((s) => s.value === "/model"));
     assert.ok(webRoot.suggestions.some((s) => s.value === "/github:triage"));
 

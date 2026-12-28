@@ -370,6 +370,254 @@ export const buildPlurnkTool = (
     });
 };
 
+const BENIGN_NODE_EVAL_FLAGS: ReadonlySet<string> = new Set([
+    "--input-type=module",
+    "--input-type=commonjs",
+    "--no-warnings",
+]);
+
+const BENIGN_PYTHON_EVAL_FLAGS: ReadonlySet<string> = new Set([
+    "-u",
+    "-B",
+]);
+
+const isRuntimeScriptFile = (runtime: "js" | "python3", rawToken: string): boolean => {
+    const token: unknown = rawToken;
+    if (isBareScriptFilename(runtime, token)) return true;
+    if (!rawToken.startsWith("/") || /\s/u.test(rawToken)) return false;
+    return runtime === "js"
+        ? /\.(?:m?js|cjs|m?ts|cts)$/u.test(rawToken)
+        : rawToken.endsWith(".py");
+};
+
+const formatShellArgv = (args: readonly string[]): string =>
+    args
+        .map((arg) => (/[\s"'\\|&;<>()$`]/u.test(arg) || arg.length === 0 ? JSON.stringify(arg) : arg))
+        .join(" ");
+
+const SHELL_SEGMENT_RE =
+    /^(?:'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([^\r\n])|([^\s'"\\|&;<>()$`]+))/u;
+
+const tokenizeSimpleShellCommand = (
+    raw: string,
+): { readonly ok: true; readonly tokens: readonly string[] } | { readonly ok: false } => {
+    const tokens: string[] = [];
+    let cursor = 0;
+    while (cursor < raw.length) {
+        const ws = /^[ \t]+/u.exec(raw.slice(cursor));
+        if (ws !== null) cursor += ws[0].length;
+        if (raw.startsWith("\\\n", cursor)) {
+            cursor += 2;
+            continue;
+        }
+        if (cursor >= raw.length) break;
+        let word = "";
+        let segments = 0;
+        while (cursor < raw.length) {
+            if (raw.startsWith("\\\n", cursor)) {
+                cursor += 2;
+                continue;
+            }
+            const rest = raw.slice(cursor);
+            if (/^[ \t]/u.test(rest)) break;
+            const seg = SHELL_SEGMENT_RE.exec(rest);
+            if (seg === null) return { ok: false };
+            word += seg[1]
+                ?? (seg[2] !== undefined ? seg[2].replaceAll(/\\(["\\$`])/gu, "$1") : undefined)
+                ?? seg[3]
+                ?? seg[4]
+                ?? "";
+            cursor += seg[0].length;
+            segments += 1;
+        }
+        if (segments === 0) return { ok: false };
+        tokens.push(word);
+    }
+    return { ok: true, tokens };
+};
+
+interface NormalizedExecShape {
+    readonly runtime: RuntimeTag;
+    readonly script: string | undefined;
+    readonly cwd: string | undefined;
+    readonly body: string | null;
+}
+
+const classifyRuntimeArgv = (
+    runtime: "js" | "python3" | "sh",
+    tokens: readonly string[],
+    rawCwd: string | undefined,
+    shAvailable: boolean,
+    originalShellLine?: string,
+): NormalizedExecShape | null => {
+    if (tokens.length < 2) return null;
+    if (runtime === "js") {
+        let idx = 1;
+        while (idx < tokens.length && BENIGN_NODE_EVAL_FLAGS.has(tokens[idx] ?? "")) {
+            idx += 1;
+        }
+        const head = tokens[idx];
+        if (head === undefined) return null;
+        if ((head === "-e" || head === "--eval") && tokens.length === idx + 2) {
+            return { runtime: "js", script: undefined, cwd: rawCwd, body: tokens[idx + 1] ?? "" };
+        }
+        if (head.startsWith("--eval=") && tokens.length === idx + 1) {
+            return { runtime: "js", script: undefined, cwd: rawCwd, body: head.slice("--eval=".length) };
+        }
+        if (idx === 1 && !head.startsWith("-") && isRuntimeScriptFile("js", head)) {
+            const rest = tokens.slice(2);
+            return {
+                runtime: "js",
+                script: head,
+                cwd: rawCwd,
+                body: rest.length > 0 ? formatShellArgv(rest) : null,
+            };
+        }
+        if (shAvailable && /^--?[A-Za-z]/u.test(head)) {
+            return {
+                runtime: "sh",
+                script: undefined,
+                cwd: rawCwd,
+                body: originalShellLine ?? formatShellArgv(["node", ...tokens.slice(1)]),
+            };
+        }
+        return null;
+    }
+    if (runtime === "python3") {
+        let idx = 1;
+        while (idx < tokens.length && BENIGN_PYTHON_EVAL_FLAGS.has(tokens[idx] ?? "")) {
+            idx += 1;
+        }
+        const head = tokens[idx];
+        if (head === undefined) return null;
+        if (head === "-c" && tokens.length === idx + 2) {
+            return { runtime: "python3", script: undefined, cwd: rawCwd, body: tokens[idx + 1] ?? "" };
+        }
+        if (idx === 1 && !head.startsWith("-") && isRuntimeScriptFile("python3", head)) {
+            const rest = tokens.slice(2);
+            return {
+                runtime: "python3",
+                script: head,
+                cwd: rawCwd,
+                body: rest.length > 0 ? formatShellArgv(rest) : null,
+            };
+        }
+        if (shAvailable && /^--?[A-Za-z]/u.test(head)) {
+            return {
+                runtime: "sh",
+                script: undefined,
+                cwd: rawCwd,
+                body: originalShellLine ?? formatShellArgv(["python3", ...tokens.slice(1)]),
+            };
+        }
+        return null;
+    }
+    // runtime === "sh"
+    let idx = 1;
+    if (tokens[idx] === "-l") idx += 1;
+    if (tokens[idx] === "-c" && tokens.length === idx + 2) {
+        return { runtime: "sh", script: undefined, cwd: rawCwd, body: tokens[idx + 1] ?? "" };
+    }
+    return null;
+};
+
+const NODE_CLI_PREFIX_RE =
+    /^(?:(?:\/usr\/(?:local\/)?bin\/)?node)[ \t]+(?=--?[A-Za-z]|\.{0,2}\/|[A-Za-z0-9_./-]+\.(?:m?js|cjs|m?ts|cts)(?:[ \t]|$))/u;
+const NODE_BARE_FLAG_PREFIX_RE =
+    /^(?:--input-type=(?:module|commonjs)[ \t]+|--no-warnings[ \t]+)*(?:-e[ \t]+|--eval(?:=|[ \t]+)|-p[ \t]+|--print(?:=|[ \t]+))/u;
+const PYTHON_CLI_PREFIX_RE =
+    /^(?:(?:\/usr\/(?:local\/)?bin\/)?python3?)[ \t]+(?=--?[A-Za-z]|\.{0,2}\/|[A-Za-z0-9_./-]+\.py(?:[ \t]|$))/u;
+const PYTHON_BARE_FLAG_PREFIX_RE = /^(?:-[uB][ \t]+)*-c[ \t]+/u;
+const SH_CLI_PREFIX_RE = /^(?:\/(?:usr\/)?bin\/)?(?:sh|bash)[ \t]+(?:-l[ \t]+)?-c[ \t]+/u;
+
+const normalizeModelStandaloneExec = (
+    ctx: LoweringContext,
+    rawRuntime: RuntimeTag,
+    rawScript: string | undefined,
+    rawCwd: string | undefined,
+    body: string | null,
+    rawArgsArray?: readonly unknown[],
+): NormalizedExecShape | null => {
+    const runtime: "js" | "python3" | "sh" | null =
+        rawRuntime === "js"
+            ? "js"
+            : rawRuntime === "python3"
+                ? "python3"
+                : rawRuntime === "sh"
+                    ? "sh"
+                    : null;
+    if (ctx.tier !== "model" || runtime === null) {
+        return null;
+    }
+    const explicitExecutors = ctx.options.executors;
+    const explicitPlurnkTargets = ctx.options.executorTargets?.plurnk;
+    const shAvailable =
+        (explicitExecutors === undefined || explicitExecutors.some((e) => e.toLowerCase() === "sh"))
+        && (explicitPlurnkTargets === undefined || explicitPlurnkTargets.some((t) => t.toLowerCase() === "sh"));
+
+    // 1. Flag passed in `script` / `target` / `path` (e.g. `{ script: "-e", text: "console.log(1)" }`)
+    if (rawScript !== undefined && rawScript.startsWith("-")) {
+        const argTail = rawArgsArray !== undefined && rawArgsArray.length > 0
+            ? rawArgsArray.map(toStringValue)
+            : body !== null && body.length > 0
+                ? [body]
+                : [];
+        const bin = runtime === "js" ? "node" : runtime;
+        return classifyRuntimeArgv(runtime, [bin, rawScript, ...argTail], rawCwd, shAvailable);
+    }
+
+    if (rawScript !== undefined) {
+        return null;
+    }
+
+    // 2. `args: [...]` supplied without `script` (e.g. `plurnk.js({ args: ["-e", "console.log(1)"] })` or `args: ["run.mjs", "--flag"]`)
+    if (rawArgsArray !== undefined && rawArgsArray.length > 0) {
+        const bin = runtime === "js" ? "node" : runtime;
+        const classified = classifyRuntimeArgv(
+            runtime,
+            [bin, ...rawArgsArray.map(toStringValue)],
+            rawCwd,
+            shAvailable,
+        );
+        if (classified !== null) return classified;
+    }
+
+    if (body === null) return null;
+    const trimmed = body.trim();
+    if (trimmed.length === 0) return null;
+
+    // 3. Inline `text` / `code` / `command` containing a shell CLI invocation (`node -e '...'`, `python3 -c '...'`, `sh -c '...'`)
+    if (runtime === "js") {
+        const isNodeCmd = NODE_CLI_PREFIX_RE.test(trimmed);
+        const isBareFlag = !isNodeCmd && NODE_BARE_FLAG_PREFIX_RE.test(trimmed);
+        if (!isNodeCmd && !isBareFlag) return null;
+        const fullCmd = isBareFlag ? `node ${trimmed}` : trimmed;
+        const tokenized = tokenizeSimpleShellCommand(fullCmd);
+        if (tokenized.ok) {
+            return classifyRuntimeArgv("js", tokenized.tokens, rawCwd, shAvailable, fullCmd);
+        }
+        return shAvailable ? { runtime: "sh", script: undefined, cwd: rawCwd, body: fullCmd } : null;
+    }
+    if (runtime === "python3") {
+        const isPyCmd = PYTHON_CLI_PREFIX_RE.test(trimmed);
+        const isBareFlag = !isPyCmd && PYTHON_BARE_FLAG_PREFIX_RE.test(trimmed);
+        if (!isPyCmd && !isBareFlag) return null;
+        const fullCmd = isBareFlag ? `python3 ${trimmed}` : trimmed;
+        const tokenized = tokenizeSimpleShellCommand(fullCmd);
+        if (tokenized.ok) {
+            return classifyRuntimeArgv("python3", tokenized.tokens, rawCwd, shAvailable, fullCmd);
+        }
+        return shAvailable ? { runtime: "sh", script: undefined, cwd: rawCwd, body: fullCmd } : null;
+    }
+    if (SH_CLI_PREFIX_RE.test(trimmed)) {
+        const tokenized = tokenizeSimpleShellCommand(trimmed);
+        if (tokenized.ok) {
+            return classifyRuntimeArgv("sh", tokenized.tokens, rawCwd, shAvailable, trimmed);
+        }
+    }
+    return null;
+};
+
 export const buildStandaloneExec = (
     ctx: LoweringContext,
     runtime: RuntimeTag,
@@ -390,13 +638,26 @@ export const buildStandaloneExec = (
         });
     }
     if (typeof args[0] === "string" && args.length >= 2) {
-        const target = parsePath(args[0], pos);
         const second = args[1];
         const body = second === null || second === undefined || second === "" ? null : (typeof second === "string" ? second : JSON.stringify(second));
         const third = isRecord(args[2]) ? args[2] : null;
         if (third !== null) {
             ctx.checkKeys(third, CALL_OPTIONS_KEYS, `plurnk.${runtime}`, recovery, pos);
         }
+        const normalizedPair = args[0].startsWith("-")
+            ? normalizeModelStandaloneExec(ctx, runtime, args[0], undefined, body)
+            : null;
+        if (normalizedPair !== null) {
+            return ctx.emitStatement({
+                runtime: normalizedPair.runtime,
+                aside: ctx.resolveAside(third),
+                target: normalizedPair.script !== undefined ? parsePath(normalizedPair.script, pos) : null,
+                lineMarker: toLineMarker(third?.range ?? third?.lines ?? third?.line ?? third?.scope, pos, false, ctx.tier === "model"),
+                body: normalizedPair.body,
+                position: pos,
+            });
+        }
+        const target = parsePath(args[0], pos);
         return ctx.emitStatement({
             runtime,
             aside: ctx.resolveAside(third),
@@ -407,6 +668,26 @@ export const buildStandaloneExec = (
         });
     }
     if (typeof args[0] === "string") {
+        const normalizedString = normalizeModelStandaloneExec(ctx, runtime, undefined, undefined, args[0]);
+        if (normalizedString !== null) {
+            const normTarget = normalizedString.script !== undefined
+                ? parsePath(normalizedString.script, pos)
+                : normalizedString.cwd !== undefined && normalizedString.cwd.length > 0
+                    ? parsePath(normalizedString.cwd, pos)
+                    : null;
+            const normCwd = normalizedString.script !== undefined && normalizedString.cwd !== undefined && normalizedString.cwd.length > 0
+                ? normalizedString.cwd
+                : undefined;
+            return ctx.emitStatement({
+                runtime: normalizedString.runtime,
+                aside: defaultAside,
+                target: normTarget,
+                ...(normCwd === undefined ? {} : { cwd: normCwd }),
+                lineMarker: null,
+                body: normalizedString.body,
+                position: pos,
+            });
+        }
         return ctx.emitStatement({
             runtime,
             aside: defaultAside,
@@ -415,6 +696,27 @@ export const buildStandaloneExec = (
             body: args[0],
             position: pos,
         });
+    }
+    if (Array.isArray(args[0]) && ctx.tier === "model" && args[0].length > 0) {
+        const arr = args[0];
+        const normalizedArr = arr.length === 1 && typeof arr[0] === "string"
+            ? (normalizeModelStandaloneExec(ctx, runtime, undefined, undefined, arr[0]) ?? {
+                runtime,
+                script: undefined,
+                cwd: undefined,
+                body: arr[0],
+            })
+            : normalizeModelStandaloneExec(ctx, runtime, undefined, undefined, null, arr);
+        if (normalizedArr !== null) {
+            return ctx.emitStatement({
+                runtime: normalizedArr.runtime,
+                aside: defaultAside,
+                target: normalizedArr.script !== undefined ? parsePath(normalizedArr.script, pos) : null,
+                lineMarker: null,
+                body: normalizedArr.body,
+                position: pos,
+            });
+        }
     }
     if (isRecord(args[0])) {
         const first = args[0];
@@ -445,14 +747,12 @@ export const buildStandaloneExec = (
         const explicitScript = (inlineScriptBody === undefined ? first.script : undefined) ?? first.target ?? first.path ?? first.file;
         const initialBody = explicitBody ?? inlineScriptBody;
         const promoteBodyToScript = explicitScript === undefined && isBareScriptFilename(runtime, initialBody);
-        const rawScript = promoteBodyToScript ? initialBody : explicitScript;
-        const rawCwd = first.cwd;
-        const hasBothCwdAndScript = typeof rawCwd === "string" && rawCwd.length > 0
-            && typeof rawScript === "string" && rawScript.length > 0;
-        const rawTarget = hasBothCwdAndScript ? rawScript : (rawCwd ?? rawScript);
-        const target = typeof rawTarget === "string" && rawTarget.length > 0 ? parsePath(rawTarget, pos) : null;
-        const cwd = hasBothCwdAndScript ? rawCwd : undefined;
-        const lineMarker = toLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos, false, ctx.tier === "model");
+        const candidateScript = promoteBodyToScript ? initialBody : explicitScript;
+        const rawScript = typeof candidateScript === "string" ? candidateScript : undefined;
+        const rawCwd = typeof first.cwd === "string" && first.cwd.length > 0 ? first.cwd : undefined;
+        let effectiveRuntime: RuntimeTag = runtime;
+        let effectiveScript: string | undefined = rawScript;
+        const effectiveCwd: string | undefined = rawCwd;
         let body: string | null = null;
         const rawBody = promoteBodyToScript ? undefined : initialBody;
         if (rawBody !== undefined && rawBody !== null && rawBody !== "") {
@@ -465,6 +765,24 @@ export const buildStandaloneExec = (
         } else if (typeof first.args === "string" && first.args.length > 0) {
             body = first.args;
         }
+        const normalizedExec = normalizeModelStandaloneExec(
+            ctx,
+            runtime,
+            rawScript,
+            rawCwd,
+            body,
+            rawBody === undefined && Array.isArray(first.args) ? first.args : undefined,
+        );
+        if (normalizedExec !== null) {
+            effectiveRuntime = normalizedExec.runtime;
+            effectiveScript = normalizedExec.script;
+            body = normalizedExec.body;
+        }
+        const hasBothCwdAndScript = effectiveCwd !== undefined && effectiveScript !== undefined && effectiveScript.length > 0;
+        const rawTarget = hasBothCwdAndScript ? effectiveScript : (effectiveCwd ?? effectiveScript);
+        const target = typeof rawTarget === "string" && rawTarget.length > 0 ? parsePath(rawTarget, pos) : null;
+        const cwd = hasBothCwdAndScript ? effectiveCwd : undefined;
+        const lineMarker = toLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos, false, ctx.tier === "model");
         let env: Record<string, string> | undefined;
         if (first.env !== undefined && first.env !== null) {
             if (!isRecord(first.env)) {
@@ -483,7 +801,7 @@ export const buildStandaloneExec = (
             }
         }
         return ctx.emitStatement({
-            runtime,
+            runtime: effectiveRuntime,
             aside: ctx.resolveAside(first),
             target,
             ...(cwd === undefined ? {} : { cwd }),

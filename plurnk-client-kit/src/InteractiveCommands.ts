@@ -111,6 +111,7 @@ export const PERSONAS_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze
 
 export const INTERACTIVE_COMMANDS: readonly InteractiveCommandSpec[] = Object.freeze([
     { name: "help", usage: "/help [verb]", summary: "Show the command index or one command's usage.", settingsSection: "help" },
+    { name: "version", usage: "/version", summary: "Show the client and connected daemon versions.", settingsSection: "help" },
     { name: "update", usage: "/update", summary: "Update the model catalog and show how to update Plurnk packages." },
     { name: "storage", usage: "/storage [status|reclaim]", summary: "Inspect storage usage or reclaim unused space.", settingsSection: "service" },
     { name: "models", usage: "/models [search] [--provider <id>] [--all] [--offset <n>] [--limit <n>]", summary: "Search the bounded model catalog.", settingsSection: "models" },
@@ -1009,4 +1010,23 @@ export const buildPromptBlocks = (
         blocks.push({ type: "text", text: text.slice(cursor) });
     }
     return blocks;
+};
+
+export interface VersionReportInput {
+    readonly clientName: string;
+    readonly clientVersion: string;
+    readonly daemonName?: string | null;
+    readonly daemonVersion?: string | null;
+}
+
+export const formatVersionReport = (input: VersionReportInput): string => {
+    const daemonName =
+        typeof input.daemonName === "string" && input.daemonName.trim().length > 0
+            ? input.daemonName.trim()
+            : "@plurnk/plurnk-service";
+    const daemonVersion =
+        typeof input.daemonVersion === "string" && input.daemonVersion.trim().length > 0
+            ? input.daemonVersion.trim()
+            : "disconnected";
+    return `${input.clientName} ${input.clientVersion} · ${daemonName} ${daemonVersion}`;
 };
