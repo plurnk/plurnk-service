@@ -7,7 +7,7 @@ import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import SearchIndex from "../../src/content/_search-index.ts";
 import { type FindStatement, type ReadStatement, type EditStatement } from "@plurnk/plurnk-contracts";
 import { type ResolvedEditStatement } from "@plurnk/plurnk-schemes";
-import { executionAddress, testExecutors } from "./_execs.ts";
+import { executionAddress, quiesceExecs, testExecutors } from "./_execs.ts";
 import { openMigrated, insertWorkspace, insertSession, insertLoop, insertTurn } from "./_db.ts";
 import { makeSchemeCtx, readLog, DEFAULT_MIMETYPES } from "./_scheme.ts";
 import { matchLocations } from "./_find.ts";
@@ -425,9 +425,10 @@ test("{§read} Log.read: #channel on an execution log item names the command's s
             }).then((result) => assert.equal(result.status, 200, "the command started"));
         });
         await dispatched;
-        engine.resolveProposal(logEntryId, { decision: "accept" });
-        // The short command concludes, so the stream carries its output.
+        await engine.resolveProposal(logEntryId, { decision: "accept" });
+        // Wait for both the start receipt (`200 started`) and the spawned `sh` child stream to settle.
         await waitForDb(() => db.test_get_log_entry_by_id.get<{ state: string }>({ id: logEntryId }), (row) => row?.state === "resolved");
+        await quiesceExecs(schemes);
 
         const address = await executionAddress(db, turnId);
         const miss = await readLog(
@@ -473,9 +474,10 @@ test("{§read} Log.read: an empty-extent 416 on an execution log item carries th
             }).then((result) => assert.equal(result.status, 200, "the command started"));
         });
         await dispatched;
-        engine.resolveProposal(logEntryId, { decision: "accept" });
-        // The short command concludes, so the stream carries its output.
+        await engine.resolveProposal(logEntryId, { decision: "accept" });
+        // Wait for both the start receipt (`200 started`) and the spawned `sh` child stream to settle.
         await waitForDb(() => db.test_get_log_entry_by_id.get<{ state: string }>({ id: logEntryId }), (row) => row?.state === "resolved");
+        await quiesceExecs(schemes);
 
         // The bodiless sibling shares the real execution's stream link, the way a drained or
         // bodiless call receipt does while its output stays readable at the stream address.
