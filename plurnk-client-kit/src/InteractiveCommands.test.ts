@@ -184,7 +184,11 @@ test("{§contract-representations} {§client-interactive-commands} completeInter
     );
     assert.deepEqual(
         completeInteractiveCommand("/models --", snapshot).suggestions.map((s) => s.value),
-        ["--provider", "--all", "--offset", "--limit"],
+        ["--provider", "--sort", "--min-cost", "--max-cost", "--all", "--offset", "--limit"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/models --sort ", snapshot).suggestions.map((s) => s.value),
+        ["selector", "cost-asc", "cost-desc", "context-desc"],
     );
 
     // Gates, loops, sessions, workspaces, personas, skills, DSL ops
@@ -198,11 +202,39 @@ test("{§contract-representations} {§client-interactive-commands} completeInter
     );
     assert.deepEqual(
         completeInteractiveCommand("/session a", snapshot).suggestions.map((s) => s.value),
-        ["audit"],
+        ["archive", "audit"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/session unarchive ", { ...snapshot, archivedSessionNames: ["old-sess"] }).suggestions.map((s) => s.value),
+        ["old-sess"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/sessions --", snapshot).suggestions.map((s) => s.value),
+        ["--archived"],
     );
     assert.deepEqual(
         completeInteractiveCommand("/workspace m", snapshot).suggestions.map((s) => s.value),
         ["main"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/workspace c", snapshot).suggestions.map((s) => s.value),
+        ["create"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/workspaces --", snapshot).suggestions.map((s) => s.value),
+        ["--archived"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/copy ", snapshot).suggestions.map((s) => s.value),
+        ["code"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/usage --", snapshot).suggestions.map((s) => s.value),
+        ["--days", "--tz", "--workspace"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/share --format ", snapshot).suggestions.map((s) => s.value),
+        ["sqlite", "digest-tar"],
     );
     assert.deepEqual(
         completeInteractiveCommand("/persona ", snapshot).suggestions.map((s) => s.value),
@@ -312,8 +344,8 @@ test("{§client-interactive-commands} {§client-composer-sigils} longestCommonPr
     assert.deepEqual(classifyComposerInput("   "), { kind: "empty" });
     assert.deepEqual(classifyComposerInput("?"), { kind: "help" });
     assert.deepEqual(classifyComposerInput("? check invariants"), { kind: "review", text: "check invariants" });
-    assert.deepEqual(classifyComposerInput("..."), { kind: "continue", text: "" });
-    assert.deepEqual(classifyComposerInput("... keep going"), { kind: "continue", text: "keep going" });
+    assert.deepEqual(classifyComposerInput("..."), { kind: "prompt", text: "..." });
+    assert.deepEqual(classifyComposerInput("... keep going"), { kind: "prompt", text: "... keep going" });
     assert.deepEqual(classifyComposerInput(":"), { kind: "literal-empty" });
     assert.deepEqual(classifyComposerInput(":   "), { kind: "literal-empty" });
     assert.deepEqual(classifyComposerInput(": plurnk.find({ path: 'src/**' })"), {

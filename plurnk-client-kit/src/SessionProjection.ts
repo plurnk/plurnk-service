@@ -140,6 +140,20 @@ export const parseSessionConfigOptions = (rawConfigOptions: unknown): ParsedSess
     };
 };
 
+/**
+ * {§client-config-options} Extracts enabled `mcp:<alias>` server names and advertised tool lists
+ * from ACPv2 `configOptions`.
+ */
+export const extractEnabledMcpCatalog = (
+    rawConfigOptions: unknown,
+): {
+    readonly mcpServers: readonly string[];
+    readonly mcpToolsByServer: Readonly<Record<string, readonly string[]>>;
+} => {
+    const { mcpServers, mcpToolsByServer } = parseSessionConfigOptions(rawConfigOptions);
+    return { mcpServers, mcpToolsByServer };
+};
+
 export interface ModelChoiceCandidate {
     readonly selector: string;
     readonly kind: "alias" | "catalog";

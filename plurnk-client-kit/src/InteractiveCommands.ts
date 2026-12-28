@@ -2,7 +2,7 @@
 // Browser/Node-neutral interactive client command inventory, composer sigil classifier,
 // inline skill prompt-block builder, and multi-token completion state machine.
 
-import { PLURNK_OPS, PROPOSAL_POLICIES, SESSION_VISIBILITIES } from "@plurnk/plurnk-contracts";
+import { PLURNK_OPS, PROPOSAL_POLICIES, Problems, SESSION_VISIBILITIES, type ProblemDetails } from "@plurnk/plurnk-contracts";
 import { ACTORS_POLICY_VALUES, ACTORS_SET_FLAGS, ACTORS_SUBCOMMANDS } from "./ActorsCommand.ts";
 import {
     FAMILY_DISCOVER_FLAGS_BY_FAMILY,
@@ -10,6 +10,7 @@ import {
     LIST_ORIGINS,
     LIST_STATES,
     MODELS_LIST_FLAGS,
+    MODELS_SORT_VALUES,
 } from "./CollectionCommand.ts";
 import { CONFIG_SCOPES, CONFIG_SUBCOMMANDS } from "./ConfigAndEntryCommands.ts";
 import {
@@ -17,11 +18,35 @@ import {
     SCHEDULE_LIST_EXTRA_FLAGS,
     SCHEDULE_LIST_STATUSES,
 } from "./ScheduleCommand.ts";
+import { USAGE_FLAGS } from "./UsageFormat.ts";
+
+export type InteractiveCommandCategory =
+    | "inspect"
+    | "policy"
+    | "workspace"
+    | "functionality"
+    | "compose"
+    | "review"
+    | "session";
+
+export const INTERACTIVE_COMMAND_CATEGORIES: readonly {
+    readonly id: InteractiveCommandCategory;
+    readonly label: string;
+}[] = Object.freeze([
+    { id: "inspect", label: "Inspect" },
+    { id: "policy", label: "Policy" },
+    { id: "workspace", label: "Workspace" },
+    { id: "functionality", label: "Functionality" },
+    { id: "compose", label: "Compose" },
+    { id: "review", label: "Review" },
+    { id: "session", label: "Session" },
+]);
 
 export interface InteractiveCommandSpec {
     readonly name: string;
     readonly usage: string;
     readonly summary: string;
+    readonly category: InteractiveCommandCategory;
     readonly settingsSection?: string;
     readonly clientOnly?: "term" | "web";
 }
@@ -109,58 +134,76 @@ export const PERSONAS_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze
     { value: "--metadata", description: "Extension metadata JSON object" },
 ]);
 
+export const ARCHIVED_FILTER_VALUES: readonly string[] = Object.freeze(["exclude", "include", "only"]);
+export const SHARE_FORMAT_VALUES: readonly string[] = Object.freeze(["sqlite", "digest-tar"]);
+
+export const SESSION_LIFECYCLE_SUBCOMMANDS: readonly FamilySubcommandSpec[] = Object.freeze([
+    { value: "archive", description: "Archive the current or named session" },
+    { value: "unarchive", description: "Restore an archived session" },
+    { value: "title", description: "Set or update a session title" },
+]);
+
+export const WORKSPACE_LIFECYCLE_SUBCOMMANDS: readonly FamilySubcommandSpec[] = Object.freeze([
+    { value: "create", description: "Create a workspace" },
+    { value: "archive", description: "Archive the current or named workspace" },
+    { value: "unarchive", description: "Restore an archived workspace" },
+]);
+
 export const INTERACTIVE_COMMANDS: readonly InteractiveCommandSpec[] = Object.freeze([
-    { name: "help", usage: "/help [verb]", summary: "Show the command index or one command's usage.", settingsSection: "help" },
-    { name: "version", usage: "/version", summary: "Show the client and connected daemon versions.", settingsSection: "help" },
-    { name: "update", usage: "/update", summary: "Update the model catalog and show how to update Plurnk packages." },
-    { name: "storage", usage: "/storage [status|reclaim]", summary: "Inspect storage usage or reclaim unused space.", settingsSection: "service" },
-    { name: "models", usage: "/models [search] [--provider <id>] [--all] [--offset <n>] [--limit <n>]", summary: "Search the bounded model catalog.", settingsSection: "models" },
-    { name: "workspaces", usage: "/workspaces", summary: "List daemon workspaces." },
-    { name: "sessions", usage: "/sessions", summary: "List this workspace's sessions as a tree, each with its state." },
-    { name: "actors", usage: "/actors [list|set|remove|policy] [options]", summary: "List or manage the workspace actor roster and admission policy.", settingsSection: "actors" },
-    { name: "config", usage: "/config [--scope session|workspace|service] [list|get|set|unset] [KEY] [VALUE]", summary: "Inspect or update session, workspace, or service configuration.", settingsSection: "env" },
-    { name: "read", usage: "/read <uri|path|L/T/S> [--channel <name>] [--offset <n>]", summary: "Read a workspace URI, project file, or log row at zero tokens." },
-    { name: "find", usage: "/find <uri-glob|path> [pattern] [--pattern <pat>] [--limit <n>]", summary: "Search workspace URIs or project files at zero tokens." },
-    { name: "loops", usage: "/loops", summary: "List this session's loops: each one's number and opening line." },
-    { name: "loop", usage: "/loop [n]", summary: "Print loop n whole, or the current loop." },
-    { name: "model", usage: "/model [selector] [effort]", summary: "Inspect or select this session's durable model, and its effort with it.", settingsSection: "session" },
-    { name: "child", usage: "/child [selector|inherit]", summary: "Inspect or select the inherited child model.", settingsSection: "session" },
-    { name: "effort", usage: "/effort [policy]", summary: "Inspect or select reasoning effort.", settingsSection: "session" },
-    { name: "persona", usage: "/persona [name|none]", summary: "Inspect, select, or clear this session's persona role.", settingsSection: "session" },
-    { name: "mode", usage: "/mode [review|accept|reject]", summary: "Inspect or select this session's proposal review mode.", settingsSection: "session" },
-    { name: "yolo", usage: "/yolo", summary: "Toggle proposal auto-accept (Shift-Tab)." },
-    { name: "theme", usage: "/theme [auto|dark|light]", summary: "Inspect or select the terminal color theme.", clientOnly: "term" },
-    { name: "workspace", usage: "/workspace [name]", summary: "Open or create a workspace.", settingsSection: "workspace" },
-    { name: "rename", usage: "/rename <name>", summary: "Rename this workspace's mutable handle.", settingsSection: "workspace" },
-    { name: "share", usage: "/share <folder>", summary: "Write this workspace's share into <folder> for a bug report." },
-    { name: "rewind", usage: "/rewind <cursor>", summary: "Rewind the bound session's history and file mutations to a cursor." },
-    { name: "session", usage: "/session [name]", summary: "Show this session, or go to the named one; a new name makes a new session.", settingsSection: "session" },
-    { name: "fork", usage: "/fork [name]", summary: "Fork this session into a child that keeps its history, and go there." },
-    { name: "parent", usage: "/parent", summary: "Hop to the bound session's parent (Alt-h)." },
-    { name: "enter", usage: "/enter", summary: "Hop into the bound session's newest child (Alt-l)." },
-    { name: "older", usage: "/older", summary: "Hop to the next older sibling session, wrapping (Alt-j)." },
-    { name: "newer", usage: "/newer", summary: "Hop to the next newer sibling session, wrapping (Alt-k)." },
-    { name: "mcp", usage: "/mcp [--scope workspace|service] [subcommand]", summary: "List or manage MCP servers.", settingsSection: "mcp" },
-    { name: "skills", usage: "/skills [--scope workspace|service] [subcommand]", summary: "List or manage Agent Skills.", settingsSection: "skills" },
-    { name: "members", usage: "/members [subcommand]", summary: "List or manage file members.", settingsSection: "members" },
-    { name: "env", usage: "/env [--scope session|workspace|service] [subcommand]", summary: "Manage session, workspace, or service environment defaults.", settingsSection: "env" },
-    { name: "schedule", usage: "/schedule [subcommand]", summary: "List or manage schedules and macros.", settingsSection: "schedule" },
-    { name: "personas", usage: "/personas [--scope workspace|service] [subcommand]", summary: "List or manage persona roles.", settingsSection: "personas" },
-    { name: "import", usage: "/import <path>", summary: "Insert a local file into the composer.", clientOnly: "term" },
-    { name: "script", usage: "/script <path>", summary: "Submit MCP expressions through op.exec.", clientOnly: "term" },
-    { name: "editor", usage: "/editor", summary: "Compose the current value in $EDITOR.", clientOnly: "term" },
-    { name: "review", usage: "/review", summary: "Inspect pending proposals or questions." },
-    { name: "approve", usage: "/approve @<id> [optionId]", summary: "Approve the identified proposal or gate." },
-    { name: "accept", usage: "/accept @<id> [optionId]", summary: "Accept the identified proposal or gate." },
-    { name: "reject", usage: "/reject @<id> [optionId]", summary: "Reject the identified proposal or gate." },
-    { name: "cancel", usage: "/cancel @<id>", summary: "Cancel the identified proposal or question." },
-    { name: "edit", usage: "/edit @<id> <body...>", summary: "Edit and accept the identified proposal." },
-    { name: "answer", usage: "/answer @<id> <json>", summary: "Answer the identified elicitation or question." },
-    { name: "login", usage: "/login", summary: "Sign in to the daemon through the browser and keep the grant.", clientOnly: "term" },
-    { name: "logout", usage: "/logout", summary: "Forget the stored token for this daemon." },
-    { name: "learn", usage: "/learn [--scope project|plurnk] [instructions]", summary: "Distill reusable workflow from this session into a SKILL.md." },
-    { name: "stop", usage: "/stop", summary: "Cancel the running loop." },
-    { name: "quit", usage: "/quit", summary: "Exit the interactive client.", clientOnly: "term" },
+    { name: "help", usage: "/help [verb]", summary: "Show the command index or one command's usage.", category: "inspect", settingsSection: "help" },
+    { name: "version", usage: "/version", summary: "Show the client and connected daemon versions.", category: "inspect", settingsSection: "help" },
+    { name: "update", usage: "/update", summary: "Update the model catalog and show how to update Plurnk packages.", category: "session" },
+    { name: "storage", usage: "/storage [status|reclaim]", summary: "Inspect storage usage or reclaim unused space.", category: "inspect", settingsSection: "service" },
+    { name: "usage", usage: "/usage [--days <n>] [--tz <iana>] [--workspace <name>]", summary: "Inspect rolling-window and lifetime token and cost accounting.", category: "inspect", settingsSection: "service" },
+    { name: "models", usage: "/models [search] [--provider <id>] [--sort <order>] [--min-cost <usd>] [--max-cost <usd>] [--all] [--offset <n>] [--limit <n>]", summary: "Search the bounded model catalog.", category: "inspect", settingsSection: "models" },
+    { name: "workspaces", usage: "/workspaces", summary: "List daemon workspaces (--archived includes archived).", category: "inspect" },
+    { name: "sessions", usage: "/sessions", summary: "List this workspace's sessions as a tree, each with its state (--archived includes archived).", category: "inspect" },
+    { name: "actors", usage: "/actors [list|set|remove|policy] [options]", summary: "List or manage the workspace actor roster and admission policy.", category: "inspect", settingsSection: "actors" },
+    { name: "config", usage: "/config [--scope session|workspace|service] [list|get|set|unset] [KEY] [VALUE]", summary: "Inspect or update session, workspace, or service configuration.", category: "policy", settingsSection: "env" },
+    { name: "read", usage: "/read <uri|path|L/T/S> [--channel <name>] [--offset <n>]", summary: "Read a workspace URI, project file, or log row at zero tokens.", category: "inspect" },
+    { name: "find", usage: "/find <uri-glob|path> [pattern] [--pattern <pat>] [--limit <n>]", summary: "Search workspace URIs or project files at zero tokens.", category: "inspect" },
+    { name: "loops", usage: "/loops", summary: "List this session's loops: each one's number and opening line.", category: "inspect" },
+    { name: "loop", usage: "/loop [n]", summary: "Print loop n whole, or the current loop.", category: "inspect" },
+    { name: "model", usage: "/model [selector] [effort]", summary: "Inspect or select this session's durable model, and its effort with it.", category: "policy", settingsSection: "session" },
+    { name: "child", usage: "/child [selector|inherit]", summary: "Inspect or select the inherited child model.", category: "policy", settingsSection: "session" },
+    { name: "effort", usage: "/effort [policy]", summary: "Inspect or select reasoning effort.", category: "policy", settingsSection: "session" },
+    { name: "persona", usage: "/persona [name|none]", summary: "Inspect, select, or clear this session's persona role.", category: "policy", settingsSection: "session" },
+    { name: "mode", usage: "/mode [review|accept|reject]", summary: "Inspect or select this session's proposal review mode.", category: "policy", settingsSection: "session" },
+    { name: "yolo", usage: "/yolo", summary: "Toggle proposal auto-accept (Shift-Tab).", category: "policy" },
+    { name: "theme", usage: "/theme [auto|dark|light]", summary: "Inspect or select the terminal color theme.", category: "policy", clientOnly: "term" },
+    { name: "workspace", usage: "/workspace [name|create|archive|unarchive]", summary: "Open, create, archive, or restore a workspace.", category: "workspace", settingsSection: "workspace" },
+    { name: "rename", usage: "/rename <name>", summary: "Rename this workspace's mutable handle.", category: "workspace", settingsSection: "workspace" },
+    { name: "share", usage: "/share [folder] [--format sqlite|digest-tar]", summary: "Write a workspace share bundle for a bug report.", category: "workspace" },
+    { name: "rewind", usage: "/rewind <cursor>", summary: "Rewind the bound session's history and file mutations to a cursor.", category: "workspace" },
+    { name: "session", usage: "/session [name|archive|unarchive|title]", summary: "Show, switch, create, archive, restore, or title a session.", category: "workspace", settingsSection: "session" },
+    { name: "title", usage: "/title <title>", summary: "Set or update this session's human-readable title.", category: "workspace", settingsSection: "session" },
+    { name: "fork", usage: "/fork [name]", summary: "Fork this session into a child that keeps its history, and go there.", category: "workspace" },
+    { name: "parent", usage: "/parent", summary: "Hop to the bound session's parent (Alt-h).", category: "workspace" },
+    { name: "enter", usage: "/enter", summary: "Hop into the bound session's newest child (Alt-l).", category: "workspace" },
+    { name: "older", usage: "/older", summary: "Hop to the next older sibling session, wrapping (Alt-j).", category: "workspace" },
+    { name: "newer", usage: "/newer", summary: "Hop to the next newer sibling session, wrapping (Alt-k).", category: "workspace" },
+    { name: "mcp", usage: "/mcp [--scope workspace|service] [subcommand]", summary: "List or manage MCP servers.", category: "functionality", settingsSection: "mcp" },
+    { name: "skills", usage: "/skills [--scope workspace|service] [subcommand]", summary: "List or manage Agent Skills.", category: "functionality", settingsSection: "skills" },
+    { name: "members", usage: "/members [subcommand]", summary: "List or manage file members.", category: "functionality", settingsSection: "members" },
+    { name: "env", usage: "/env [--scope session|workspace|service] [subcommand]", summary: "Manage session, workspace, or service environment defaults.", category: "functionality", settingsSection: "env" },
+    { name: "schedule", usage: "/schedule [subcommand]", summary: "List or manage schedules and macros.", category: "functionality", settingsSection: "schedule" },
+    { name: "personas", usage: "/personas [--scope workspace|service] [subcommand]", summary: "List or manage persona roles.", category: "functionality", settingsSection: "personas" },
+    { name: "copy", usage: "/copy [code]", summary: "Copy the last delivered reply or fenced code block to the clipboard.", category: "compose" },
+    { name: "import", usage: "/import <path>", summary: "Insert a local file into the composer.", category: "compose", clientOnly: "term" },
+    { name: "script", usage: "/script <path>", summary: "Submit MCP expressions through op.exec.", category: "compose", clientOnly: "term" },
+    { name: "editor", usage: "/editor", summary: "Compose the current value in $EDITOR.", category: "compose", clientOnly: "term" },
+    { name: "review", usage: "/review", summary: "Inspect pending proposals or questions.", category: "review" },
+    { name: "approve", usage: "/approve [@<id>] [optionId]", summary: "Approve the identified proposal or gate.", category: "review" },
+    { name: "accept", usage: "/accept [@<id>] [optionId]", summary: "Accept the identified proposal or gate.", category: "review" },
+    { name: "reject", usage: "/reject [@<id>] [optionId]", summary: "Reject the identified proposal or gate.", category: "review" },
+    { name: "cancel", usage: "/cancel [@<id>]", summary: "Cancel the identified proposal or question.", category: "review" },
+    { name: "edit", usage: "/edit [@<id>] <body...>", summary: "Edit and accept the identified proposal.", category: "review" },
+    { name: "answer", usage: "/answer [@<id>] <json>", summary: "Answer the identified elicitation or question.", category: "review" },
+    { name: "login", usage: "/login", summary: "Sign in to the daemon through the browser and keep the grant.", category: "session", clientOnly: "term" },
+    { name: "logout", usage: "/logout", summary: "Forget the stored token for this daemon.", category: "session" },
+    { name: "learn", usage: "/learn [--scope project|plurnk] [instructions]", summary: "Distill reusable workflow from this session into a SKILL.md.", category: "compose" },
+    { name: "stop", usage: "/stop", summary: "Cancel the running loop.", category: "session" },
+    { name: "quit", usage: "/quit", summary: "Exit the interactive client.", category: "session", clientOnly: "term" },
 ]);
 
 export const FAMILY_SUBCOMMANDS_BY_FAMILY: Readonly<Record<string, readonly FamilySubcommandSpec[]>> = Object.freeze({
@@ -259,7 +302,9 @@ export interface InteractiveCompletionSnapshot {
     readonly mcpTools?: Readonly<Record<string, readonly string[]>>;
     readonly actorIds?: readonly string[];
     readonly sessionNames?: readonly string[];
+    readonly archivedSessionNames?: readonly string[];
     readonly workspaceNames?: readonly string[];
+    readonly archivedWorkspaceNames?: readonly string[];
     readonly pendingGateIds?: readonly string[];
     readonly loopSequences?: readonly string[];
     readonly skills?: readonly { readonly name: string; readonly description?: string }[];
@@ -653,14 +698,116 @@ export const completeInteractiveCommand = (
         return filterPrefix(snapshot.loopSequences ?? [], loopMatch[1], () => "loop");
     }
 
+    const copyMatch = /^\/copy\s+([-\w]*)$/u.exec(line);
+    if (copyMatch !== null) {
+        return filterPrefix(["code"], copyMatch[1], () => "copy the most recent fenced code block");
+    }
+
+    const usageWorkspaceMatch = /^\/usage(?:\s+.*)?\s+--workspace(?:\s+|=)(\S*)$/u.exec(line);
+    if (usageWorkspaceMatch !== null) {
+        return filterPrefix(snapshot.workspaceNames ?? [], usageWorkspaceMatch[1], () => "workspace", () => true);
+    }
+
+    const usageFlagMatch = /^\/usage(?:\s+.*)?\s+(--[-\w]*)$/u.exec(line);
+    if (usageFlagMatch !== null) {
+        const descByFlag = new Map(USAGE_FLAGS.map((f) => [f.value, f.description]));
+        return filterPrefix(
+            USAGE_FLAGS.map((f) => f.value),
+            usageFlagMatch[1],
+            (v) => descByFlag.get(v) ?? "usage option",
+            () => true,
+        );
+    }
+
+    const shareFormatMatch = /^\/share(?:\s+.*)?\s+--format(?:\s+|=)([-\w]*)$/u.exec(line);
+    if (shareFormatMatch !== null) {
+        return filterPrefix(SHARE_FORMAT_VALUES, shareFormatMatch[1], () => "share bundle format");
+    }
+
+    const shareFlagMatch = /^\/share(?:\s+.*)?\s+(--[-\w]*)$/u.exec(line);
+    if (shareFlagMatch !== null) {
+        return filterPrefix(["--format"], shareFlagMatch[1], () => "share bundle format (sqlite or digest-tar)", () => true);
+    }
+
+    const sessionsArchivedValMatch = /^\/sessions\s+--archived(?:\s+|=)([-\w]*)$/u.exec(line);
+    if (sessionsArchivedValMatch !== null) {
+        return filterPrefix(["include", "only"], sessionsArchivedValMatch[1], () => "archived session filter");
+    }
+
+    const sessionsFlagMatch = /^\/sessions\s+(--[-\w]*)$/u.exec(line);
+    if (sessionsFlagMatch !== null) {
+        return filterPrefix(["--archived"], sessionsFlagMatch[1], () => "include or filter archived sessions");
+    }
+
+    const workspacesFlagMatch = /^\/workspaces\s+(--[-\w]*)$/u.exec(line);
+    if (workspacesFlagMatch !== null) {
+        return filterPrefix(["--archived"], workspacesFlagMatch[1], () => "include archived workspaces");
+    }
+
+    const sessionLifecycleTargetMatch = /^\/session\s+(archive|unarchive|title)\s+(\S*)$/u.exec(line);
+    if (sessionLifecycleTargetMatch !== null) {
+        const sub = sessionLifecycleTargetMatch[1];
+        const candidates =
+            sub === "unarchive"
+                ? (snapshot.archivedSessionNames ?? snapshot.sessionNames ?? [])
+                : (snapshot.sessionNames ?? []);
+        return filterPrefix(
+            candidates,
+            sessionLifecycleTargetMatch[2],
+            () => "session",
+            () => sub === "title",
+        );
+    }
+
     const sessionMatch = /^\/session\s+(\S*)$/u.exec(line);
     if (sessionMatch !== null) {
-        return filterPrefix(snapshot.sessionNames ?? [], sessionMatch[1], () => "session");
+        const subDesc = new Map(SESSION_LIFECYCLE_SUBCOMMANDS.map((s) => [s.value, s.description]));
+        const subValues = SESSION_LIFECYCLE_SUBCOMMANDS.map((s) => s.value);
+        const sessions = (snapshot.sessionNames ?? []).filter((name) => !subDesc.has(name));
+        return filterPrefix(
+            [...subValues, ...sessions],
+            sessionMatch[1],
+            (v) => subDesc.get(v) ?? "session",
+            (v) => subDesc.has(v),
+        );
+    }
+
+    const workspaceCreateFlagMatch = /^\/workspace\s+create\s+\S+(?:\s+.*)?\s+(--[-\w]*)$/u.exec(line);
+    if (workspaceCreateFlagMatch !== null) {
+        return filterPrefix(
+            ["--project-root", "--no-project-root"],
+            workspaceCreateFlagMatch[1],
+            (v) => (v === "--no-project-root" ? "create a headless workspace" : "bind workspace to folder path"),
+            (v) => v === "--project-root",
+        );
+    }
+
+    const workspaceLifecycleTargetMatch = /^\/workspace\s+(archive|unarchive)\s+(\S*)$/u.exec(line);
+    if (workspaceLifecycleTargetMatch !== null) {
+        const sub = workspaceLifecycleTargetMatch[1];
+        const candidates =
+            sub === "unarchive"
+                ? (snapshot.archivedWorkspaceNames ?? snapshot.workspaceNames ?? [])
+                : (snapshot.workspaceNames ?? []);
+        return filterPrefix(candidates, workspaceLifecycleTargetMatch[2], () => "workspace");
     }
 
     const workspaceMatch = /^\/workspace\s+(\S*)$/u.exec(line);
     if (workspaceMatch !== null) {
-        return filterPrefix(snapshot.workspaceNames ?? [], workspaceMatch[1], () => "workspace");
+        const subDesc = new Map(WORKSPACE_LIFECYCLE_SUBCOMMANDS.map((s) => [s.value, s.description]));
+        const subValues = WORKSPACE_LIFECYCLE_SUBCOMMANDS.map((s) => s.value);
+        const workspaces = (snapshot.workspaceNames ?? []).filter((name) => !subDesc.has(name));
+        return filterPrefix(
+            [...subValues, ...workspaces],
+            workspaceMatch[1],
+            (v) => subDesc.get(v) ?? "workspace",
+            (v) => subDesc.has(v),
+        );
+    }
+
+    const modelsSortMatch = /^\/models(?:\s+.*)?\s+--sort(?:\s+|=)([-\w]*)$/u.exec(line);
+    if (modelsSortMatch !== null) {
+        return filterPrefix(MODELS_SORT_VALUES, modelsSortMatch[1], () => "model catalog sort order", () => true);
     }
 
     const modelsFlagMatch = /^\/models(?:\s+.*)?\s+(--[-\w]*)$/u.exec(line);
@@ -823,7 +970,6 @@ export type ComposerInputClassification =
     | { readonly kind: "empty" }
     | { readonly kind: "help" }
     | { readonly kind: "review"; readonly text: string }
-    | { readonly kind: "continue"; readonly text: string }
     | { readonly kind: "literal"; readonly text: string }
     | { readonly kind: "literal-empty" }
     | { readonly kind: "statement"; readonly text: string }
@@ -923,7 +1069,7 @@ export const extractDirectMcpExpression = (
 
 /**
  * {§client-composer-sigils} Classifies raw interactive composer input into canonical sigil and command forms
- * (`?`, `? <text>`, `... [text]`, `: <literal>`, `! <cmd>`, ```` ```mcp ```` / `[await ]<server>.<tool>(`, `/<cmd>`, or `prompt`).
+ * (`?`, `? <text>`, `: <literal>`, `! <cmd>`, `!! <cmd>`, ```` ```mcp ```` / `[await ]<server>.<tool>(`, `/<cmd>`, or `prompt`).
  */
 export const classifyComposerInput = (
     raw: string,
@@ -940,9 +1086,6 @@ export const classifyComposerInput = (
     if (trimmed === "?") return { kind: "help" };
     if (/^\?\s+/u.test(trimmed)) {
         return { kind: "review", text: trimmed.slice(1).trim() };
-    }
-    if (trimmed === "..." || /^\.\.\.\s+/u.test(trimmed)) {
-        return { kind: "continue", text: trimmed.slice(3).trim() };
     }
     if (trimmed.startsWith("!!")) {
         const command = trimmed.slice(2).trim();
@@ -1029,4 +1172,230 @@ export const formatVersionReport = (input: VersionReportInput): string => {
             ? input.daemonVersion.trim()
             : "disconnected";
     return `${input.clientName} ${input.clientVersion} · ${daemonName} ${daemonVersion}`;
+};
+
+export const EXTENSIONLESS_ROOT_FILENAMES: ReadonlySet<string> = new Set([
+    "Makefile",
+    "GNUmakefile",
+    "makefile",
+    "Dockerfile",
+    "Containerfile",
+    "Justfile",
+    "Procfile",
+    "Vagrantfile",
+    "Gemfile",
+    "Rakefile",
+    "Brewfile",
+    "Earthfile",
+    "Tiltfile",
+    "Caddyfile",
+    "Taskfile",
+    "Snakefile",
+    "Jenkinsfile",
+    "LICENSE",
+    "LICENCE",
+    "COPYING",
+    "NOTICE",
+    "PATENTS",
+    "README",
+    "CHANGELOG",
+    "CHANGES",
+    "HISTORY",
+    "NEWS",
+    "CONTRIBUTING",
+    "CODEOWNERS",
+    "AUTHORS",
+    "CONTRIBUTORS",
+    "MAINTAINERS",
+    "SECURITY",
+    "SUPPORT",
+    "GOVERNANCE",
+    "ARCHITECTURE",
+    "BUILD",
+    "WORKSPACE",
+    "OWNERS",
+    "VERSION",
+    "MANIFEST",
+]);
+
+export interface ExtractOpenPathsOptions {
+    readonly fileExists?: (relativePath: string) => boolean;
+}
+
+/**
+ * {§client-composer-sigils} Extracts safe workspace-relative `@<path>` tokens from prompt text
+ * without `..` traversal or email/actor-handle collisions, returning `[]` on folderless workspaces.
+ */
+export const extractOpenPaths = (
+    promptText: string,
+    projectRoot?: string | null,
+    options?: ExtractOpenPathsOptions,
+): string[] => {
+    if (projectRoot === null || projectRoot === "") return [];
+    if (projectRoot === undefined && options?.fileExists === undefined) return [];
+    const seen = new Set<string>();
+    const paths: string[] = [];
+    for (const match of promptText.matchAll(/(?<=^|[\s([{"'])@([^\s"']+)/gu)) {
+        const raw = (match[1] ?? "").replace(/[.,;:!?)\]}]+$/u, "");
+        if (raw.length === 0 || raw.startsWith("/") || raw.includes(":") || raw.includes("\\")) continue;
+        const segments = raw.split("/");
+        if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) continue;
+        if (options?.fileExists !== undefined) {
+            if (!options.fileExists(raw)) continue;
+        } else {
+            const hasSubpath = raw.includes("/");
+            const isDotfileOrExtended =
+                (raw.startsWith(".") && raw.length > 1) || /\.[A-Za-z0-9_-]+$/u.test(raw);
+            if (!hasSubpath && !isDotfileOrExtended && !EXTENSIONLESS_ROOT_FILENAMES.has(raw)) {
+                continue;
+            }
+        }
+        if (!seen.has(raw)) {
+            seen.add(raw);
+            paths.push(raw);
+        }
+    }
+    return paths;
+};
+
+export interface ParsedCopyCommand {
+    readonly mode: "reply" | "code";
+    readonly index: number;
+}
+
+export interface ExtractedCodeBlock {
+    readonly language: string;
+    readonly code: string;
+}
+
+export interface ExtractedCopyTarget {
+    readonly kind: "reply" | "code";
+    readonly text: string;
+    readonly language?: string;
+}
+
+class CopyCommandUsageError extends Error {
+    readonly problem: ProblemDetails;
+
+    constructor(detail: string) {
+        super(detail);
+        this.name = "CopyCommandUsageError";
+        this.problem = Problems.create("client", "usage", 400, detail, { retryable: false });
+    }
+}
+
+/**
+ * {§client-interactive-commands} Parses `/copy [code [n]]` arguments (`mode: "reply" | "code"`, 1-based recency `index`).
+ */
+export const parseCopyArgs = (args: readonly string[]): ParsedCopyCommand => {
+    const filtered = args.filter((tok) => tok.length > 0);
+    if (filtered.length === 0) {
+        return { mode: "reply", index: 1 };
+    }
+    const head = (filtered[0] ?? "").toLowerCase();
+    if (head !== "code" || filtered.length > 2) {
+        throw new CopyCommandUsageError("Usage: /copy [code [n]]");
+    }
+    if (filtered.length === 1) {
+        return { mode: "code", index: 1 };
+    }
+    const rawIdx = filtered[1] ?? "";
+    if (!/^[1-9]\d*$/u.test(rawIdx)) {
+        throw new CopyCommandUsageError("Usage: /copy [code [n]] (n must be a positive integer)");
+    }
+    const index = Number.parseInt(rawIdx, 10);
+    if (!Number.isSafeInteger(index) || index < 1) {
+        throw new CopyCommandUsageError("Usage: /copy [code [n]] (n must be a positive integer)");
+    }
+    return { mode: "code", index };
+};
+
+/**
+ * {§client-interactive-commands} Extracts CommonMark fenced code blocks (backtick or tilde fences,
+ * honoring nested shorter fences) in document order.
+ */
+export const extractFencedCodeBlocks = (markdown: string): readonly ExtractedCodeBlock[] => {
+    if (markdown.length === 0) return [];
+    const lines = markdown.replace(/\r\n?/gu, "\n").split("\n");
+    const blocks: ExtractedCodeBlock[] = [];
+    let openChar: "`" | "~" | null = null;
+    let openLen = 0;
+    let openLang = "";
+    let buf: string[] = [];
+
+    for (const line of lines) {
+        if (openChar === null) {
+            const m = /^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)$/u.exec(line);
+            if (m !== null) {
+                const fence = m[1] ?? "```";
+                const info = (m[2] ?? "").trim();
+                if (fence[0] === "`" && info.includes("`")) continue;
+                openChar = fence[0] === "~" ? "~" : "`";
+                openLen = fence.length;
+                openLang = info.split(/\s+/u, 1)[0] ?? "";
+                buf = [];
+            }
+        } else {
+            const closeRe = new RegExp(`^[ ]{0,3}${openChar}{${String(openLen)},}[ \\t]*$`, "u");
+            if (closeRe.test(line)) {
+                blocks.push({ language: openLang, code: buf.join("\n") });
+                openChar = null;
+                openLen = 0;
+                openLang = "";
+                buf = [];
+            } else {
+                buf.push(line);
+            }
+        }
+    }
+
+    if (openChar !== null && buf.length > 0) {
+        blocks.push({ language: openLang, code: buf.join("\n") });
+    }
+
+    return blocks;
+};
+
+/**
+ * {§client-interactive-commands} Extracts the latest (or `index`-th most recent, 1-based) delivered
+ * assistant reply or fenced code block from chronological `replies` (oldest first).
+ */
+export const extractCopyTarget = (
+    replies: readonly string[],
+    options?: { readonly mode?: "reply" | "code"; readonly index?: number },
+): ExtractedCopyTarget | null => {
+    const mode = options?.mode ?? "reply";
+    const targetIndex = options?.index ?? 1;
+    if (!Number.isSafeInteger(targetIndex) || targetIndex < 1) return null;
+
+    if (mode === "reply") {
+        let seen = 0;
+        for (let i = replies.length - 1; i >= 0; i -= 1) {
+            const candidate = (replies[i] ?? "").replace(/\r?\n$/u, "");
+            if (candidate.trim().length === 0) continue;
+            seen += 1;
+            if (seen === targetIndex) {
+                return { kind: "reply", text: candidate };
+            }
+        }
+        return null;
+    }
+
+    let seenBlocks = 0;
+    for (let i = replies.length - 1; i >= 0; i -= 1) {
+        const blocks = extractFencedCodeBlocks(replies[i] ?? "");
+        for (let j = blocks.length - 1; j >= 0; j -= 1) {
+            const block = blocks[j];
+            if (block === undefined) continue;
+            seenBlocks += 1;
+            if (seenBlocks === targetIndex) {
+                return {
+                    kind: "code",
+                    text: block.code,
+                    ...(block.language.length > 0 ? { language: block.language } : {}),
+                };
+            }
+        }
+    }
+    return null;
 };

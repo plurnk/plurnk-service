@@ -1,7 +1,8 @@
-// {§provider-request-accounting} {§contract-representations}
-// Runtime-neutral JSON Schema field and choice extraction for form-mode client elicitations.
+// {§provider-request-accounting} {§contract-representations} {§client-interactive-commands}
+// Runtime-neutral JSON Schema field and choice extraction, single-gate selection, and `/answer`
+// schema-keyed payload coercion for client permission and elicitation gates.
 
-import { isRecord } from "@plurnk/plurnk-contracts";
+import { Problems, isRecord, type ProblemDetails } from "@plurnk/plurnk-contracts";
 
 export interface SchemaChoiceOption {
     readonly value: string | number | boolean;
@@ -211,4 +212,223 @@ export const parseElicitationSchema = (schema: unknown): ParsedElicitationSchema
     }
 
     return { fields };
+};
+
+export interface PendingGateCandidate {
+    readonly id: string;
+    readonly kind?: "permission" | "elicitation";
+    readonly method?: string;
+}
+
+export interface SelectPendingGateOptions {
+    readonly expectedKind?: "permission" | "elicitation";
+}
+
+class GateSelectionError extends Error {
+    readonly problem: ProblemDetails;
+
+    constructor(code: "usage" | "gate-not-found", status: 400 | 404, title: string, detail: string) {
+        super(detail);
+        this.name = "GateSelectionError";
+        this.problem = Problems.create("client", code, status, detail, { retryable: false }, { title });
+    }
+}
+
+const resolveGateKind = (gate: PendingGateCandidate): "permission" | "elicitation" | undefined => {
+    if (gate.kind === "permission" || gate.kind === "elicitation") return gate.kind;
+    if (gate.method === "session/request_permission") return "permission";
+    if (gate.method === "elicitation/create") return "elicitation";
+    return undefined;
+};
+
+/**
+ * {§client-interactive-commands} Resolves a pending permission or elicitation gate from an explicit `@<id>`
+ * token or automatically selects the sole pending gate when `@<id>` is omitted.
+ */
+export const selectPendingGate = <T extends PendingGateCandidate>(
+    gates: readonly T[],
+    rawTarget: string | undefined,
+    commandName: string,
+    options?: SelectPendingGateOptions,
+): T => {
+    const expectedKind = options?.expectedKind;
+    if (rawTarget !== undefined && rawTarget.startsWith("@")) {
+        if (rawTarget.length < 2) {
+            throw new GateSelectionError(
+                "usage",
+                400,
+                "Missing gate identifier",
+                `Specify @<id> for /${commandName}; inspect pending gates with /review.`,
+            );
+        }
+        const id = rawTarget.slice(1);
+        const exact = gates.find((g) => g.id === id);
+        if (exact === undefined) {
+            throw new GateSelectionError(
+                "gate-not-found",
+                404,
+                "Gate not found",
+                `No pending gate with id @${id}.`,
+            );
+        }
+        const kind = resolveGateKind(exact);
+        if (expectedKind !== undefined && kind !== undefined && kind !== expectedKind) {
+            const label = expectedKind === "elicitation" ? "an elicitation" : "a permission";
+            throw new GateSelectionError(
+                "usage",
+                400,
+                "Incompatible gate kind",
+                `Gate @${id} is not ${label} gate.`,
+            );
+        }
+        return exact;
+    }
+
+    if (gates.length === 0) {
+        throw new GateSelectionError("gate-not-found", 404, "No pending gates", "No pending gates.");
+    }
+
+    const matching =
+        expectedKind === undefined
+            ? gates
+            : gates.filter((g) => {
+                  const kind = resolveGateKind(g);
+                  return kind === undefined || kind === expectedKind;
+              });
+
+    if (matching.length === 0) {
+        const label = expectedKind === "elicitation" ? "elicitation" : "permission";
+        throw new GateSelectionError(
+            "gate-not-found",
+            404,
+            "Gate not found",
+            `No pending ${label} gates; inspect pending gates with /review.`,
+        );
+    }
+
+    if (matching.length === 1 && matching[0] !== undefined) {
+        return matching[0];
+    }
+
+    throw new GateSelectionError(
+        "usage",
+        400,
+        "Ambiguous gate target",
+        `Specify @<id> for /${commandName}; inspect pending gates with /review.`,
+    );
+};
+
+const matchChoiceToken = (
+    rawToken: string,
+    choices: readonly SchemaChoiceOption[],
+): string | number | boolean | undefined => {
+    const exact = choices.find((c) => String(c.value) === rawToken);
+    if (exact !== undefined) return exact.value;
+
+    if (/^[1-9]\d*$/u.test(rawToken)) {
+        const ordinal = Number.parseInt(rawToken, 10);
+        if (ordinal >= 1 && ordinal <= choices.length) {
+            return choices[ordinal - 1]?.value;
+        }
+    }
+
+    const lower = rawToken.toLowerCase();
+    const caseMatches = choices.filter((c) => {
+        const labelHead = c.label.split(" — ", 1)[0] ?? c.label;
+        return String(c.value).toLowerCase() === lower || labelHead.toLowerCase() === lower;
+    });
+    return caseMatches.length === 1 ? caseMatches[0]?.value : undefined;
+};
+
+/**
+ * {§client-interactive-commands} Coerces a raw `/answer` payload into an `elicitation/create` content object,
+ * preserving JSON objects verbatim and binding plain-text or scalar answers to the schema's single field key
+ * and scalar/choice type when `requestedSchema` declares a single property.
+ */
+export const coerceElicitationAnswer = (
+    rawPayload: string,
+    requestedSchema?: unknown,
+): Record<string, unknown> => {
+    const trimmed = rawPayload.trim();
+    if (trimmed.length === 0) return {};
+
+    let hasParsedJson = false;
+    let parsedJson: unknown;
+    try {
+        parsedJson = JSON.parse(trimmed);
+        hasParsedJson = true;
+    } catch {
+        hasParsedJson = false;
+    }
+
+    if (hasParsedJson && isRecord(parsedJson)) {
+        return parsedJson;
+    }
+
+    const parsedSchema = parseElicitationSchema(requestedSchema);
+    const singleField =
+        parsedSchema !== null && parsedSchema.fields.length === 1 ? parsedSchema.fields[0] : undefined;
+
+    if (singleField !== undefined) {
+        const { name, kind, choices } = singleField;
+        if (kind === "boolean") {
+            const lower = trimmed.toLowerCase();
+            if (lower === "true" || lower === "yes" || lower === "y" || lower === "1") {
+                return { [name]: true };
+            }
+            if (lower === "false" || lower === "no" || lower === "n" || lower === "0") {
+                return { [name]: false };
+            }
+            return { [name]: hasParsedJson ? parsedJson : trimmed };
+        }
+        if (kind === "integer") {
+            if (/^[+-]?\d+$/u.test(trimmed)) {
+                const intVal = Number.parseInt(trimmed, 10);
+                if (Number.isSafeInteger(intVal)) return { [name]: intVal };
+            }
+            return { [name]: hasParsedJson ? parsedJson : trimmed };
+        }
+        if (kind === "number") {
+            const numVal = Number(trimmed);
+            if (Number.isFinite(numVal)) {
+                return { [name]: numVal };
+            }
+            return { [name]: hasParsedJson ? parsedJson : trimmed };
+        }
+        if (kind === "single-select" && choices !== undefined && choices.length > 0) {
+            if (hasParsedJson) {
+                const direct = choices.find((c) => c.value === parsedJson);
+                if (direct !== undefined) return { [name]: direct.value };
+            }
+            const token = hasParsedJson && typeof parsedJson === "string" ? parsedJson : trimmed;
+            const matched = matchChoiceToken(token, choices);
+            return { [name]: matched !== undefined ? matched : (hasParsedJson ? parsedJson : trimmed) };
+        }
+        if (kind === "multi-select") {
+            const rawItems =
+                hasParsedJson && Array.isArray(parsedJson)
+                    ? parsedJson.map((item) => String(item).trim()).filter((s) => s.length > 0)
+                    : trimmed
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter((s) => s.length > 0);
+            const coerced =
+                choices !== undefined && choices.length > 0
+                    ? rawItems.map((tok) => matchChoiceToken(tok, choices) ?? tok)
+                    : rawItems;
+            return { [name]: coerced };
+        }
+        if (kind === "string") {
+            return {
+                [name]: hasParsedJson && typeof parsedJson === "string" ? parsedJson : trimmed,
+            };
+        }
+    }
+
+    const rawProps =
+        isRecord(requestedSchema) && isRecord(requestedSchema.properties)
+            ? Object.keys(requestedSchema.properties)
+            : [];
+    const fallbackKey = rawProps.length === 1 && rawProps[0] !== undefined ? rawProps[0] : "answer";
+    return { [fallbackKey]: hasParsedJson ? parsedJson : trimmed };
 };
