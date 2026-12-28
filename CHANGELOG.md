@@ -8,6 +8,16 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.8.0 — 2026-12-28
+
+Features:
+
+- client-kit: erase ... sigil and add shared v14 parity contracts (#1826, #1828, #1829)
+
+Fixes:
+
+- client-kit: keep InteractiveCommandSpec.category optional for client compat (#1829)
+
 ## 14.7.1 — 2026-12-28
 
 Fixes:
