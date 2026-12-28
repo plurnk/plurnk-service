@@ -920,7 +920,8 @@ test("{§db-durability}: daemon startup uses the same connection policy as migra
         NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${PRELOAD}`,
         PLURNK_SERVICE_SQLITE_SYNCHRONOUS: "FULL",
     });
-    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.code, 0, `signal=${result.signal}\n${result.stderr}`);
+    assert.equal(result.signal, null, result.stderr);
     assert.deepEqual(witness(result.stderr).writer, { synchronous: 2, journal_mode: "wal" });
     const invalid = await launch({ PLURNK_SERVICE_SQLITE_SYNCHRONOUS: "BROKEN" });
     assert.equal(invalid.code, 1, invalid.stderr);
