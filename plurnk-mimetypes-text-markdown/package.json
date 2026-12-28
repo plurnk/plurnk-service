@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-mimetypes-text-markdown",
-    "version": "14.6.0",
+    "version": "14.7.0",
     "description": "text/markdown mimetype handler for plurnk-service.",
     "keywords": [
         "plurnk",
