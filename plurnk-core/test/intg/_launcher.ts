@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const BIN_PATH = resolve(here, "../../src/service.ts");
 const CONDITION_ARGS = process.execArgv.filter((arg) => arg.startsWith("--conditions"));
 
-export type Launch = { code: number | null; stderr: string; dbConnections: number | null };
+export type Launch = { code: number | null; signal: NodeJS.Signals | null; stderr: string; dbConnections: number | null };
 export type LaunchPaths = { dir: string; dbPath: string };
 
 export const launch = (
@@ -67,7 +67,7 @@ export const launch = (
             })().catch((error: unknown) => { child.kill("SIGKILL"); void finish(error as Error); });
         });
         child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-        child.once("exit", (code) => { void finish({ code, stderr, dbConnections }); });
+        child.once("exit", (code, signal) => { void finish({ code, signal, stderr, dbConnections }); });
         child.once("error", (error) => { void finish(error); });
     })().catch(rejectPromise);
 });

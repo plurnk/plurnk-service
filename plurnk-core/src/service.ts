@@ -581,9 +581,6 @@ export default class Service {
                 acpUrl = `http://${hostBracketed}:${acpAddr.port}/acp`;
                 healthUrl = `http://${hostBracketed}:${acpAddr.port}/health`;
             }
-            admitted = true;
-            await queueLockAnnotation(routeText);
-            process.stdout.write(`plurnk-service acp=${acpUrl} db=${JSON.stringify(dbPath)} route=${JSON.stringify(routeText)}\n`);
 
             let shuttingDown = false;
             let idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -676,6 +673,8 @@ export default class Service {
                 idleTimer.unref();
             };
 
+            // {§startup-admission}: arm SIGINT, SIGTERM, and SIGHUP before annotating the lock or
+            // printing the stdout readiness line so an immediate stop/reload signal never hits SIG_DFL.
             process.on("SIGHUP", () => {
                 void (async () => {
                     try {
@@ -687,10 +686,15 @@ export default class Service {
                     }
                 })();
             });
-
-            armIdleMonitor();
             process.on("SIGINT", shutdown);
             process.on("SIGTERM", shutdown);
+            armIdleMonitor();
+
+            admitted = true;
+            await queueLockAnnotation(routeText);
+            if (!shuttingDown) {
+                process.stdout.write(`plurnk-service acp=${acpUrl} db=${JSON.stringify(dbPath)} route=${JSON.stringify(routeText)}\n`);
+            }
         } catch (cause) {
             await teardown.fail(cause);
         }
