@@ -137,9 +137,6 @@ jobs:
             --conditions=plurnk-dev \
             --import=./test/setup.ts \
             --env-file-if-exists=.env.defaults \
-            --experimental-test-coverage \
-            --test-coverage-include-all \
-            '--test-coverage-include=src/**' \
             --test \
             --test-concurrency=4 \
             --test-timeout=30000 \
