@@ -8,6 +8,14 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.7.1 — 2026-12-28
+
+Fixes:
+
+- entries: resolve wire download MIME via mimetypeForExtension and relock audio (#1825)
+- packet: bound kind=event arrivals with BodyPreview and meta.event (#1824)
+- core: arm SIGINT/SIGTERM/SIGHUP before advertising readiness banner (#1823)
+
 ## 14.7.0 — 2026-12-28
 
 Features:
