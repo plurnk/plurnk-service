@@ -629,16 +629,32 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 .map((n) => n.data.kind);
             assert.deepEqual(settledKinds, ["proposal", "interaction"]);
 
-            // Workspace stream received only `workspaceId` events (never `otherWorkspaceId`).
+            // Workspace stream received only `workspaceId` events (never `otherWorkspaceId`), plus universal `service/hibernating`.
             assert.ok(wsStream.notifications.length > 0);
-            assert.ok(wsStream.notifications.every((n) => n.workspaceId === workspaceId));
+            assert.ok(
+                wsStream.notifications.every(
+                    (n) => n.workspaceId === workspaceId || n.event === "service/hibernating",
+                ),
+            );
+            assert.ok(
+                wsStream.notifications.some((n) => n.event === "service/hibernating"),
+                "workspace-scoped /notifications stream receives stream-closing service/hibernating",
+            );
             assert.equal(wsStream.frames[0]?.envelope.workspaceId, workspaceId);
 
             // Session stream received session-scoped events (including session-scoped functionality/changed,
             // titled, policy, proposal, interaction, gate-settled, session/replied, stream/concluded, notice/event,
-            // terminated, archived) and never workspace-only functionality/changed or other sessions.
+            // terminated, archived, plus universal service/hibernating) and never workspace-only functionality/changed or other sessions.
             assert.equal(mainSessionStream.frames[0]?.envelope.workspaceId, workspaceId);
             assert.equal(mainSessionStream.frames[0]?.envelope.sessionId, mainSessionId);
+            assert.ok(
+                mainSessionStream.notifications.some((n) => n.event === "service/hibernating"),
+                "session-scoped /notifications stream receives stream-closing service/hibernating",
+            );
+            assert.ok(
+                childSessionStream.notifications.some((n) => n.event === "service/hibernating"),
+                "child session-scoped /notifications stream receives stream-closing service/hibernating",
+            );
             assert.ok(
                 mainSessionStream.notifications.some(
                     (n) => n.event === "functionality/changed" && n.sessionId === mainSessionId,
@@ -1081,6 +1097,13 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 createOnly: true,
             });
 
+            const actorScheduleFilteredStream = await openSse(
+                t,
+                port,
+                `/${rootedWs}?event=schedule/changed&since=now&passive=1`,
+                { authorization: "Bearer actor-alice" },
+            );
+
             // Schedule changes: owned by Alice, assigned to Alice, and cross-actor (Bob/Carol).
             daemon.emitNotification(rootedWs, "schedule/changed", {
                 workspaceId: rootedWs,
@@ -1115,21 +1138,59 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             await daemon.deleteWorkspace({ workspaceId: tempWs });
             daemon.announceHibernating({
                 idleSince: "2026-12-21T00:00:00.000Z",
-                nextWakeAt: null,
+                nextWakeAt: "2026-12-21T03:00:00.000Z",
             });
 
-            await waitFor(
-                () => acpStream.notifications.filter((n) => n.event === "service/hibernating"),
-                (items) => items.length === 1,
-                { timeoutMs: 5_000 },
-            );
+            for (const s of [
+                acpStream,
+                sessionStream,
+                actorStream,
+                actorFilesStream,
+                filesRootedStream,
+                filesHeadlessStream,
+                headlessScopedStream,
+                actorScheduleFilteredStream,
+            ]) {
+                await waitFor(
+                    () => s.notifications.filter((n) => n.event === "service/hibernating"),
+                    (items) => items.length === 1,
+                    { timeoutMs: 5_000 },
+                );
+            }
 
-            // 1. acp principal saw all 25 DAEMON_NOTIFICATION_EVENTS.
+            // 1. acp principal saw all 25 DAEMON_NOTIFICATION_EVENTS with unredacted nextWakeAt.
             assert.deepEqual(
                 [...new Set(acpStream.notifications.map((n) => n.event))].toSorted(),
                 [...DAEMON_NOTIFICATION_EVENTS].toSorted(),
                 "acp principal receives all 25 DAEMON_NOTIFICATION_EVENTS",
             );
+            const acpHib = acpStream.notifications.find(
+                (n): n is Extract<DaemonNotification, { event: "service/hibernating" }> =>
+                    n.event === "service/hibernating",
+            );
+            assert.deepEqual(acpHib?.data, {
+                idleSince: "2026-12-21T00:00:00.000Z",
+                nextWakeAt: "2026-12-21T03:00:00.000Z",
+            });
+            for (const nonAdminStream of [
+                sessionStream,
+                actorStream,
+                actorFilesStream,
+                filesRootedStream,
+                filesHeadlessStream,
+                headlessScopedStream,
+                actorScheduleFilteredStream,
+            ]) {
+                const hib = nonAdminStream.notifications.find(
+                    (n): n is Extract<DaemonNotification, { event: "service/hibernating" }> =>
+                        n.event === "service/hibernating",
+                );
+                assert.deepEqual(
+                    hib?.data,
+                    { idleSince: "2026-12-21T00:00:00.000Z", nextWakeAt: null },
+                    "non-global-acp subscribers receive service/hibernating with nextWakeAt redacted to null",
+                );
+            }
 
             // 2. session + files:read principal receives workspace/entry-changed (rooted + headless) and all 3 schedule/changed frames.
             assert.equal(
@@ -1166,8 +1227,16 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                     "loop/interaction",
                     "loop/started",
                     "schedule/changed",
+                    "service/hibernating",
                     "session/replied",
                 ],
+            );
+            assert.deepEqual(
+                actorScheduleFilteredStream.notifications.map((n) =>
+                    n.event === "schedule/changed" ? `${n.event}:${n.data.alias}` : n.event,
+                ),
+                ["schedule/changed:alice-owned", "schedule/changed:alice-assigned", "service/hibernating"],
+                "scoped ?event=schedule/changed&passive=1 stream receives Alice's schedules plus stream-closing service/hibernating",
             );
             assert.equal(
                 actorStream.notifications.some(
@@ -1185,14 +1254,18 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 2,
             );
 
-            // 5. files:read:rooted-ws receives only rootedWs workspace, file-changed, and entry-changed events.
+            // 5. files:read:rooted-ws receives only rootedWs workspace, file-changed, and entry-changed events plus stream-closing service/hibernating.
             assert.deepEqual(
                 [...new Set(filesRootedStream.notifications.map((n) => n.event))].toSorted(),
-                ["workspace/created", "workspace/entry-changed", "workspace/file-changed"],
+                ["service/hibernating", "workspace/created", "workspace/entry-changed", "workspace/file-changed"],
             );
-            assert.ok(filesRootedStream.notifications.every((n) => n.workspaceId === rootedWs));
+            assert.ok(
+                filesRootedStream.notifications.every(
+                    (n) => n.workspaceId === rootedWs || n.event === "service/hibernating",
+                ),
+            );
 
-            // 6. files:read:headless-ws receives workspace/entry-changed on headlessWs (both /notifications and /notifications/headless-ws) without workspace/created leak!
+            // 6. files:read:headless-ws receives workspace/entry-changed on headlessWs plus stream-closing service/hibernating without workspace/created leak!
             assert.deepEqual(
                 filesHeadlessStream.notifications.map((n) => ({
                     event: n.event,
@@ -1205,11 +1278,16 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                         workspaceId: headlessWs,
                         target: "workspace:///headless-entry.md",
                     },
+                    {
+                        event: "service/hibernating",
+                        workspaceId: null,
+                        target: null,
+                    },
                 ],
             );
             assert.deepEqual(
                 headlessScopedStream.notifications.map((n) => n.event),
-                ["workspace/entry-changed"],
+                ["workspace/entry-changed", "service/hibernating"],
             );
         },
     );

@@ -1171,7 +1171,34 @@ export default class Scheduler {
         return { workspace, total };
     }
 
-    // {§schedule-residency} — active schedule deliveries and earliest armed wake instant.
+    #requiresUnattendedWake(armed: Armed): boolean {
+        if (armed.kind === "due" && hasExecutionPayload(armed.rule.definition)) {
+            return true;
+        }
+        const state = this.#ledgers.get(armed.workspaceId)?.get(armed.rule.alias);
+        if (armed.kind === "expiry" && state?.status === "done") {
+            return false;
+        }
+        const wsRules = this.#rules.get(armed.workspaceId);
+        if (wsRules === undefined || wsRules.size === 0) return false;
+        for (const [otherAlias, otherRule] of wsRules) {
+            if (otherAlias === armed.rule.alias) continue;
+            if (!hasExecutionPayload(otherRule.definition)) continue;
+            for (const raw of extractTriggerEvents(otherRule.definition.on)) {
+                const parsed = parseEventTrigger(raw);
+                if (
+                    parsed?.kind === "schedule-status"
+                    && parsed.state === "open"
+                    && matchesGlobSafe(armed.rule.alias, parsed.aliasGlob)
+                ) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // {§schedule-residency} — active schedule deliveries and earliest armed unattended execution wake instant.
     quiescence(): { readonly blockers: readonly string[]; readonly nextWakeAt: string | null } {
         const delivering =
             this.#runningAliases.size > 0
@@ -1180,7 +1207,7 @@ export default class Scheduler {
             || this.#streamWaiters.size > 0;
         let earliestDueMs: number | null = null;
         for (const armed of this.#armed.values()) {
-            if (armed.delivering) continue;
+            if (armed.delivering || !this.#requiresUnattendedWake(armed)) continue;
             if (earliestDueMs === null || armed.dueMs < earliestDueMs) {
                 earliestDueMs = armed.dueMs;
             }

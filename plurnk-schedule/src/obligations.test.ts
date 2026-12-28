@@ -1674,3 +1674,71 @@ test("{§schedule-ledger} {§schedule-triggers} overdue sticky+ephemeral VALUE=D
     await flush();
     assert.equal(h.defs.has("ephemeral-event-allday"), false, "event-triggered VALUE=DATE retired at midnight");
 });
+
+test("{§schedule-residency} quiescence().nextWakeAt excludes pure declarative rollover and completed ephemeral expiry timers while retaining executable due schedules and #open triggers (#1818)", async (t) => {
+    const h = await createHarness();
+    t.after(() => h.mod.stop());
+
+    // 1. Recurring daily pure declarative obligation stays armed in RAM while reporting nextWakeAt === null.
+    await h.upsert("daily-chore", {
+        rule: "DTSTART;VALUE=DATE:20261221\nRRULE:FREQ=DAILY",
+        title: "Practice piano",
+        owner: "session://tutor",
+        assignee: "acp://kid-leo",
+    });
+    assert.deepEqual(h.mod.functionality.scheduler.armed(1), ["daily-chore"]);
+    assert.deepEqual(h.mod.quiescence(), { blockers: [], nextWakeAt: null });
+
+    // 2. Sibling executable `#review` and `#done` triggers never fire on midnight rollover -> nextWakeAt remains null!
+    await h.upsert("celebrate-done", {
+        on: ["schedule:///rules/daily-*#review", "schedule:///rules/daily-*#done"],
+        run: [{ server: "plurnk", tool: "note", arguments: { text: "celebrate" } }],
+    });
+    assert.deepEqual(h.mod.quiescence(), { blockers: [], nextWakeAt: null });
+
+    // 3. Settled `done` `ephemeral: true` `VALUE=DATE` item waiting only on midnight cleanup -> nextWakeAt remains null!
+    await h.upsert("today-ephemeral", {
+        rule: "2026-12-21",
+        title: "One-off worksheet",
+        ephemeral: true,
+    });
+    await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "today-ephemeral", status: "done" },
+        { scope: "workspace", workspaceId: 1 },
+    );
+    await flush();
+    assert.ok(h.mod.functionality.scheduler.armed(1).includes("today-ephemeral"));
+    assert.deepEqual(h.mod.quiescence(), { blockers: [], nextWakeAt: null });
+
+    // 4. Sibling executable `#open` trigger matching `daily-*` DOES require an unattended midnight wake!
+    await h.upsert("morning-open-hook", {
+        on: "schedule:///rules/daily-*#open",
+        run: [{ server: "plurnk", tool: "note", arguments: { text: "opened" } }],
+    });
+    assert.equal(h.mod.quiescence().nextWakeAt, "2026-12-22T00:00:00.000Z");
+    await h.removeAlias("morning-open-hook");
+    assert.deepEqual(h.mod.quiescence(), { blockers: [], nextWakeAt: null });
+
+    // 5. Declarative obligation with explicit `on.due` hook requires an unattended wake.
+    await h.upsert("due-hook-task", {
+        rule: "2026-12-21T15:00:00Z",
+        title: "Timed checkpoint",
+        on: {
+            due: {
+                run: [{ server: "plurnk", tool: "note", arguments: { text: "due" } }],
+            },
+        },
+    });
+    assert.equal(h.mod.quiescence().nextWakeAt, "2026-12-21T15:00:00.000Z");
+    await h.removeAlias("due-hook-task");
+    assert.deepEqual(h.mod.quiescence(), { blockers: [], nextWakeAt: null });
+
+    // 6. Executable `prompt` schedule reports its nextWakeAt.
+    await h.upsert("hourly-digest", {
+        rule: "0 * * * *",
+        target: "session://tutor",
+        prompt: "Summarize progress.",
+    });
+    assert.equal(h.mod.quiescence().nextWakeAt, "2026-12-21T09:00:00.000Z");
+});

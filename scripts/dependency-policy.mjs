@@ -155,6 +155,47 @@ export const undeclaredWorkspaceImportViolations = (entries) => {
     return violations;
 };
 
+// {§acp-daemon-client} — runtime-neutral client SDK and client-kit sources/tests must exercise
+// the runtime's WHATWG globalThis.WebSocket rather than substituting Node's server-only `ws` package (#1818).
+const CLIENT_NATIVE_WS_FILE_RE =
+    /^(?:plurnk-client-kit\/|plurnk-acp\/src\/(?:client(?:-gates)?|PlurnkAcpClient|PlurnkActorSession)(?:\.test)?\.ts$|plurnk-acp\/test\/intg\/runtime-client-sdk\.test\.ts$)/u;
+export const clientNativeWebSocketViolations = (files) => {
+    const violations = [];
+    for (const { name, content } of files) {
+        const normalized = name.replaceAll("\\", "/");
+        if (!CLIENT_NATIVE_WS_FILE_RE.test(normalized)) continue;
+        const stripped = stripComments(content);
+        if (/(?:from|import)\s*\(?\s*["']ws(?:\/[^"']*)?["']/u.test(stripped)) {
+            violations.push(
+                `${normalized}: imports 'ws'; client SDK and client-kit code and tests must use runtime globalThis.WebSocket ({§acp-daemon-client})`,
+            );
+        }
+    }
+    return violations;
+};
+
+const readClientNativeWebSocketTargets = async () => {
+    const targets = [];
+    const collectDir = async (dir) => {
+        const entries = await fs.readdir(dir, { recursive: true }).catch((error) => {
+            if (error?.code === "ENOENT") return [];
+            throw error;
+        });
+        for (const rel of entries.toSorted()) {
+            if (!/\.(?:ts|mts|js|mjs)$/u.test(rel)) continue;
+            const full = path.join(dir, rel).replaceAll("\\", "/");
+            if (!CLIENT_NATIVE_WS_FILE_RE.test(full)) continue;
+            targets.push({ name: full, content: await fs.readFile(full, "utf8") });
+        }
+    };
+    await Promise.all([
+        collectDir("plurnk-client-kit"),
+        collectDir("plurnk-acp/src"),
+        collectDir("plurnk-acp/test/intg"),
+    ]);
+    return targets;
+};
+
 const readShippedWorkspaceSources = async (dir) => {
     const files = await fs.readdir(path.join(dir, "src"), { recursive: true }).catch((error) => {
         if (error?.code === "ENOENT") return [];
@@ -450,6 +491,7 @@ if (import.meta.main) {
     })));
     violations.push(...moduleContractViolations(workspaceSources));
     violations.push(...undeclaredWorkspaceImportViolations(workspaceSources));
+    violations.push(...clientNativeWebSocketViolations(await readClientNativeWebSocketTargets()));
 
     if (violations.length > 0) {
         console.error("Dependency policy violations:");

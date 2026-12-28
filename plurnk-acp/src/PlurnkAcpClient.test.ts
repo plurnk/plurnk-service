@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import { describe, test } from "node:test";
-import { WebSocket } from "ws";
 import type { UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import type { WebSocketConstructor } from "@agentclientprotocol/sdk/experimental/ws-client";
+import type { WebSocketLike } from "@agentclientprotocol/sdk/experimental/ws-client";
 import {
+    Problems,
     toDaemonNotification,
     type ClientInteractionProjection,
     type ProposalProjection,
@@ -25,7 +26,8 @@ import {
     type McpServerActionInput,
     type PersonaActionInput,
 } from "./client.ts";
-import { WsConstructor, createHarness, makeLogEntry, waitFor } from "../test/harness.ts";
+import { createRuntimeWebSocketConstructor, normalizeWebSocketError } from "./PlurnkAcpClient.ts";
+import { createHarness, makeLogEntry, waitFor } from "../test/harness.ts";
 
 describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurrency: true }, () => {
     test("{§acp-daemon-client}: normalizeAcpUrl, toAcpWebSocketUrl, and classifyPreFlightDisconnect cover URL normalization, passive query, and pre-flight disconnect classification", () => {
@@ -115,7 +117,6 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 url: h.wsUrl.replace(/\/acp$/u, ""),
                 transport: "websocket",
                 passive: true,
-                WebSocket: WsConstructor,
                 getToken: () => currentToken,
                 streamWrapper: (stream) => {
                     wrappedFrames += 1;
@@ -178,7 +179,6 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
 
             const peer1 = new PlurnkAcpClient({
                 url: h.wsUrl,
-                WebSocket: WsConstructor,
                 onPermissionGate: (gate) => {
                     peer1Permissions.push(gate);
                 },
@@ -188,7 +188,6 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             });
             const peer2 = new PlurnkAcpClient({
                 url: h.wsUrl,
-                WebSocket: WsConstructor,
                 onPermissionGate: (gate) => {
                     gate.onCancelled((reason) => {
                         peer2CancelReasons.push(`perm:${reason}`);
@@ -295,7 +294,6 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             const client = new PlurnkAcpClient({
                 url: h.baseUrl,
                 transport: "websocket",
-                WebSocket: WsConstructor,
             });
             await client.connect();
 
@@ -531,7 +529,6 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             const client = new PlurnkAcpClient({
                 url: h.baseUrl,
                 transport: "websocket",
-                WebSocket: WsConstructor,
             });
             const actorSession = createActorSession(client, {
                 sessionId: "1#session1",
@@ -713,7 +710,6 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             const badClient = new PlurnkAcpClient({
                 url: h.baseUrl,
                 transport: "websocket",
-                WebSocket: WsConstructor,
                 token: "invalid-preturn-token",
             });
             const badActorSession = createActorSession(badClient, {
@@ -731,15 +727,11 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             badActorSession.close();
             badClient.close();
 
-            // 2. B8.1 & B8.2: Tracked WebSocket for cursor delta replay on open() after disconnect + mid-turn disconnect rejection + error notice surfacing
-            const liveSockets: WebSocket[] = [];
-            class TrackedWs extends WebSocket {
-                constructor(...args: ConstructorParameters<typeof WebSocket>) {
-                    super(...args);
-                    liveSockets.push(this);
-                }
-            }
-            const TrackedWsCtor = TrackedWs as unknown as WebSocketConstructor;
+            // 2. B8.1 & B8.2: Tracked native WebSocket for cursor delta replay on open() after disconnect + mid-turn disconnect rejection + error notice surfacing
+            const liveSockets: WebSocketLike[] = [];
+            const TrackedWsCtor = createRuntimeWebSocketConstructor((ws) => {
+                liveSockets.push(ws);
+            });
 
             h.port.runLoop = async (args) => {
                 h.port.runLoopCalls.push({
@@ -803,7 +795,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             await waitFor(() => leoMessages.some((m) => m.text === "Initial reply 1"));
 
             // Drop the WebSocket while idle, append missed reply 1/1/2 while disconnected, then call open() -> wakes with _plurnk_cursor delta replay!
-            liveSockets.at(-1)?.close(1001, "idle drop");
+            liveSockets.at(-1)?.close(1000, "idle drop");
             await waitFor(() => !client.connected);
 
             const missedRow2 = makeLogEntry({
@@ -839,7 +831,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 midTurnPromise,
                 /ACP connection disconnected before turn completed/u,
             );
-            liveSockets.at(-1)?.terminate();
+            liveSockets.at(-1)?.close(4000, "mid-turn drop");
             await midTurnRejection;
             assert.equal(actorSession.hasPendingTurn("kid-leo"), false);
             assert.equal(actorSession.getState("kid-leo").thinking, false);
@@ -936,7 +928,6 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             const client = new PlurnkAcpClient({
                 url: h.baseUrl,
                 transport: "websocket",
-                WebSocket: WsConstructor,
             });
             const actorSession = createActorSession(client, {
                 sessionId: "1#session1",
@@ -1283,7 +1274,6 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             const client = new PlurnkAcpClient({
                 url: h.baseUrl,
                 transport: "websocket",
-                WebSocket: WsConstructor,
             });
             const actorSession = createActorSession(client, {
                 sessionId: "2#gookie",
@@ -1533,7 +1523,6 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             const client = new PlurnkAcpClient({
                 url: h.baseUrl,
                 transport: "websocket",
-                WebSocket: WsConstructor,
             });
 
             // Verify #1814: session/options displays persona.title ?? persona.name and PersonaActionInput accepts title & metadata
@@ -2142,5 +2131,262 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
         assert.equal(session.getState("kid-alice").thinking, false);
 
         session.close();
+    });
+
+    test("{§acp-daemon-client} {§acp-actor-isolation}: native globalThis.WebSocket normalizes ErrorEvent rejections with zero unhandledRejection, refreshes pre-open 401 tokens, backs off on 503 service-starting, and forwards redacted _plurnk_telemetry.hibernating to actor-isolated peers (#1818)", async () => {
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown): void => {
+            unhandled.push(reason);
+        };
+        process.on("unhandledRejection", onUnhandled);
+
+        const h = await createHarness({
+            authMode: "oauth",
+            scopesSupported: ["openid", "acp", "actor"],
+        });
+        let gateServer: http.Server | null = null;
+        try {
+            // 1. Unit check: normalizeWebSocketError converts DOM-shaped ErrorEvents into proper Error instances.
+            const domLikeEvent = {
+                type: "error",
+                message: "",
+                error: Object.assign(new TypeError(""), { cause: new Error("connect ECONNREFUSED 127.0.0.1:1") }),
+            };
+            const norm = normalizeWebSocketError(domLikeEvent, "ws://127.0.0.1:1/acp");
+            assert.ok(norm instanceof Error);
+            assert.match(norm.message, /ECONNREFUSED/u);
+
+            // 2. Closed TCP port WebSocket connect() rejects with Error (not ErrorEvent) and zero unhandledRejection.
+            const deadServer = http.createServer();
+            await new Promise<void>((resolve) => deadServer.listen(0, "127.0.0.1", resolve));
+            const deadPort = (deadServer.address() as { port: number }).port;
+            await new Promise<void>((resolve) => deadServer.close(() => resolve()));
+
+            const deadClient = new PlurnkAcpClient({
+                url: `ws://127.0.0.1:${deadPort}/acp`,
+                transport: "websocket",
+                startupTimeoutMs: 50,
+            });
+            await assert.rejects(
+                () => deadClient.connect(),
+                (err: unknown) => err instanceof Error && !(err instanceof Event) && err.message.length > 0,
+            );
+            deadClient.close();
+
+            // 3. Pre-open 503 service-starting backoff on BOTH HTTP and native globalThis.WebSocket, vs immediate rejection on 503 service-stopping!
+            let remainingStartingFailures = 2;
+            let stoppingMode = false;
+            const startingProblem = Problems.create(
+                "http",
+                "service-starting",
+                503,
+                "The PLURNK service owns this listener but has not admitted its client interface yet.",
+                { code: "http/service-starting", stage: "startup", retryable: true },
+            );
+            const stoppingProblem = Problems.create(
+                "acp",
+                "service-stopping",
+                503,
+                "The PLURNK service is shutting down.",
+                { code: "acp/service-stopping", stage: "shutdown", retryable: true },
+            );
+
+            gateServer = http.createServer((req, res) => {
+                if (stoppingMode) {
+                    const body = JSON.stringify(stoppingProblem);
+                    res.writeHead(503, { "content-type": "application/problem+json" });
+                    res.end(body);
+                    return;
+                }
+                if (remainingStartingFailures > 0) {
+                    remainingStartingFailures -= 1;
+                    const body = JSON.stringify(startingProblem);
+                    res.writeHead(503, { "content-type": "application/problem+json" });
+                    res.end(body);
+                    return;
+                }
+                res.writeHead(200, { "content-type": "application/json" });
+                res.end(JSON.stringify({ ok: true }));
+            });
+            gateServer.on("upgrade", (_req, socket) => {
+                const prob = stoppingMode ? stoppingProblem : startingProblem;
+                const body = JSON.stringify(prob);
+                socket.end(
+                    `HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/problem+json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+                );
+            });
+            await new Promise<void>((resolve) => gateServer!.listen(0, "127.0.0.1", resolve));
+            const gatePort = (gateServer.address() as { port: number }).port;
+
+            // 503 service-stopping on WebSocket upgrade fails immediately with structured PlurnkClientHttpError (0 unhandledRejection!)
+            stoppingMode = true;
+            const stoppingWsClient = new PlurnkAcpClient({
+                url: `http://127.0.0.1:${gatePort}/acp`,
+                transport: "websocket",
+                startupRetryBaseMs: 10,
+                startupTimeoutMs: 200,
+            });
+            await assert.rejects(
+                () => stoppingWsClient.connect(),
+                (err: unknown) =>
+                    err instanceof PlurnkClientHttpError
+                    && err.status === 503
+                    && err.problem.type.endsWith("/service-stopping"),
+            );
+            stoppingWsClient.close();
+            stoppingMode = false;
+
+            // HTTP 503 service-starting backs off across 2 transient startup responses and succeeds on attempt 3!
+            remainingStartingFailures = 2;
+            const startingHttpClient = new PlurnkAcpClient({
+                url: `http://127.0.0.1:${gatePort}/acp`,
+                transport: "http",
+                startupRetryBaseMs: 10,
+                startupTimeoutMs: 500,
+            });
+            const entryAfterStartup = await startingHttpClient.readEntry({
+                workspace: "alpha",
+                target: "workspace:///ready.json",
+            });
+            assert.equal(entryAfterStartup.status, 200);
+            assert.equal(remainingStartingFailures, 0, "retried across both 503 service-starting responses");
+            startingHttpClient.close();
+
+            // WebSocket 503 service-starting backs off until startupTimeoutMs and then surfaces structured PlurnkClientHttpError(503)
+            remainingStartingFailures = 99;
+            const timedOutStartingWs = new PlurnkAcpClient({
+                url: `http://127.0.0.1:${gatePort}/acp`,
+                transport: "websocket",
+                startupRetryBaseMs: 10,
+                startupTimeoutMs: 45,
+            });
+            await assert.rejects(
+                () => timedOutStartingWs.connect(),
+                (err: unknown) =>
+                    err instanceof PlurnkClientHttpError
+                    && err.status === 503
+                    && err.problem.type.endsWith("/service-starting"),
+            );
+            assert.ok(remainingStartingFailures < 99, "WebSocket startup probe backed off across 503 service-starting");
+            timedOutStartingWs.close();
+
+            // 4. Native globalThis.WebSocket pre-open 401 -> onUnauthorized token refresh against real harness!
+            h.port.registerToken("valid-steward-jwt", {
+                subject: "steward",
+                scopes: ["openid", "acp"],
+                expiresAt: Date.now() + 60_000,
+            });
+            h.port.registerToken("leo-actor-jwt", {
+                subject: "kid-leo",
+                handle: "leo",
+                name: "Leo",
+                scopes: ["openid", "actor:1"],
+                expiresAt: Date.now() + 60_000,
+            });
+
+            let wsToken = "expired-ws-jwt";
+            let wsRefreshCalls = 0;
+            const refreshingWsClient = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+                passive: true,
+                getToken: () => wsToken,
+                onUnauthorized: (problem) => {
+                    wsRefreshCalls += 1;
+                    assert.equal(Problems.fromError({ problem })?.status, 401);
+                    wsToken = "valid-steward-jwt";
+                    return true;
+                },
+            });
+            const wsInit = await refreshingWsClient.connect();
+            assert.equal(wsInit.protocolVersion, 2);
+            assert.equal(wsRefreshCalls, 1, "native WebSocket 401 handshake triggered onUnauthorized and connected");
+
+            // Ensure session1 is visibility: "actor" so actor:1 participant attaches isolated
+            await refreshingWsClient.ensureSession({
+                cwd: "/workspace/alpha",
+                sessionId: "1#session1",
+                visibility: "actor",
+                passive: true,
+            } as Parameters<PlurnkAcpClient["ensureSession"]>[0]);
+
+            // Unrefreshable WebSocket 401 rejects with structured PlurnkClientHttpError(401)
+            const unauthWsClient = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+                token: "still-invalid-jwt",
+            });
+            await assert.rejects(
+                () => unauthWsClient.connect(),
+                (err: unknown) => err instanceof PlurnkClientHttpError && err.status === 401,
+            );
+            unauthWsClient.close();
+
+            // 5. Actor-isolated `actor:1` participant receives `_plurnk_telemetry.hibernating` with `nextWakeAt: null` redacted!
+            const actorHibSeen: ServiceHibernatingNotification[] = [];
+            const stewardHibSeen: ServiceHibernatingNotification[] = [];
+            refreshingWsClient.onHibernating((p) => {
+                stewardHibSeen.push(p);
+            });
+            const actorClient = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+                passive: true,
+                token: "leo-actor-jwt",
+                onHibernating: (p) => {
+                    actorHibSeen.push(p);
+                },
+            });
+            const isolatedActorSession = createActorSession(actorClient, {
+                sessionId: "1#session1",
+                cwd: "/workspace/alpha",
+            });
+            const isolatedStates: ActorThreadState[] = [];
+            isolatedActorSession.subscribe(
+                { id: "kid-leo", handle: "leo", name: "Leo" },
+                {
+                    onState: (s) => {
+                        isolatedStates.push(s);
+                    },
+                },
+            );
+            await isolatedActorSession.open();
+
+            h.port.emitEvent(null, "service/hibernating", {
+                idleSince: "2026-12-27T21:00:00.000Z",
+                nextWakeAt: "2026-12-27T23:00:00.000Z",
+            });
+            await waitFor(() => actorHibSeen.length === 1 && stewardHibSeen.length === 1);
+            assert.deepEqual(
+                stewardHibSeen[0],
+                {
+                    idleSince: "2026-12-27T21:00:00.000Z",
+                    nextWakeAt: "2026-12-27T23:00:00.000Z",
+                },
+                "global acp steward receives full nextWakeAt",
+            );
+            assert.deepEqual(
+                actorHibSeen[0],
+                {
+                    idleSince: "2026-12-27T21:00:00.000Z",
+                    nextWakeAt: null,
+                },
+                "actor-isolated participant receives hibernating telemetry with nextWakeAt redacted to null",
+            );
+            await waitFor(() => isolatedStates.some((s) => s.state === "hibernating"));
+
+            isolatedActorSession.close();
+            actorClient.close();
+            refreshingWsClient.close();
+
+            await new Promise((r) => setTimeout(r, 40));
+            assert.equal(unhandled.length, 0, "zero unhandledRejection events across all failed and refreshed handshakes");
+        } finally {
+            process.off("unhandledRejection", onUnhandled);
+            if (gateServer !== null) {
+                await new Promise<void>((resolve) => gateServer!.close(() => resolve()));
+            }
+            await h.close();
+        }
     });
 });

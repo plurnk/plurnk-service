@@ -98,6 +98,10 @@ import {
     type PlurnkGateController,
 } from "./client-gates.ts";
 
+const STARTUP_RETRY_BASE_MS = 50;
+const STARTUP_RETRY_MAX_MS = 400;
+const STARTUP_TIMEOUT_MS = 5_000;
+
 export type AcpTransportPreference = "auto" | "http" | "websocket";
 export type ReconnectReplayMode = "cursor" | "start" | "none";
 export type AcpClientStream = ReturnType<typeof createHttpStream>;
@@ -107,6 +111,8 @@ export interface PlurnkAcpClientOptions {
     readonly transport?: AcpTransportPreference;
     readonly passive?: boolean;
     readonly replayOnReconnect?: ReconnectReplayMode;
+    readonly startupRetryBaseMs?: number;
+    readonly startupTimeoutMs?: number;
     readonly token?: string;
     readonly getToken?: () => string | null | undefined | Promise<string | null | undefined>;
     readonly headers?: Readonly<Record<string, string>>;
@@ -603,16 +609,100 @@ const instantiateGlobalWebSocket = (
     return protoList.length > 0 ? new WsGlobal(url, protoList) : new WsGlobal(url);
 };
 
-const createRuntimeWebSocketConstructor = (): WebSocketConstructor => {
+const unrefTimer = (timer: unknown): void => {
+    if (isRecord(timer) && typeof timer.unref === "function") {
+        timer.unref();
+    }
+};
+
+const sleepWithSignal = (waitMs: number, signal?: AbortSignal | null): Promise<boolean> => {
+    if (signal?.aborted === true) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+        let onAbort: (() => void) | undefined;
+        const timer = setTimeout(() => {
+            if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+            resolve(true);
+        }, Math.max(0, waitMs));
+        unrefTimer(timer);
+        if (signal !== undefined && signal !== null) {
+            onAbort = (): void => {
+                clearTimeout(timer);
+                resolve(false);
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+        }
+    });
+};
+
+const isStartupStartingProblem = (problem: ProblemDetails): boolean =>
+    problem.status === 503
+    && (problem.stage === "startup"
+        || problem.code === "service-starting"
+        || problem.code === "http/service-starting"
+        || problem.code === "acp/service-starting"
+        || problem.type.endsWith("/service-starting"));
+
+export const normalizeWebSocketError = (raw: unknown, fallbackUrl?: string): Error => {
+    if (raw instanceof Error) {
+        if (raw.message.length > 0) return raw;
+        const causeMsg = raw.cause instanceof Error && raw.cause.message.length > 0 ? raw.cause.message : "";
+        const detail =
+            causeMsg.length > 0
+                ? causeMsg
+                : fallbackUrl !== undefined
+                  ? `WebSocket connection to ${fallbackUrl} failed.`
+                  : "WebSocket connection failed.";
+        return new Error(detail, { cause: raw.cause ?? raw });
+    }
+    if (isRecord(raw)) {
+        const nested = raw.error;
+        const rawMessage = typeof raw.message === "string" && raw.message.trim().length > 0 ? raw.message.trim() : "";
+        if (nested instanceof Error) {
+            if (nested.message.length > 0) return nested;
+            const causeMsg =
+                nested.cause instanceof Error && nested.cause.message.length > 0 ? nested.cause.message : rawMessage;
+            const detail =
+                causeMsg.length > 0
+                    ? causeMsg
+                    : fallbackUrl !== undefined
+                      ? `WebSocket connection to ${fallbackUrl} failed.`
+                      : "WebSocket connection failed.";
+            return new Error(detail, { cause: nested.cause ?? nested });
+        }
+        const detail =
+            rawMessage.length > 0
+                ? rawMessage
+                : fallbackUrl !== undefined
+                  ? `WebSocket connection to ${fallbackUrl} failed.`
+                  : "WebSocket connection failed.";
+        return new Error(detail, nested !== undefined ? { cause: nested } : undefined);
+    }
+    const text = typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : "";
+    return new Error(
+        text.length > 0
+            ? text
+            : fallbackUrl !== undefined
+              ? `WebSocket connection to ${fallbackUrl} failed.`
+              : "WebSocket connection failed.",
+    );
+};
+
+export const createRuntimeWebSocketConstructor = (
+    onSocket?: (ws: WebSocketLike) => void,
+): WebSocketConstructor => {
     return class RuntimeWebSocket implements WebSocketLike {
         readonly #inner: WebSocketLike;
+        readonly #url: string;
+        readonly #errorWrappers = new Map<(event: unknown) => void, (event: unknown) => void>();
 
         constructor(
             url: string,
             protocols?: string | string[],
             options?: { headers?: Record<string, string> },
         ) {
+            this.#url = url;
             this.#inner = instantiateGlobalWebSocket(url, protocols, options);
+            onSocket?.(this.#inner);
         }
 
         get readyState(): number | undefined {
@@ -632,10 +722,29 @@ const createRuntimeWebSocketConstructor = (): WebSocketConstructor => {
         }
 
         addEventListener(type: string, listener: (event: unknown) => void): void {
+            if (type === "error") {
+                let wrapped = this.#errorWrappers.get(listener);
+                if (wrapped === undefined) {
+                    wrapped = (event: unknown): void => {
+                        listener(normalizeWebSocketError(event, this.#url));
+                    };
+                    this.#errorWrappers.set(listener, wrapped);
+                }
+                this.#inner.addEventListener?.(type, wrapped);
+                return;
+            }
             this.#inner.addEventListener?.(type, listener);
         }
 
         removeEventListener(type: string, listener: (event: unknown) => void): void {
+            if (type === "error") {
+                const wrapped = this.#errorWrappers.get(listener);
+                if (wrapped !== undefined) {
+                    this.#errorWrappers.delete(listener);
+                    this.#inner.removeEventListener?.(type, wrapped);
+                    return;
+                }
+            }
             this.#inner.removeEventListener?.(type, listener);
         }
     };
@@ -735,6 +844,8 @@ export class PlurnkAcpClient {
     readonly #passive: boolean;
     readonly #transportPref: AcpTransportPreference;
     readonly #replayOnReconnect: ReconnectReplayMode;
+    readonly #startupRetryBaseMs: number;
+    readonly #startupTimeoutMs: number;
     readonly #cookieStore: AcpCookieStore;
     readonly #fetchImpl: typeof globalThis.fetch;
     readonly #wsConstructor: WebSocketConstructor;
@@ -772,6 +883,14 @@ export class PlurnkAcpClient {
         this.#passive = options.passive === true;
         this.#transportPref = options.transport ?? "auto";
         this.#replayOnReconnect = options.replayOnReconnect ?? "cursor";
+        this.#startupRetryBaseMs =
+            typeof options.startupRetryBaseMs === "number" && options.startupRetryBaseMs >= 0
+                ? options.startupRetryBaseMs
+                : STARTUP_RETRY_BASE_MS;
+        this.#startupTimeoutMs =
+            typeof options.startupTimeoutMs === "number" && options.startupTimeoutMs >= 0
+                ? options.startupTimeoutMs
+                : STARTUP_TIMEOUT_MS;
         this.#cookieStore = options.cookieStore ?? new MemoryAcpCookieStore();
         this.#fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
         this.#wsConstructor = options.WebSocket ?? createRuntimeWebSocketConstructor();
@@ -1047,13 +1166,43 @@ export class PlurnkAcpClient {
             }
             return res;
         };
-        const first = await this.#fetchImpl(input, await mergeInit());
-        if (first.status !== 401 || this.#options.onUnauthorized === undefined) {
-            return finalizeReachableResponse(first);
+
+        const deadline = Date.now() + this.#startupTimeoutMs;
+        let delayMs = this.#startupRetryBaseMs;
+        let unauthorizedRetried = false;
+
+        while (true) {
+            const res = await this.#fetchImpl(input, await mergeInit());
+            if (res.status === 503 && !this.#explicitlyClosed && !init?.signal?.aborted) {
+                const remaining = deadline - Date.now();
+                if (remaining > 0) {
+                    const problem = await readHttpProblemFromResponse(res.clone());
+                    if (isStartupStartingProblem(problem)) {
+                        const waitMs = Math.min(delayMs, STARTUP_RETRY_MAX_MS, remaining);
+                        delayMs = Math.min(STARTUP_RETRY_MAX_MS, Math.max(1, delayMs) * 2);
+                        const waited = await sleepWithSignal(waitMs, init?.signal);
+                        if (waited && !this.#explicitlyClosed) {
+                            continue;
+                        }
+                    }
+                }
+                return finalizeReachableResponse(res);
+            }
+            if (res.status === 401 && !unauthorizedRetried && this.#options.onUnauthorized !== undefined) {
+                unauthorizedRetried = true;
+                let problem: unknown = { status: 401 };
+                try {
+                    problem = await readHttpProblemFromResponse(res.clone());
+                } catch {
+                    problem = { status: 401 };
+                }
+                const refreshed = await this.#options.onUnauthorized(problem);
+                if (refreshed && !this.#explicitlyClosed && !init?.signal?.aborted) {
+                    continue;
+                }
+            }
+            return finalizeReachableResponse(res);
         }
-        const refreshed = await this.#options.onUnauthorized({ status: 401 });
-        if (!refreshed) return finalizeReachableResponse(first);
-        return finalizeReachableResponse(await this.#fetchImpl(input, await mergeInit()));
     }
 
     #supportsElicitation(): boolean {
@@ -1074,183 +1223,10 @@ export class PlurnkAcpClient {
         const targetUrl = this.url;
         const parsedUrl = new URL(targetUrl);
         const useWebSocket = parsedUrl.protocol === "ws:" || parsedUrl.protocol === "wss:";
-        const initialHeaders = await this.#resolveHeaders();
-
         const clientInfo = this.#options.clientInfo ?? {
             name: "@plurnk/plurnk-acp-client",
             version: "1.0.0",
         };
-        const app = createRawAcpClient({ name: clientInfo.name });
-        let activeConn: ClientConnection | null = null;
-
-        let updateChain = Promise.resolve();
-        app.onNotification(methods.client.session.update, (ctx) => {
-            const { sessionId, update } = ctx.params;
-            const resolvedSessionId = this.#resolveTrackedSessionId(sessionId);
-            if (update.sessionUpdate === "session_rewound" && typeof update.cursorId === "string") {
-                const clamped = clampCursorAfterRewind(this.#observedCursors.get(sessionId), update.cursorId);
-                if (clamped === null) this.#observedCursors.delete(sessionId);
-                else this.#observedCursors.set(sessionId, clamped);
-                if (resolvedSessionId !== sessionId) {
-                    const clampedResolved = clampCursorAfterRewind(
-                        this.#observedCursors.get(resolvedSessionId),
-                        update.cursorId,
-                    );
-                    if (clampedResolved === null) this.#observedCursors.delete(resolvedSessionId);
-                    else this.#observedCursors.set(resolvedSessionId, clampedResolved);
-                }
-                const tracked = this.#boundSessions.get(resolvedSessionId);
-                if (tracked !== undefined) {
-                    tracked.latestCursorId = clampCursorAfterRewind(tracked.latestCursorId, update.cursorId);
-                }
-            }
-            const candidateCursor = extractAfterCursorFromUpdate(update);
-            if (candidateCursor !== null) {
-                const nextObserved = pickNewerAfterCursor(this.#observedCursors.get(sessionId), candidateCursor);
-                if (nextObserved !== null) {
-                    this.#observedCursors.set(sessionId, nextObserved);
-                }
-                if (resolvedSessionId !== sessionId) {
-                    const nextCanonicalObserved = pickNewerAfterCursor(
-                        this.#observedCursors.get(resolvedSessionId),
-                        candidateCursor,
-                    );
-                    if (nextCanonicalObserved !== null) {
-                        this.#observedCursors.set(resolvedSessionId, nextCanonicalObserved);
-                    }
-                }
-                const tracked = this.#boundSessions.get(resolvedSessionId);
-                if (tracked !== undefined) {
-                    tracked.latestCursorId = pickNewerAfterCursor(tracked.latestCursorId, candidateCursor);
-                }
-            }
-            const hib = extractHibernatingTelemetry(update);
-            if (hib !== null) {
-                this.#recordHibernating(hib);
-            }
-            updateChain = updateChain
-                .then(async () => {
-                    for (const listener of this.#updateListeners) {
-                        await listener(ctx.params);
-                    }
-                })
-                .catch(() => undefined);
-            return updateChain;
-        });
-
-        app.onNotification(methods.client.auth.statusUpdate, async (ctx) => {
-            for (const listener of this.#authStatusListeners) {
-                await listener(ctx.params);
-            }
-        });
-
-        app.onNotification(methods.client.elicitation.complete, ({ params }) => {
-            const existing = this.#elicitationGates.get(params.elicitationId);
-            if (existing !== undefined) {
-                existing.completeExternally();
-            }
-        });
-
-        app.onRequest(methods.client.session.requestPermission, async (ctx): Promise<RequestPermissionResponse> => {
-            if (this.#permissionHandler !== undefined) {
-                return await this.#permissionHandler(ctx.params, ctx.signal);
-            }
-            if (this.#permissionGateListeners.size === 0 && this.#gateListeners.size === 0) {
-                throw new Error("No permission gate handler registered on PlurnkAcpClient.");
-            }
-            const gate = new PermissionGateController(
-                ctx.params,
-                ctx.signal,
-                () => {
-                    if (this.#permissionGates.get(gate.id) === gate) {
-                        this.#permissionGates.delete(gate.id);
-                    }
-                },
-                () => activeConn === null || activeConn.signal.aborted,
-            );
-            const previous = this.#permissionGates.get(gate.id);
-            if (previous !== undefined && previous !== gate) {
-                previous.abortOnDisconnect();
-            }
-            this.#permissionGates.set(gate.id, gate);
-            for (const listener of this.#permissionGateListeners) {
-                await listener(gate);
-            }
-            for (const listener of this.#gateListeners) {
-                await listener(gate);
-            }
-            return await gate.responsePromise;
-        });
-
-        app.onRequest(methods.client.elicitation.create, async (ctx): Promise<CreateElicitationResponse> => {
-            if (this.#elicitationHandler !== undefined) {
-                return await this.#elicitationHandler(ctx.params, ctx.signal);
-            }
-            if (this.#elicitationGateListeners.size === 0 && this.#gateListeners.size === 0) {
-                throw new Error("No elicitation gate handler registered on PlurnkAcpClient.");
-            }
-            const gate = new ElicitationGateController(
-                ctx.params,
-                ctx.signal,
-                () => {
-                    if (this.#elicitationGates.get(gate.id) === gate) {
-                        this.#elicitationGates.delete(gate.id);
-                    }
-                },
-                () => activeConn === null || activeConn.signal.aborted,
-            );
-            const previous = this.#elicitationGates.get(gate.id);
-            if (previous !== undefined && previous !== gate) {
-                previous.abortOnDisconnect();
-            }
-            this.#elicitationGates.set(gate.id, gate);
-            for (const listener of this.#elicitationGateListeners) {
-                await listener(gate);
-            }
-            for (const listener of this.#gateListeners) {
-                await listener(gate);
-            }
-            return await gate.responsePromise;
-        });
-
-        const rawStream = useWebSocket
-            ? createWebSocketStream(targetUrl, {
-                  WebSocket: this.#wsConstructor,
-                  headers: initialHeaders,
-                  cookieStore: this.#cookieStore,
-              })
-            : createHttpStream(targetUrl, {
-                  fetch: (input, init) => this.#fetchWithAuth(input, init),
-                  cookieStore: this.#cookieStore,
-              });
-        const stream = this.#options.streamWrapper !== undefined
-            ? this.#options.streamWrapper(rawStream)
-            : rawStream;
-
-        const conn = app.connect(stream);
-        activeConn = conn;
-        this.#connection = conn;
-        void conn.closed.finally(() => {
-            if (this.#connection === conn) {
-                this.#connection = null;
-                this.#initResponse = null;
-                for (const gate of [...this.#permissionGates.values()]) {
-                    gate.abortOnDisconnect();
-                }
-                this.#permissionGates.clear();
-                for (const gate of [...this.#elicitationGates.values()]) {
-                    gate.abortOnDisconnect();
-                }
-                this.#elicitationGates.clear();
-                if (!this.#explicitlyClosed) {
-                    const snapshotHibernating = this.#hibernating;
-                    for (const listener of this.#disconnectListeners) {
-                        void Promise.resolve(listener({ hibernating: snapshotHibernating })).catch(() => undefined);
-                    }
-                }
-            }
-        });
-
         const defaultCapabilities: ClientCapabilities = {
             session: {
                 commands: { skill: {} },
@@ -1266,23 +1242,276 @@ export class PlurnkAcpClient {
             ...this.#options.capabilities,
         };
 
-        try {
-            const initRes = await conn.agent.request(methods.agent.initialize, {
-                protocolVersion: PROTOCOL_VERSION,
-                info: clientInfo,
-                capabilities: defaultCapabilities,
+        const connectOnce = async (): Promise<InitializeResponse> => {
+            const initialHeaders = await this.#resolveHeaders();
+            const app = createRawAcpClient({ name: clientInfo.name });
+            let activeConn: ClientConnection | null = null;
+
+            let updateChain = Promise.resolve();
+            app.onNotification(methods.client.session.update, (ctx) => {
+                const { sessionId, update } = ctx.params;
+                const resolvedSessionId = this.#resolveTrackedSessionId(sessionId);
+                if (update.sessionUpdate === "session_rewound" && typeof update.cursorId === "string") {
+                    const clamped = clampCursorAfterRewind(this.#observedCursors.get(sessionId), update.cursorId);
+                    if (clamped === null) this.#observedCursors.delete(sessionId);
+                    else this.#observedCursors.set(sessionId, clamped);
+                    if (resolvedSessionId !== sessionId) {
+                        const clampedResolved = clampCursorAfterRewind(
+                            this.#observedCursors.get(resolvedSessionId),
+                            update.cursorId,
+                        );
+                        if (clampedResolved === null) this.#observedCursors.delete(resolvedSessionId);
+                        else this.#observedCursors.set(resolvedSessionId, clampedResolved);
+                    }
+                    const tracked = this.#boundSessions.get(resolvedSessionId);
+                    if (tracked !== undefined) {
+                        tracked.latestCursorId = clampCursorAfterRewind(tracked.latestCursorId, update.cursorId);
+                    }
+                }
+                const candidateCursor = extractAfterCursorFromUpdate(update);
+                if (candidateCursor !== null) {
+                    const nextObserved = pickNewerAfterCursor(this.#observedCursors.get(sessionId), candidateCursor);
+                    if (nextObserved !== null) {
+                        this.#observedCursors.set(sessionId, nextObserved);
+                    }
+                    if (resolvedSessionId !== sessionId) {
+                        const nextCanonicalObserved = pickNewerAfterCursor(
+                            this.#observedCursors.get(resolvedSessionId),
+                            candidateCursor,
+                        );
+                        if (nextCanonicalObserved !== null) {
+                            this.#observedCursors.set(resolvedSessionId, nextCanonicalObserved);
+                        }
+                    }
+                    const tracked = this.#boundSessions.get(resolvedSessionId);
+                    if (tracked !== undefined) {
+                        tracked.latestCursorId = pickNewerAfterCursor(tracked.latestCursorId, candidateCursor);
+                    }
+                }
+                const hib = extractHibernatingTelemetry(update);
+                if (hib !== null) {
+                    this.#recordHibernating(hib);
+                }
+                updateChain = updateChain
+                    .then(async () => {
+                        for (const listener of this.#updateListeners) {
+                            await listener(ctx.params);
+                        }
+                    })
+                    .catch(() => undefined);
+                return updateChain;
             });
-            this.#initResponse = initRes;
-            this.#hasConnected = true;
-            this.#wakeHibernatedWatchers();
-            return initRes;
-        } catch (err) {
-            conn.close();
-            if (this.#connection === conn) {
-                this.#connection = null;
-                this.#initResponse = null;
+
+            app.onNotification(methods.client.auth.statusUpdate, async (ctx) => {
+                for (const listener of this.#authStatusListeners) {
+                    await listener(ctx.params);
+                }
+            });
+
+            app.onNotification(methods.client.elicitation.complete, ({ params }) => {
+                const existing = this.#elicitationGates.get(params.elicitationId);
+                if (existing !== undefined) {
+                    existing.completeExternally();
+                }
+            });
+
+            app.onRequest(
+                methods.client.session.requestPermission,
+                async (ctx): Promise<RequestPermissionResponse> => {
+                    if (this.#permissionHandler !== undefined) {
+                        return await this.#permissionHandler(ctx.params, ctx.signal);
+                    }
+                    if (this.#permissionGateListeners.size === 0 && this.#gateListeners.size === 0) {
+                        throw new Error("No permission gate handler registered on PlurnkAcpClient.");
+                    }
+                    const gate = new PermissionGateController(
+                        ctx.params,
+                        ctx.signal,
+                        () => {
+                            if (this.#permissionGates.get(gate.id) === gate) {
+                                this.#permissionGates.delete(gate.id);
+                            }
+                        },
+                        () => activeConn === null || activeConn.signal.aborted,
+                    );
+                    const previous = this.#permissionGates.get(gate.id);
+                    if (previous !== undefined && previous !== gate) {
+                        previous.abortOnDisconnect();
+                    }
+                    this.#permissionGates.set(gate.id, gate);
+                    for (const listener of this.#permissionGateListeners) {
+                        await listener(gate);
+                    }
+                    for (const listener of this.#gateListeners) {
+                        await listener(gate);
+                    }
+                    return await gate.responsePromise;
+                },
+            );
+
+            app.onRequest(methods.client.elicitation.create, async (ctx): Promise<CreateElicitationResponse> => {
+                if (this.#elicitationHandler !== undefined) {
+                    return await this.#elicitationHandler(ctx.params, ctx.signal);
+                }
+                if (this.#elicitationGateListeners.size === 0 && this.#gateListeners.size === 0) {
+                    throw new Error("No elicitation gate handler registered on PlurnkAcpClient.");
+                }
+                const gate = new ElicitationGateController(
+                    ctx.params,
+                    ctx.signal,
+                    () => {
+                        if (this.#elicitationGates.get(gate.id) === gate) {
+                            this.#elicitationGates.delete(gate.id);
+                        }
+                    },
+                    () => activeConn === null || activeConn.signal.aborted,
+                );
+                const previous = this.#elicitationGates.get(gate.id);
+                if (previous !== undefined && previous !== gate) {
+                    previous.abortOnDisconnect();
+                }
+                this.#elicitationGates.set(gate.id, gate);
+                for (const listener of this.#elicitationGateListeners) {
+                    await listener(gate);
+                }
+                for (const listener of this.#gateListeners) {
+                    await listener(gate);
+                }
+                return await gate.responsePromise;
+            });
+
+            const rawStream = useWebSocket
+                ? createWebSocketStream(targetUrl, {
+                      WebSocket: this.#wsConstructor,
+                      headers: initialHeaders,
+                      cookieStore: this.#cookieStore,
+                  })
+                : createHttpStream(targetUrl, {
+                      fetch: (input, init) => this.#fetchWithAuth(input, init),
+                      cookieStore: this.#cookieStore,
+                  });
+            const stream =
+                this.#options.streamWrapper !== undefined
+                    ? this.#options.streamWrapper(rawStream)
+                    : rawStream;
+
+            const conn = app.connect(stream);
+            activeConn = conn;
+            this.#connection = conn;
+            void conn.closed
+                .finally(() => {
+                    if (this.#connection === conn) {
+                        this.#connection = null;
+                        this.#initResponse = null;
+                        for (const gate of [...this.#permissionGates.values()]) {
+                            gate.abortOnDisconnect();
+                        }
+                        this.#permissionGates.clear();
+                        for (const gate of [...this.#elicitationGates.values()]) {
+                            gate.abortOnDisconnect();
+                        }
+                        this.#elicitationGates.clear();
+                        if (!this.#explicitlyClosed) {
+                            const snapshotHibernating = this.#hibernating;
+                            for (const listener of this.#disconnectListeners) {
+                                void Promise.resolve(listener({ hibernating: snapshotHibernating })).catch(
+                                    () => undefined,
+                                );
+                            }
+                        }
+                    }
+                })
+                .catch(() => undefined);
+
+            try {
+                const initRes = await conn.agent.request(methods.agent.initialize, {
+                    protocolVersion: PROTOCOL_VERSION,
+                    info: clientInfo,
+                    capabilities: defaultCapabilities,
+                });
+                this.#initResponse = initRes;
+                this.#hasConnected = true;
+                this.#wakeHibernatedWatchers();
+                return initRes;
+            } catch (err) {
+                conn.close();
+                if (this.#connection === conn) {
+                    this.#connection = null;
+                    this.#initResponse = null;
+                }
+                throw err;
             }
-            throw err;
+        };
+
+        const deadline = Date.now() + this.#startupTimeoutMs;
+        let delayMs = this.#startupRetryBaseMs;
+        let unauthorizedRetried = false;
+        let postAdmitRetried = false;
+        const probeUrl = toAcpHttpUrl(this.#options.url, { passive: true });
+
+        while (true) {
+            try {
+                return await connectOnce();
+            } catch (err) {
+                if (!useWebSocket || this.#explicitlyClosed) {
+                    throw err;
+                }
+                if (isRecord(err) && typeof err.code === "number" && err.code !== -32000) {
+                    throw err;
+                }
+                const normalizedErr = normalizeWebSocketError(err, targetUrl);
+                let probeRes: Response;
+                try {
+                    const probeHeaders = await this.#resolveHeaders();
+                    probeRes = await this.#fetchImpl(probeUrl, {
+                        method: "GET",
+                        headers: {
+                            ...probeHeaders,
+                            Accept: "application/problem+json",
+                        },
+                    });
+                } catch {
+                    throw normalizedErr;
+                }
+
+                if (probeRes.status === 503) {
+                    const problem = await readHttpProblemFromResponse(probeRes);
+                    const remaining = deadline - Date.now();
+                    if (isStartupStartingProblem(problem) && remaining > 0 && !this.#explicitlyClosed) {
+                        const waitMs = Math.min(delayMs, STARTUP_RETRY_MAX_MS, remaining);
+                        delayMs = Math.min(STARTUP_RETRY_MAX_MS, Math.max(1, delayMs) * 2);
+                        const waited = await sleepWithSignal(waitMs);
+                        if (waited && !this.#explicitlyClosed) {
+                            continue;
+                        }
+                    }
+                    throw new PlurnkClientHttpError(503, problem);
+                }
+
+                if (probeRes.status === 401) {
+                    const problem = await readHttpProblemFromResponse(probeRes);
+                    if (!unauthorizedRetried && this.#options.onUnauthorized !== undefined) {
+                        unauthorizedRetried = true;
+                        const refreshed = await this.#options.onUnauthorized(problem);
+                        if (refreshed && !this.#explicitlyClosed) {
+                            continue;
+                        }
+                    }
+                    throw new PlurnkClientHttpError(401, problem);
+                }
+
+                if (probeRes.status === 403) {
+                    const problem = await readHttpProblemFromResponse(probeRes);
+                    throw new PlurnkClientHttpError(403, problem);
+                }
+
+                if ((probeRes.status === 404 || probeRes.ok) && !postAdmitRetried && !this.#explicitlyClosed) {
+                    postAdmitRetried = true;
+                    continue;
+                }
+
+                throw normalizedErr;
+            }
         }
     }
 

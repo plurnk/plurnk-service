@@ -29,30 +29,29 @@ Surfaces run from least to most code and trust:
 | Passive stream | ACP `stream.append` / `stream.close` (`?passive=1` preserves `idleSince`) | Read-only `<scheme>:///<path>[#<channel>]` (FIFO rotation via `PLURNK_SERVICE_RETAIN_STREAM_*`) | none |
 | Inbound `/mcp` | Streamable HTTP at `/mcp[/<workspace>[/<session>]]` | MCP `tools/list`, `tools/call`, `resources/read`, `resources/subscribe`, `subscriptions/listen` | none |
 | ACP v2 client | WebSocket or Streamable HTTP JSON-RPC 2.0 at `/acp` (`PLURNK_HOST`:`PLURNK_PORT`; loopback-open by default, or `Authorization: Bearer <jwt>` when `PLURNK_AUTH_ISSUER` is set) | `conn.agent.request`: `initialize` (`{ protocolVersion: 2, info }`), `session/new` (`{ cwd, mcpServers? }` or `_meta.plurnk.workspace` → `{ sessionId: "<workspaceId>#<name>", configOptions?, availableCommands? }`), `session/resume` (`{ sessionId, cwd, mcpServers? }`), `session/prompt` (`{ sessionId, prompt: [{ type: "text", text }] }` → `{ messageId }`; completion arrives via `state_update`), `session/close`; `conn.agent.notify`: `session/cancel` (`{ sessionId }`); client handlers: `session/update` (`agent_message_chunk`, `agent_thought_chunk`, `tool_call_update`, `state_update`), `session/request_permission`, `elicitation/create` | none |
-| Notification stream | `GET /notifications[/<workspace>[/<session>]][?event=loop/terminated][&since=now][&passive=1]` SSE | `notifications/snapshot`, `notifications/resync`, and 22 `DaemonNotificationEvent`s in `DaemonNotificationEnvelope.json` (`skill://plurnk/configuration/notifications.md`) | none |
+| Notification stream | `GET /notifications[/<workspace>[/<session>]][?event=loop/terminated][&since=now][&passive=1]` SSE | `notifications/snapshot`, `notifications/resync`, and 25 `DaemonNotificationEvent`s in `DaemonNotificationEnvelope.json` (`skill://plurnk/configuration/notifications.md`) | none |
 | Extension package | `package.json#plurnk` in daemon `node_modules`: `kind: "exec"`, `"scheme"`, `"mimetype"`, `"provider"`, or `"module"` (`@plurnk/*` or listed in `PLURNK_SERVICE_EXTENSIONS`) | built-in runtime, scheme, media-type reader, model provider, or daemon module | in-process |
 | `DaemonModule` | `@plurnk/plurnk-modules` `./module` export: `mounts`, `surfaces?`, `setup(seam)`, `start(port)`, `stop()`, `close()` | daemon functionality family or listener mount | in-process |
 
 ## Examples
 
-ACP v2 client (`@agentclientprotocol/sdk` over WebSocket at `/acp`; `createHttpStream` from `@agentclientprotocol/sdk/experimental/http-client` connects over HTTP):
+ACP v2 client (`@plurnk/plurnk-acp/client` over native `globalThis.WebSocket` or Streamable HTTP at `/acp`):
 
 ```js
-import { WebSocket } from "ws";
-import { client, methods, PROTOCOL_VERSION } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
-const headers = bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {};
-const app = client()
-    .onNotification(methods.client.session.update, ({ params: { sessionId, update } }) => {
+import { PlurnkAcpClient } from "@plurnk/plurnk-acp/client";
+const client = new PlurnkAcpClient({
+    url: acpUrl,
+    transport: "websocket",
+    getToken: () => bearerToken,
+    onSessionUpdate: ({ sessionId, update }) => {
         if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") onChunk(sessionId, update.content.text);
         if (update.sessionUpdate === "state_update" && update.state === "idle") onIdle(sessionId, update.stopReason);
-    })
-    .onRequest(methods.client.session.requestPermission, async ({ params }) => ({ outcome: { outcome: "selected", optionId: params.options[0]?.optionId ?? "allow_once" } }))
-    .onRequest(methods.client.elicitation.create, async () => ({ action: "cancel" }));
-const conn = app.connect(createWebSocketStream(acpWsUrl, { WebSocket, headers }));
-await conn.agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, info: { name: "acme-client", version: "1.0.0" } });
-const { sessionId } = await conn.agent.request(methods.agent.session.new, { cwd: "/srv/acme", mcpServers: [] });
-const { messageId } = await conn.agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: "Hello." }] });
+    },
+    onPermissionGate: (gate) => gate.approveOnce(),
+    onElicitationGate: (gate) => gate.cancel(),
+});
+const { sessionId } = await client.ensureSession({ cwd: "/srv/acme" });
+const { messageId } = await client.prompt({ sessionId, prompt: [{ type: "text", text: "Hello." }] });
 ```
 
 Notification SSE consumer (`GET /notifications?event=loop/terminated&since=now` for tail-only terminal events, or omit `since=now` for an initial `notifications/snapshot`):

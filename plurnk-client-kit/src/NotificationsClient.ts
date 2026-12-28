@@ -538,7 +538,13 @@ export class NotificationsClient {
                         sawHibernating = true;
                         this.#options.onHibernating?.(envelope.data);
                     }
-                    this.#options.onNotification?.(envelope);
+                    const matchesRequestedEvents =
+                        this.#options.events === undefined
+                        || this.#options.events.length === 0
+                        || this.#options.events.includes(envelope.event);
+                    if (matchesRequestedEvents) {
+                        this.#options.onNotification?.(envelope);
+                    }
                 }
 
                 if (reduced.resyncRequired && !this.#sinceNow) {

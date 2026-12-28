@@ -269,14 +269,16 @@ export const createConnectionAgent = (
     app.onConnect((conn) => {
         peer.client = conn.client;
         peers.add(peer);
-        void conn.closed.finally(() => {
-            peers.delete(peer);
-            gates.removePeer(peer);
-            for (const bound of new Set(peer.sessions.values())) {
-                bound.translator.clear();
-            }
-            peer.sessions.clear();
-        });
+        void conn.closed
+            .finally(() => {
+                peers.delete(peer);
+                gates.removePeer(peer);
+                for (const bound of new Set(peer.sessions.values())) {
+                    bound.translator.clear();
+                }
+                peer.sessions.clear();
+            })
+            .catch(() => undefined);
     });
 
     const rt: AgentPeerRuntime = {

@@ -637,11 +637,16 @@ test("{§tools-resource-materialization} the ACP client and notification consume
     const acpRequire = createRequire(createRequire(import.meta.url).resolve("@plurnk/plurnk-acp/package.json"));
     const v2 = await import(pathToFileURL(acpRequire.resolve("@agentclientprotocol/sdk/experimental/v2/unstable")).href) as Record<string, unknown>;
     const wsClient = await import(pathToFileURL(acpRequire.resolve("@agentclientprotocol/sdk/experimental/ws-client")).href) as Record<string, unknown>;
+    const clientSdk = await import("@plurnk/plurnk-acp/client") as Record<string, unknown>;
     assert.equal(typeof v2.client, "function");
     assert.equal(typeof v2.methods, "object");
     assert.equal(v2.PROTOCOL_VERSION, 2);
     assert.equal(typeof wsClient.createWebSocketStream, "function");
-    assert.match(acpClient.body, /methods\.agent\.session\.prompt/u);
+    assert.equal(typeof clientSdk.PlurnkAcpClient, "function");
+    assert.match(acpClient.body, /@plurnk\/plurnk-acp\/client/u);
+    assert.match(acpClient.body, /client\.ensureSession\(/u);
+    assert.match(acpClient.body, /client\.prompt\(/u);
+    assert.doesNotMatch(acpClient.body, /from\s+["']ws["']/u);
     assert.match(sseConsumer.body, /\/notifications\?event=loop\/terminated/u);
 });
 

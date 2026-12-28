@@ -692,3 +692,132 @@ print("AF_UNIX_FD_OK")
         await rm(scratch, { recursive: true, force: true });
     }
 });
+
+test("{§startup-admission} {§http-host} socket-activated (LISTEN_FDS=1) listener holds non-probe route and WebSocket upgrade requests across startup until admit(), answers 503 immediately on reserved probes, and answers 503 if closed before admit() (#1818)", async () => {
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const execFileAsync = promisify(execFile);
+    const workerUrl = new URL("./HttpListener.ts", import.meta.url).href;
+    const pyColdWake = `
+import os, socket, subprocess, sys, threading, time
+
+node_bin = sys.argv[1]
+worker_url = sys.argv[2]
+
+def run_case(mode):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(16)
+    port = sock.getsockname()[1]
+
+    # Queue both an HTTP route request and a WebSocket upgrade in the kernel backlog BEFORE spawning Node!
+    http_client = socket.create_connection(("127.0.0.1", port), timeout=10)
+    http_client.sendall(b"GET /acp HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n")
+
+    ws_client = socket.create_connection(("127.0.0.1", port), timeout=10)
+    ws_client.sendall(
+        b"GET /acp HTTP/1.1\\r\\n"
+        b"Host: 127.0.0.1\\r\\n"
+        b"Connection: Upgrade\\r\\n"
+        b"Upgrade: websocket\\r\\n"
+        b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\\r\\n"
+        b"Sec-WebSocket-Version: 13\\r\\n\\r\\n"
+    )
+
+    worker_code = f"""
+import HttpListener from {worker_url!r};
+const fd = HttpListener.consumeSocketActivation(process.env, process.pid);
+const listener = await HttpListener.bind({{ host: "127.0.0.1", port: 0, fd }});
+console.log("BOUND");
+const CRLF = String.fromCharCode(13, 10);
+setTimeout(async () => {{
+    if ({mode!r} === "admit") {{
+        listener.registerHttpRoute("/acp", (_req, res) => {{
+            res.writeHead(200, {{ "connection": "close" }});
+            res.end("cold-wake-http-ok");
+        }});
+        listener.registerHttpUpgrade("/acp", (_req, socket) => {{
+            socket.end(["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade", "", "cold-wake-ws-ok"].join(CRLF));
+        }});
+        listener.admit();
+    }} else {{
+        await listener.close();
+        process.exit(0);
+    }}
+}}, 180);
+setTimeout(async () => {{
+    await listener.close();
+    process.exit(0);
+}}, 900);
+"""
+
+    def pass_fd3():
+        if sock.fileno() != 3:
+            os.dup2(sock.fileno(), 3)
+        os.set_inheritable(3, True)
+
+    env = dict(os.environ)
+    env["LISTEN_FDS"] = "1"
+    env["NODE_BIN"] = node_bin
+    env["WORKER_CODE"] = worker_code
+    wrapper = "import os; os.environ['LISTEN_PID'] = str(os.getpid()); os.execvp(os.environ['NODE_BIN'], [os.environ['NODE_BIN'], '--conditions=plurnk-dev', '--input-type=module', '-e', os.environ['WORKER_CODE']])"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", wrapper],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        preexec_fn=pass_fd3,
+        close_fds=True,
+        pass_fds=(3,),
+    )
+    bound_line = proc.stdout.readline().strip()
+    assert bound_line == "BOUND", f"expected BOUND, got {bound_line!r} stderr={proc.stderr.read()}"
+
+    if mode == "admit":
+        # While unadmitted, /health still answers 503 service-starting immediately without blocking!
+        health_sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        health_sock.sendall(b"GET /health HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n")
+        health_resp = b""
+        while True:
+            c = health_sock.recv(4096)
+            if not c:
+                break
+            health_resp += c
+        health_sock.close()
+        assert b"HTTP/1.1 503 " in health_resp and b"service-starting" in health_resp, health_resp
+
+    def read_all(s):
+        buf = b""
+        while True:
+            c = s.recv(4096)
+            if not c:
+                break
+            buf += c
+        s.close()
+        return buf
+
+    http_resp = read_all(http_client)
+    ws_resp = read_all(ws_client)
+    rc = proc.wait(timeout=10)
+    err = proc.stderr.read()
+    assert rc == 0, f"worker failed ({rc}): {err}"
+    sock.close()
+
+    if mode == "admit":
+        assert b"HTTP/1.1 200 " in http_resp and b"cold-wake-http-ok" in http_resp, http_resp
+        assert b"HTTP/1.1 101 " in ws_resp and b"cold-wake-ws-ok" in ws_resp, ws_resp
+    else:
+        assert b"HTTP/1.1 503 " in http_resp and b"service-starting" in http_resp, http_resp
+        assert b"HTTP/1.1 503 " in ws_resp and b"service-starting" in ws_resp, ws_resp
+
+run_case("admit")
+run_case("close_before_admit")
+print("COLD_WAKE_BARRIER_OK")
+`;
+    const { stdout } = await execFileAsync("python3", ["-c", pyColdWake, process.execPath, workerUrl], {
+        timeout: 25_000,
+    });
+    assert.equal(stdout.trim(), "COLD_WAKE_BARRIER_OK");
+});
