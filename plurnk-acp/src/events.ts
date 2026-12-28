@@ -1147,8 +1147,15 @@ export const dispatchGlobalDaemonEvent = (
         return;
     }
     if (method === "service/hibernating") {
-        if (!isRecord(params)) return;
+        if (!isRecord(params) || typeof params.idleSince !== "string") return;
+        const scopesSupported = ctx.seam.credentials.face()?.scopesSupported;
         for (const peer of ctx.peers) {
+            const peerEval = evaluatePrincipalCapabilities(peer.scopes, { scopesSupported });
+            const hasFullAuthority =
+                peerEval.ok && (peerEval.capabilities.acp || peerEval.capabilities.fullAuthority);
+            const payload = hasFullAuthority
+                ? params
+                : { idleSince: params.idleSince, nextWakeAt: null };
             const visited = new Set<BoundSession>();
             for (const session of peer.sessions.values()) {
                 if (visited.has(session)) continue;
@@ -1157,7 +1164,7 @@ export const dispatchGlobalDaemonEvent = (
                     sessionUpdate: "_plurnk_telemetry",
                     _meta: {
                         plurnk: {
-                            hibernating: params,
+                            hibernating: payload,
                         },
                     },
                 });

@@ -4,6 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import {
     changesetFixedGroupViolations,
+    clientNativeWebSocketViolations,
     versionRangePolicyViolations,
     watchedDependencyViolations,
 } from "./dependency-policy.mjs";
@@ -106,4 +107,21 @@ test("{§package-release-contract} {§release-candidate-graph} versionRangePolic
         versionRangePolicyViolations({ rootManifest, workspaceManifests: unwatchedExact, policy: vetoedPolicy })
             .some((v) => v.includes("plurnk-mcp/package.json: devDependencies.zod")),
     );
+});
+
+test("{§acp-daemon-client} clientNativeWebSocketViolations forbids ws imports in client-kit and PlurnkAcpClient SDK sources and tests (#1818)", () => {
+    assert.deepEqual(
+        clientNativeWebSocketViolations([
+            { name: "plurnk-acp/src/Module.ts", content: 'import { WebSocketServer } from "ws";\n' },
+            { name: "plurnk-acp/src/PlurnkAcpClient.test.ts", content: '// from "ws" in comment is inert\n' },
+        ]),
+        [],
+    );
+    const violations = clientNativeWebSocketViolations([
+        { name: "plurnk-acp/src/PlurnkAcpClient.test.ts", content: 'import { WebSocket } from "ws";\n' },
+        { name: "plurnk-acp/test/intg/runtime-client-sdk.test.ts", content: 'const ws = await import("ws");\n' },
+        { name: "plurnk-client-kit/src/NotificationsClient.test.ts", content: 'import WebSocket from "ws";\n' },
+    ]);
+    assert.equal(violations.length, 3);
+    assert.ok(violations.every((v) => v.includes("globalThis.WebSocket")));
 });

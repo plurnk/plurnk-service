@@ -58,6 +58,7 @@ export default class HttpListener implements HttpHost {
     readonly #onActivity: ((pathname: string) => void) | undefined;
     #mounts: readonly Mount[] = [];
     #admitted = false;
+    readonly #admissionBarrier = Promise.withResolvers<boolean>();
     #closing: Promise<void> | null = null;
 
     private constructor(
@@ -257,9 +258,13 @@ export default class HttpListener implements HttpHost {
     // readiness never depends on the order modules mounted in.
     admit(): void {
         this.#admitted = true;
+        this.#admissionBarrier.resolve(true);
     }
 
     async close(): Promise<void> {
+        if (!this.#admitted) {
+            this.#admissionBarrier.resolve(false);
+        }
         this.#closing ??= new Promise<void>((resolve, reject) => {
             this.#server.close((cause) => (cause === undefined ? resolve() : reject(cause)));
         });
@@ -287,16 +292,30 @@ export default class HttpListener implements HttpHost {
         }
         const { pathname } = parsedUrl;
         if (!this.#admitted) {
-            // The daemon has not admitted its client interface. A request that arrives in that
-            // window is told to come back, not that the address is wrong.
-            HttpListener.#answer(res, Problems.create(
-                "http",
-                "service-starting",
-                503,
-                "The PLURNK service owns this listener but has not admitted its client interface yet.",
-                { stage: "startup", retryable: true },
-            ));
-            return;
+            if (this.#inheritedFd && !HttpListener.#RESERVED_PATHS.has(pathname)) {
+                const admitted = await this.#admissionBarrier.promise;
+                if (!admitted) {
+                    HttpListener.#answer(res, Problems.create(
+                        "http",
+                        "service-starting",
+                        503,
+                        "The PLURNK service owns this listener but has not admitted its client interface yet.",
+                        { stage: "startup", retryable: true },
+                    ));
+                    return;
+                }
+            } else {
+                // The daemon has not admitted its client interface. A request that arrives in that
+                // window is told to come back, not that the address is wrong.
+                HttpListener.#answer(res, Problems.create(
+                    "http",
+                    "service-starting",
+                    503,
+                    "The PLURNK service owns this listener but has not admitted its client interface yet.",
+                    { stage: "startup", retryable: true },
+                ));
+                return;
+            }
         }
         if (HttpListener.#HEALTH_PATHS.has(pathname)) {
             const method = req.method ?? "GET";
@@ -409,14 +428,28 @@ export default class HttpListener implements HttpHost {
         }
         const { pathname } = parsedUrl;
         if (!this.#admitted) {
-            HttpListener.#answerUpgrade(socket, Problems.create(
-                "http",
-                "service-starting",
-                503,
-                "The PLURNK service owns this listener but has not admitted its client interface yet.",
-                { stage: "startup", retryable: true },
-            ));
-            return;
+            if (this.#inheritedFd && !HttpListener.#RESERVED_PATHS.has(pathname)) {
+                const admitted = await this.#admissionBarrier.promise;
+                if (!admitted) {
+                    HttpListener.#answerUpgrade(socket, Problems.create(
+                        "http",
+                        "service-starting",
+                        503,
+                        "The PLURNK service owns this listener but has not admitted its client interface yet.",
+                        { stage: "startup", retryable: true },
+                    ));
+                    return;
+                }
+            } else {
+                HttpListener.#answerUpgrade(socket, Problems.create(
+                    "http",
+                    "service-starting",
+                    503,
+                    "The PLURNK service owns this listener but has not admitted its client interface yet.",
+                    { stage: "startup", retryable: true },
+                ));
+                return;
+            }
         }
         const handler = this.#mountFor(pathname)?.upgrade ?? null;
         if (handler === null) {

@@ -462,19 +462,15 @@ wal_path = os.path.join(scratch, "data", "plurnk", "plurnk.db-wal")
 if os.path.exists(wal_path):
     assert os.path.getsize(wal_path) == 0, f"expected truncated WAL, got {os.path.getsize(wal_path)} bytes"
 
-# Queue a client HTTP request while NO daemon process exists, then spawn incarnation 2 to wake and serve it!
+# Queue a client HTTP request while NO daemon process exists, then spawn incarnation 2 to wake and serve it on attempt 1 with ZERO 503 retries!
 wake_box = []
+wake_errors = []
 def client_wake():
-    for _ in range(60):
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/quiescence", timeout=15) as r2:
-                if r2.status == 200:
-                    wake_box.append(json.loads(r2.read().decode("utf-8")))
-                    return
-        except urllib.error.HTTPError as e:
-            if e.code != 503:
-                raise
-        time.sleep(0.05)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/quiescence", timeout=15) as r2:
+            wake_box.append((r2.status, json.loads(r2.read().decode("utf-8"))))
+    except Exception as exc:
+        wake_errors.append(repr(exc))
 
 t = threading.Thread(target=client_wake)
 t.start()
@@ -482,7 +478,8 @@ d2 = spawn_daemon()
 ready2 = d2.stdout.readline().strip()
 assert f"acp=http://127.0.0.1:{port}/acp" in ready2, ready2
 t.join(timeout=15)
-assert len(wake_box) == 1 and wake_box[0]["idle"] is True, wake_box
+assert not wake_errors, f"cold-wake attempt 1 failed instead of holding until admission: {wake_errors}"
+assert len(wake_box) == 1 and wake_box[0][0] == 200 and wake_box[0][1]["idle"] is True, wake_box
 
 # Send one non-passive ACP RPC to upgrade incarnation 2 from PASSIVE_IDLE_EXIT_SEC=1s to IDLE_EXIT_SEC=30s!
 acp_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 2, "clientCapabilities": {}}}).encode("utf-8")
@@ -505,6 +502,219 @@ print("HIBERNATION_E2E_OK")
             );
             assert.equal(stdout.trim(), "HIBERNATION_E2E_OK");
             assert.ok(await readFile(join(scratch, "data", "plurnk", "plurnk.db")));
+        } finally {
+            await rm(scratch, { recursive: true, force: true });
+        }
+    });
+
+    test("{§service-quiescence} {§startup-admission} {§notifications} {§schedule-residency} {§acp-daemon-client}: PlurnkAcpClient over native globalThis.WebSocket and client.schedule.watch (?cwd & ?passive=1) hibernate cleanly with recurring daily declarative obligations under hold mode with zero wake-loop churn and seamless cold-wake #2 (#1818)", async () => {
+        const scratch = await mkdtemp(join(tmpdir(), "plurnk-hibernation-sdk-e2e-"));
+        const wsDir = join(scratch, "gookie-ws");
+        const { mkdir } = await import("node:fs/promises");
+        await mkdir(wsDir, { recursive: true });
+        const serviceScript = resolve(fileURLToPath(new URL("../../src/service.ts", import.meta.url)));
+        const clientModuleUrl = new URL("../../../plurnk-acp/src/client.ts", import.meta.url).href;
+        try {
+            const pySupervisor = `
+import os, select, socket, subprocess, sys, time
+
+node_bin = sys.argv[1]
+service_script = sys.argv[2]
+client_module_url = sys.argv[3]
+scratch = sys.argv[4]
+ws_dir = sys.argv[5]
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sock.bind(("127.0.0.1", 0))
+sock.listen(16)
+port = sock.getsockname()[1]
+
+def spawn_daemon():
+    def pass_fd3():
+        if sock.fileno() != 3:
+            os.dup2(sock.fileno(), 3)
+        os.set_inheritable(3, True)
+    env = dict(os.environ)
+    env["PLURNK_SERVICE_STATE_ROOT"] = scratch
+    env["PLURNK_SERVICE_DB_PATH"] = os.path.join(scratch, "data", "plurnk", "plurnk.db")
+    env["PLURNK_HOST"] = "127.0.0.1"
+    env["PLURNK_PORT"] = str(port)
+    env["PLURNK_AUTH_ISSUER"] = ""
+    env["PLURNK_MODEL"] = ""
+    env["PLURNK_SERVICE_IDLE_EXIT_SEC"] = "2"
+    env["PLURNK_SERVICE_PASSIVE_IDLE_EXIT_SEC"] = "1"
+    env["PLURNK_SERVICE_IDLE_SCHEDULE_MODE"] = "hold"
+    env["PLURNK_SERVICE_SQLITE_WORKER"] = "0"
+    env["PLURNK_SERVICE_SQLITE_READERS"] = "0"
+    env["LISTEN_FDS"] = "1"
+    env["LISTEN_FDNAMES"] = "plurnk.socket"
+    env["NODE_BIN"] = node_bin
+    env["SERVICE_SCRIPT"] = service_script
+    wrapper = "import os; os.environ['LISTEN_PID'] = str(os.getpid()); os.execvp(os.environ['NODE_BIN'], [os.environ['NODE_BIN'], '--conditions=plurnk-dev', os.environ['SERVICE_SCRIPT'], 'start'])"
+    return subprocess.Popen(
+        [sys.executable, "-c", wrapper],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        preexec_fn=pass_fd3,
+        close_fds=True,
+        pass_fds=(3,),
+    )
+
+client_js = f"""
+import assert from "node:assert/strict";
+import {{ setTimeout as delay }} from "node:timers/promises";
+import {{ PlurnkAcpClient }} from {client_module_url!r};
+
+const unhandled = [];
+process.on("unhandledRejection", (reason) => unhandled.push(reason));
+
+const hibEvents = [];
+const watchHibEvents = [];
+const scheduleChanges = [];
+const client = new PlurnkAcpClient({{
+    url: "http://127.0.0.1:{port}/acp",
+    transport: "websocket",
+    passive: true,
+    onHibernating: (p) => hibEvents.push(p),
+}});
+
+// Cold wake #1: client.ensureSession connects via native globalThis.WebSocket while NO daemon is running yet!
+const ensured = await client.ensureSession({{
+    cwd: {ws_dir!r},
+    workspaceName: "gookie",
+    sessionName: "coach",
+    visibility: "actor",
+}});
+assert.ok(ensured.sessionId.endsWith("#coach"), ensured.sessionId);
+
+// Add a recurring daily declarative Task obligation + a #done macro hook under default PLURNK_SERVICE_IDLE_SCHEDULE_MODE=hold!
+const LF = String.fromCharCode(10);
+await client.schedule.add({{
+    cwd: {ws_dir!r},
+    alias: "daily-piano",
+    rule: ["DTSTART;VALUE=DATE:20261221", "RRULE:FREQ=DAILY"].join(LF),
+    title: "Practice piano 20m",
+    owner: "session://coach",
+    assignee: "acp://kid-leo",
+}});
+await client.schedule.add({{
+    cwd: {ws_dir!r},
+    alias: "celebrate-done",
+    on: "schedule:///rules/daily-*#done",
+    run: [{{ server: "plurnk", tool: "note", arguments: {{ text: "done!" }} }}],
+}});
+
+// Attach passive schedule.watch(?cwd=...&event=schedule/changed&since=now&passive=1)
+const sub = client.schedule.watch(
+    (ev) => scheduleChanges.push(ev.alias + ":" + ev.status),
+    {{
+        cwd: {ws_dir!r},
+        reconnectBaseMs: 25,
+        reconnectMaxMs: 50,
+        onHibernating: (p) => watchHibEvents.push(p),
+    }},
+);
+for (let i = 0; i < 200 && sub.state !== "connected"; i += 1) {{
+    await delay(10);
+}}
+assert.equal(sub.state, "connected");
+
+// Once background workspace preparation settles, quiescence MUST report idle: true, blockers: [], nextWakeAt: null despite recurring daily declarative Task!
+let q = await client.action("service.quiescence", {{}});
+for (let i = 0; i < 100 && Array.isArray(q.blockers) && q.blockers.includes("workspace:preparing"); i += 1) {{
+    await delay(20);
+    q = await client.action("service.quiescence", {{}});
+}}
+assert.equal(q.idle, true, JSON.stringify(q));
+assert.deepEqual(q.blockers, []);
+assert.equal(q.nextWakeAt, null);
+
+console.log("CLIENT_READY_FOR_HIBERNATE");
+
+// Wait for both WebSocket and ?cwd/?event=schedule/changed watcher to transition to hibernated!
+for (let i = 0; i < 400 && (sub.state !== "hibernated" || hibEvents.length === 0); i += 1) {{
+    await delay(20);
+}}
+assert.equal(sub.state, "hibernated", "expected sub.state=hibernated, got " + sub.state);
+assert.equal(hibEvents.length, 1);
+assert.equal(watchHibEvents.length, 1);
+console.log("CLIENT_OBSERVED_HIBERNATED");
+
+// Wait for supervisor to confirm a 600ms quiet window with ZERO spurious socket wakes, then trigger cold wake #2!
+await new Promise((resolve) => process.stdin.once("data", () => {{
+    process.stdin.pause();
+    resolve();
+}}));
+
+const listed = await client.schedule.list({{ cwd: {ws_dir!r} }});
+assert.ok(listed.definitions.some((d) => d.alias === "daily-piano"), JSON.stringify(listed));
+for (let i = 0; i < 200 && sub.state !== "connected"; i += 1) {{
+    await delay(10);
+}}
+assert.equal(sub.state, "connected", "cold wake #2 automatically woke hibernated schedule.watch subscription");
+assert.equal(unhandled.length, 0, "unexpected unhandledRejection: " + String(unhandled[0]));
+
+client.close();
+console.log("CLIENT_DONE");
+"""
+
+client_proc = subprocess.Popen(
+    [node_bin, "--conditions=plurnk-dev", "--input-type=module", "-e", client_js],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+
+# Wait until client queues its cold-wake #1 TCP SYN on sock, then spawn daemon incarnation 1 (systemd socket activation)!
+r_ready, _, _ = select.select([sock], [], [], 10.0)
+assert r_ready, f"client did not queue cold-wake #1 connection on socket: rc={client_proc.poll()} stderr={client_proc.stderr.read() if client_proc.poll() is not None else ''}"
+d1 = spawn_daemon()
+
+line1 = client_proc.stdout.readline().strip()
+assert line1 == "CLIENT_READY_FOR_HIBERNATE", f"unexpected client line1: {line1!r} stderr={client_proc.stderr.read()}"
+
+rc1 = d1.wait(timeout=15)
+err1 = d1.stderr.read()
+assert rc1 == 0, f"incarnation 1 failed ({rc1}): {err1}"
+assert "hibernating" in err1, err1
+
+line2 = client_proc.stdout.readline().strip()
+assert line2 == "CLIENT_OBSERVED_HIBERNATED", f"unexpected client line2: {line2!r} stderr={client_proc.stderr.read()}"
+
+# CRITICAL INVARIANT: Across a 600ms quiet sleep window while hibernated, ZERO connections may arrive on sock!
+spurious, _, _ = select.select([sock], [], [], 0.6)
+assert not spurious, "WAKE LOOP DETECTED: passive client or schedule.watch reconnected to socket after service/hibernating!"
+
+# Trigger cold wake #2 from client while NO daemon process exists!
+client_proc.stdin.write("WAKE\\n")
+client_proc.stdin.flush()
+client_proc.stdin.close()
+
+r_wake2, _, _ = select.select([sock], [], [], 10.0)
+assert r_wake2, "client did not queue cold-wake #2 connection on socket"
+d2 = spawn_daemon()
+
+line3 = client_proc.stdout.readline().strip()
+assert line3 == "CLIENT_DONE", f"unexpected client line3: {line3!r} stderr={client_proc.stderr.read()}"
+assert client_proc.wait(timeout=10) == 0
+
+# Incarnation 2 saw active schedule.list traffic (IDLE_EXIT_SEC=2s) and now self-hibernates cleanly to exit 0 too!
+rc2 = d2.wait(timeout=15)
+err2 = d2.stderr.read()
+assert rc2 == 0, f"incarnation 2 failed ({rc2}): {err2}"
+sock.close()
+print("SDK_SOCKET_HIBERNATION_OK")
+`;
+            const { stdout } = await execFileAsync(
+                "python3",
+                ["-c", pySupervisor, process.execPath, serviceScript, clientModuleUrl, scratch, wsDir],
+                { timeout: 35_000 },
+            );
+            assert.equal(stdout.trim(), "SDK_SOCKET_HIBERNATION_OK");
         } finally {
             await rm(scratch, { recursive: true, force: true });
         }

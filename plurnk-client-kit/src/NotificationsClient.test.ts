@@ -244,3 +244,76 @@ test("{§notifications} {§client-session-status} buildNotificationsUrl and Noti
     );
     client.close();
 });
+
+test("{§notifications} {§service-quiescence} NotificationsClient with filtered events pauses on service/hibernating without leaking service/hibernating into onNotification (#1818)", async () => {
+    let fetchCalls = 0;
+    const deliveredEvents: string[] = [];
+    const hibernatingPayloads: unknown[] = [];
+
+    const schedEnv = toDaemonNotification(
+        7,
+        2,
+        "schedule/changed",
+        {
+            workspaceId: 2,
+            alias: "daily-piano",
+            event: "status",
+            status: "review",
+        },
+        1_700_000_002_000,
+    );
+    const hibEnv = toDaemonNotification(
+        8,
+        null,
+        "service/hibernating",
+        {
+            idleSince: "2026-12-27T20:00:00.000Z",
+            nextWakeAt: null,
+        },
+        1_700_000_003_000,
+    );
+
+    const client = new NotificationsClient({
+        url: "http://127.0.0.1:1066/acp",
+        cwd: "/srv/funishments/gookie",
+        events: ["schedule/changed"],
+        sinceNow: true,
+        passive: true,
+        reconnectBaseMs: 10,
+        reconnectMaxMs: 20,
+        fetch: async () => {
+            fetchCalls += 1;
+            return new Response(
+                makeStream([
+                    ": heartbeat\n\n",
+                    `id: ep9:7\nevent: schedule/changed\ndata: ${JSON.stringify(schedEnv)}\n\n`,
+                    `id: ep9:8\nevent: service/hibernating\ndata: ${JSON.stringify(hibEnv)}\n\n`,
+                ]),
+                { status: 200, headers: { "content-type": "text/event-stream" } },
+            );
+        },
+        onNotification: (n) => {
+            deliveredEvents.push(n.event);
+        },
+        onHibernating: (payload) => {
+            hibernatingPayloads.push(payload);
+        },
+    });
+
+    try {
+        client.start();
+        for (let i = 0; i < 100 && client.state !== "hibernated"; i += 1) {
+            await delay(10);
+        }
+        assert.equal(client.state, "hibernated");
+        assert.equal(client.lastEventId, "ep9:8");
+        assert.deepEqual(deliveredEvents, ["schedule/changed"]);
+        assert.deepEqual(hibernatingPayloads, [{ idleSince: "2026-12-27T20:00:00.000Z", nextWakeAt: null }]);
+        assert.deepEqual(client.hibernating, { idleSince: "2026-12-27T20:00:00.000Z", nextWakeAt: null });
+
+        await delay(50);
+        assert.equal(fetchCalls, 1, "filtered ?passive=1 watcher must pause on service/hibernating without reconnecting");
+    } finally {
+        client.close();
+    }
+});

@@ -539,6 +539,7 @@ export default class Service {
                 configBridge,
                 reloadEnvironment,
             });
+            const bootActivityGeneration = daemon.activityGeneration;
             // {§module-lifecycle} — first-party daemon modules compose inside Daemon.start(),
             // and the socket never closes or rebinds between admission and readiness.
             await daemon.start();
@@ -580,7 +581,6 @@ export default class Service {
                 acpUrl = `http://${hostBracketed}:${acpAddr.port}/acp`;
                 healthUrl = `http://${hostBracketed}:${acpAddr.port}/health`;
             }
-            const bootActivityGeneration = daemon.activityGeneration;
             admitted = true;
             await queueLockAnnotation(routeText);
             process.stdout.write(`plurnk-service acp=${acpUrl} db=${JSON.stringify(dbPath)} route=${JSON.stringify(routeText)}\n`);

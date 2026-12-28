@@ -2505,31 +2505,43 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
 
             case "_plurnk_telemetry": {
                 if (!isRecord(update._meta) || !isRecord(update._meta.plurnk)) return null;
-                const statusRec = isRecord(update._meta.plurnk.status) ? update._meta.plurnk.status : null;
-                if (statusRec === null) return null;
+                const plurnkRec = update._meta.plurnk;
+                const hibRec =
+                    isRecord(plurnkRec.hibernating) && typeof plurnkRec.hibernating.idleSince === "string"
+                        ? { idleSince: plurnkRec.hibernating.idleSince, nextWakeAt: null }
+                        : undefined;
+                const statusRec = isRecord(plurnkRec.status) ? plurnkRec.status : null;
                 const matchesItem = (item: unknown): boolean => {
                     if (!isRecord(item)) return false;
                     if (isRecord(item.actorProfile) && item.actorProfile.id === isolatedId) return true;
                     if (typeof item.path === "string" && extractExteriorActorId(item.path) === isolatedId) return true;
                     return false;
                 };
-                const filteredInbox = Array.isArray(statusRec.inbox)
-                    ? statusRec.inbox.filter(matchesItem)
-                    : undefined;
-                const filteredOpen = Array.isArray(statusRec.openMessages)
-                    ? statusRec.openMessages.filter(matchesItem)
-                    : undefined;
-                if (filteredInbox === undefined && filteredOpen === undefined) {
+                const filteredInbox =
+                    statusRec !== null && Array.isArray(statusRec.inbox)
+                        ? statusRec.inbox.filter(matchesItem)
+                        : undefined;
+                const filteredOpen =
+                    statusRec !== null && Array.isArray(statusRec.openMessages)
+                        ? statusRec.openMessages.filter(matchesItem)
+                        : undefined;
+                const hasStatus = filteredInbox !== undefined || filteredOpen !== undefined;
+                if (!hasStatus && hibRec === undefined) {
                     return null;
                 }
                 return {
                     sessionUpdate: "_plurnk_telemetry",
                     _meta: {
                         plurnk: {
-                            status: {
-                                ...(filteredInbox !== undefined ? { inbox: filteredInbox } : {}),
-                                ...(filteredOpen !== undefined ? { openMessages: filteredOpen } : {}),
-                            },
+                            ...(hasStatus
+                                ? {
+                                      status: {
+                                          ...(filteredInbox !== undefined ? { inbox: filteredInbox } : {}),
+                                          ...(filteredOpen !== undefined ? { openMessages: filteredOpen } : {}),
+                                      },
+                                  }
+                                : {}),
+                            ...(hibRec !== undefined ? { hibernating: hibRec } : {}),
                         },
                     },
                 };

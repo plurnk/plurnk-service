@@ -398,12 +398,22 @@ export default class NotificationsEndpoint implements DaemonModule {
         let streaming = false;
         let liveWatermark = -1;
         const buffered: DaemonNotification[] = [];
-        const hydrationSourceFilter: NotificationFilter | undefined =
-            parsedFilter.workspaceId === undefined ? undefined : { workspaceId: parsedFilter.workspaceId };
         const projectNotificationForSubscriber = (
             notification: DaemonNotification,
         ): DaemonNotification | null => {
             if (fullAuthority) return notification;
+            if (notification.event === "service/hibernating") {
+                return toDaemonNotification(
+                    notification.id,
+                    null,
+                    "service/hibernating",
+                    {
+                        idleSince: notification.data.idleSince,
+                        nextWakeAt: null,
+                    },
+                    notification.timestamp,
+                );
+            }
             if (
                 notification.event === "workspace/created" &&
                 notification.workspaceId !== null &&
@@ -605,10 +615,12 @@ export default class NotificationsEndpoint implements DaemonModule {
             if (notification.id <= liveWatermark) return;
             const projected = projectNotificationForSubscriber(notification);
             if (projected === null) return;
-            if (!matchesNotificationFilter(projected, parsedFilter.filter)) return;
+            if (projected.event !== "service/hibernating" && !matchesNotificationFilter(projected, parsedFilter.filter)) {
+                return;
+            }
             liveWatermark = projected.id;
             writeEnvelope(projected);
-        }, hydrationSourceFilter);
+        });
 
         let stopKeepAlive = (): void => {};
         const conn: ActiveConnection = {
@@ -632,15 +644,24 @@ export default class NotificationsEndpoint implements DaemonModule {
             onClose: conn.close,
         });
 
-        const flushLiveFrom = (watermark: number): void => {
+        const flushLiveFrom = (watermark: number, emitBufferedHibernating = false): void => {
             liveWatermark = watermark;
             for (const item of buffered) {
                 if (closed || res.writableEnded || res.destroyed) break;
-                if (item.id <= liveWatermark) continue;
+                if (item.id <= liveWatermark && !(emitBufferedHibernating && item.event === "service/hibernating")) {
+                    continue;
+                }
                 const projected = projectNotificationForSubscriber(item);
                 if (projected === null) continue;
-                if (!matchesNotificationFilter(projected, parsedFilter.filter)) continue;
-                liveWatermark = projected.id;
+                if (
+                    projected.event !== "service/hibernating"
+                    && !matchesNotificationFilter(projected, parsedFilter.filter)
+                ) {
+                    continue;
+                }
+                if (projected.id > liveWatermark) {
+                    liveWatermark = projected.id;
+                }
                 writeEnvelope(projected);
             }
             buffered.length = 0;
@@ -845,6 +866,13 @@ export default class NotificationsEndpoint implements DaemonModule {
             const projected = projectNotificationForSubscriber(item);
             if (projected === null) continue;
             if (
+                parsedFilter.workspaceId !== undefined &&
+                projected.workspaceId !== null &&
+                projected.workspaceId !== parsedFilter.workspaceId
+            ) {
+                continue;
+            }
+            if (
                 parsedFilter.sessionId !== undefined &&
                 projected.sessionId !== null &&
                 !matchesNotificationFilter(projected, { sessionId: parsedFilter.sessionId })
@@ -875,7 +903,7 @@ export default class NotificationsEndpoint implements DaemonModule {
                 },
             ),
         );
-        flushLiveFrom(postSeq);
+        flushLiveFrom(postSeq, true);
     }
 
     async #parseFilter(

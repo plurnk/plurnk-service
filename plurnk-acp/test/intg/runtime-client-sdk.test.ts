@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { join } from "node:path";
-import { WebSocket } from "ws";
 import {
     ContentBlock,
     SessionUpdate,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import type { WebSocketConstructor } from "@agentclientprotocol/sdk/experimental/ws-client";
+import type { WebSocketLike } from "@agentclientprotocol/sdk/experimental/ws-client";
 import { NotificationsClient } from "@plurnk/plurnk-client-kit";
 import {
     Problems,
@@ -17,6 +16,7 @@ import {
     PlurnkAcpClient,
     type PermissionGateController,
 } from "../../src/client.ts";
+import { createRuntimeWebSocketConstructor } from "../../src/PlurnkAcpClient.ts";
 import { waitFor } from "../harness.ts";
 import { bindListener, openTestDatabase, SERVICE } from "./_helpers.ts";
 
@@ -50,18 +50,10 @@ test(
             }),
         });
 
-        const sockets: WebSocket[] = [];
-        class TrackingWs extends WebSocket {
-            constructor(
-                address: string | URL,
-                protocols?: string | string[],
-                options?: WebSocket.ClientOptions,
-            ) {
-                super(address, protocols, options);
-                sockets.push(this);
-            }
-        }
-        const TrackingWsCtor = TrackingWs as unknown as WebSocketConstructor;
+        const sockets: WebSocketLike[] = [];
+        const TrackingWsCtor = createRuntimeWebSocketConstructor((ws) => {
+            sockets.push(ws);
+        });
 
         let watchClient: NotificationsClient | null = null;
         let acpClient: PlurnkAcpClient | null = null;
