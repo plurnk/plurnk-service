@@ -8,6 +8,22 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.7.0 — 2026-12-28
+
+Features:
+
+- add /version contract and RENO normalization for runtime CLI wrappers (#1821)
+- add live witness checks and subprocess V8 coverage (#1819)
+
+Fixes:
+
+- harden socket-activated hibernation and native WebSocket client transport (#1818)
+- release: pass branch target to git merge in syncOneDistroRepo (#1815)
+
+Documentation:
+
+- fold 7 VM claims into ARCHITECTURE.md, retire MANIFESTO.md, and feature book (#1816)
+
 ## 14.6.0 — 2026-12-27
 
 Features:
