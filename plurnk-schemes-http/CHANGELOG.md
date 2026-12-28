@@ -1,5 +1,13 @@
 # @plurnk/plurnk-schemes-http
 
+## 14.7.0
+
+### Patch Changes
+
+- Updated dependencies
+  - @plurnk/plurnk-contracts@14.7.0
+  - @plurnk/plurnk-meta@14.7.0
+
 ## 14.6.0
 
 ### Patch Changes
