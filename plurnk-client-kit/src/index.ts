@@ -67,20 +67,50 @@ export {
     type ScheduledToolCall,
 } from "./ScheduleCommand.ts";
 export {
+    FAMILY_DISCOVER_FLAGS_BY_FAMILY,
+    FAMILY_LIST_FLAGS,
+    LIST_ORIGINS,
+    LIST_STATES,
+    MODELS_LIST_FLAGS,
+    MODELS_SORT_VALUES,
+    formatDiscoverPageFooter,
+    formatListPageFooter,
+    parseFamilyDiscoverArgs,
+    parseFamilyListArgs,
+    parseModelsArgs,
+    type ModelsSortOrder,
+    type ParsedModelsArgs,
+} from "./CollectionCommand.ts";
+export {
+    COMMAND_USAGE_TOPICS,
+    renderCommandUsage,
+    type CommandUsageSurface,
+} from "./CommandUsage.ts";
+export {
+    ARCHIVED_FILTER_VALUES,
+    EXTENSIONLESS_ROOT_FILENAMES,
     FAMILY_SUBCOMMANDS_BY_FAMILY,
     INTERACTIVE_COMMANDS,
+    INTERACTIVE_COMMAND_CATEGORIES,
     MCP_ADD_FLAGS,
     MCP_AUTH_MODES,
     PERSONAS_ADD_FLAGS,
     PLURNK_BUILTIN_TOOLS,
+    SESSION_LIFECYCLE_SUBCOMMANDS,
+    SHARE_FORMAT_VALUES,
+    WORKSPACE_LIFECYCLE_SUBCOMMANDS,
     WORKSPACE_URI_SCHEME_PREFIXES,
     buildPromptBlocks,
     classifyComposerInput,
     completeInteractiveCommand,
+    extractCopyTarget,
     extractDirectMcpExpression,
+    extractFencedCodeBlocks,
+    extractOpenPaths,
     formatShellTurnPrompt,
     formatVersionReport,
     longestCommonPrefix,
+    parseCopyArgs,
 } from "./InteractiveCommands.ts";
 export type * from "./InteractiveCommands.ts";
 export {
@@ -113,6 +143,7 @@ export {
     type ProtectedResourceMetadata,
 } from "./OAuthClient.ts";
 export {
+    extractEnabledMcpCatalog,
     flattenConfigSelectOptions,
     formatProblemSummary,
     parseSessionConfigOptions,
@@ -129,16 +160,20 @@ export {
     type SessionStatusInput,
 } from "./SessionProjection.ts";
 export {
+    coerceElicitationAnswer,
     extractMultiChoices,
     extractPrimaryType,
     extractSingleChoices,
     extractTitledConstChoices,
     parseElicitationSchema,
     resolveLocalSchemaRef,
+    selectPendingGate,
     type ElicitationFieldKind,
     type ParsedElicitationField,
     type ParsedElicitationSchema,
+    type PendingGateCandidate,
     type SchemaChoiceOption,
+    type SelectPendingGateOptions,
 } from "./ElicitationSchema.ts";
 export {
     isClientConfigAllowlistWritable,
@@ -167,3 +202,11 @@ export {
     type FormatStorageStatusOptions,
     type StorageSummary,
 } from "./StorageFormat.ts";
+export {
+    USAGE_FLAGS,
+    formatUsageCost,
+    formatUsageStatusReport,
+    formatUsageTokens,
+    parseUsageArgs,
+    type ParsedUsageArgs,
+} from "./UsageFormat.ts";

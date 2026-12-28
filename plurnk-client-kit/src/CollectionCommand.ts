@@ -57,8 +57,23 @@ export const FAMILY_DISCOVER_FLAGS_BY_FAMILY: Readonly<
     ]),
 });
 
+export const MODELS_SORT_VALUES = Object.freeze([
+    "selector",
+    "cost-asc",
+    "cost-desc",
+    "context-desc",
+] as const);
+
+export type ModelsSortOrder = (typeof MODELS_SORT_VALUES)[number];
+
+const isModelsSortOrder = (value: string): value is ModelsSortOrder =>
+    value === "selector" || value === "cost-asc" || value === "cost-desc" || value === "context-desc";
+
 export const MODELS_LIST_FLAGS: readonly { readonly value: string; readonly description: string }[] = Object.freeze([
     { value: "--provider", description: "Filter catalog models by provider id" },
+    { value: "--sort", description: "Sort models (selector, cost-asc, cost-desc, context-desc)" },
+    { value: "--min-cost", description: "Minimum input price in USD per 1M tokens" },
+    { value: "--max-cost", description: "Maximum input price in USD per 1M tokens" },
     { value: "--all", description: "Include unconfigured providers and models" },
     { value: "--offset", description: "Skip the first N matching models" },
     { value: "--limit", description: "Maximum models per page (1..100)" },
@@ -268,4 +283,118 @@ export const formatDiscoverPageFooter = (result: Readonly<Record<string, unknown
         return `Showing ${String(count)} of ${String(total)}`;
     }
     return null;
+};
+
+export interface ParsedModelsArgs {
+    readonly search?: string;
+    readonly provider?: string;
+    readonly all?: boolean;
+    readonly sort?: ModelsSortOrder;
+    readonly minInputPer1M?: number;
+    readonly maxInputPer1M?: number;
+    readonly offset?: number;
+    readonly limit?: number;
+}
+
+const parseNonNegativeCost = (flag: string, raw: string): number => {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || !/^\d+(?:\.\d+)?$/u.test(trimmed)) {
+        throw usageError(`Invalid ${flag}`, `${flag} must be a non-negative USD number.`);
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+        throw usageError(`Invalid ${flag}`, `${flag} must be a non-negative USD number.`);
+    }
+    return parsed;
+};
+
+/**
+ * {§client-collection-browsing} Parses `models` / `/models` catalog query flags (`[search...]`, `--provider`,
+ * `--sort`, `--min-cost`, `--max-cost`, `--all`, `--offset`, `--limit`) onto the daemon's `models.list` contract.
+ */
+export const parseModelsArgs = (
+    args: readonly string[],
+    options?: { readonly defaultLimit?: number },
+): ParsedModelsArgs => {
+    let provider: string | undefined;
+    let all = false;
+    let sort: ModelsSortOrder | undefined;
+    let minInputPer1M: number | undefined;
+    let maxInputPer1M: number | undefined;
+    let offset: number | undefined;
+    let limit: number | undefined;
+    const searchTerms: string[] = [];
+
+    const parseSort = (raw: string): ModelsSortOrder => {
+        const trimmed = raw.trim();
+        if (isModelsSortOrder(trimmed)) {
+            return trimmed;
+        }
+        throw usageError(
+            "Invalid --sort",
+            `--sort must be one of: ${MODELS_SORT_VALUES.join(", ")}.`,
+        );
+    };
+
+    for (let i = 0; i < args.length; i += 1) {
+        const tok = args[i] ?? "";
+        if (tok === "--provider") {
+            provider = requireValue("--provider", args[++i]);
+        } else if (tok.startsWith("--provider=")) {
+            provider = tok.slice("--provider=".length);
+        } else if (tok === "--sort") {
+            sort = parseSort(requireValue("--sort", args[++i]));
+        } else if (tok.startsWith("--sort=")) {
+            sort = parseSort(tok.slice("--sort=".length));
+        } else if (tok === "--min-cost") {
+            minInputPer1M = parseNonNegativeCost("--min-cost", requireValue("--min-cost", args[++i]));
+        } else if (tok.startsWith("--min-cost=")) {
+            minInputPer1M = parseNonNegativeCost("--min-cost", tok.slice("--min-cost=".length));
+        } else if (tok === "--max-cost") {
+            maxInputPer1M = parseNonNegativeCost("--max-cost", requireValue("--max-cost", args[++i]));
+        } else if (tok.startsWith("--max-cost=")) {
+            maxInputPer1M = parseNonNegativeCost("--max-cost", tok.slice("--max-cost=".length));
+        } else if (tok === "--all") {
+            all = true;
+        } else if (tok === "--offset") {
+            offset = parseIntegerOption("--offset", requireValue("--offset", args[++i]), 0, Number.MAX_SAFE_INTEGER);
+        } else if (tok.startsWith("--offset=")) {
+            offset = parseIntegerOption("--offset", tok.slice("--offset=".length), 0, Number.MAX_SAFE_INTEGER);
+        } else if (tok === "--limit") {
+            limit = parseIntegerOption("--limit", requireValue("--limit", args[++i]), 1, 100);
+        } else if (tok.startsWith("--limit=")) {
+            limit = parseIntegerOption("--limit", tok.slice("--limit=".length), 1, 100);
+        } else if (tok.startsWith("--")) {
+            throw usageError(
+                "Unknown models option",
+                `Unknown models option '${tok}'. Expected --provider, --sort, --min-cost, --max-cost, --all, --offset, or --limit.`,
+            );
+        } else if (tok.length > 0) {
+            searchTerms.push(tok);
+        }
+    }
+
+    if (
+        minInputPer1M !== undefined
+        && maxInputPer1M !== undefined
+        && minInputPer1M > maxInputPer1M
+    ) {
+        throw usageError(
+            "Invalid cost range",
+            `--min-cost (${String(minInputPer1M)}) cannot exceed --max-cost (${String(maxInputPer1M)}).`,
+        );
+    }
+
+    const search = searchTerms.length > 0 ? searchTerms.join(" ") : undefined;
+    const resolvedLimit = limit ?? options?.defaultLimit;
+    return {
+        ...(search !== undefined ? { search } : {}),
+        ...(provider !== undefined && provider.trim().length > 0 ? { provider: provider.trim() } : {}),
+        ...(all ? { all: true } : {}),
+        ...(sort !== undefined ? { sort } : {}),
+        ...(minInputPer1M !== undefined ? { minInputPer1M } : {}),
+        ...(maxInputPer1M !== undefined ? { maxInputPer1M } : {}),
+        ...(offset !== undefined ? { offset } : {}),
+        ...(resolvedLimit !== undefined ? { limit: resolvedLimit } : {}),
+    };
 };
