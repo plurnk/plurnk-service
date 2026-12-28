@@ -1,5 +1,14 @@
 # @plurnk/plurnk-auth
 
+## 14.8.0
+
+### Patch Changes
+
+- Updated dependencies [f0bd571]
+  - @plurnk/plurnk-client-kit@14.8.0
+  - @plurnk/plurnk-contracts@14.8.0
+  - @plurnk/plurnk-meta@14.8.0
+
 ## 14.7.1
 
 No changes in this release.

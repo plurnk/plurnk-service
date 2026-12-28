@@ -1,5 +1,12 @@
 # @plurnk/plurnk-schemes-http
 
+## 14.8.0
+
+### Patch Changes
+
+- @plurnk/plurnk-contracts@14.8.0
+  - @plurnk/plurnk-meta@14.8.0
+
 ## 14.7.1
 
 No changes in this release.

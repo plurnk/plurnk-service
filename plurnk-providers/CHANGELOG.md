@@ -1,5 +1,14 @@
 # @plurnk/plurnk-providers
 
+## 14.8.0
+
+### Patch Changes
+
+- @plurnk/plurnk-aliases@14.8.0
+  - @plurnk/plurnk-contracts@14.8.0
+  - @plurnk/plurnk-meta@14.8.0
+  - @plurnk/plurnk-models@14.8.0
+
 ## 14.7.1
 
 No changes in this release.

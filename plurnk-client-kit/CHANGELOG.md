@@ -1,5 +1,19 @@
 # @plurnk/plurnk-client-kit
 
+## 14.8.0
+
+### Minor Changes
+
+- f0bd571: Erase the retired `...` composer sigil, add shared `/copy [code]` and `/usage`
+  contracts, extend `parseModelsArgs` with `--sort` and cost bounds, export
+  surface-adaptable per-verb usage tables, add session/workspace lifecycle
+  completions, and export `extractOpenPaths`, `selectPendingGate`, and
+  `coerceElicitationAnswer` (`#1826`, `#1828`, `#1829`).
+
+### Patch Changes
+
+- @plurnk/plurnk-contracts@14.8.0
+
 ## 14.7.1
 
 No changes in this release.
