@@ -17,7 +17,7 @@ Generated deterministically from `deps-waivers.json` (`npm run standards:write`;
 
 | Family | Standard | Upstream Pin | Disposition | Witness / Issue / Rationale | Verified |
 | --- | --- | --- | --- | --- | --- |
-| MCP | [Model Context Protocol (core schema)](https://github.com/modelcontextprotocol/modelcontextprotocol) | `de10e9ade1` | `adopted` | {§mcp-authority}, {§mcp-http-server} · `plurnk-mcp/src/McpServerModule.test.ts` | 2026-12-26 |
+| MCP | [Model Context Protocol (core schema)](https://github.com/modelcontextprotocol/modelcontextprotocol) | `450c57594c` | `adopted` | {§mcp-authority}, {§mcp-http-server} · `plurnk-mcp/src/McpServerModule.test.ts` | 2026-12-28 |
 | MCP | [MCP Tasks Extension (SEP-2663)](https://github.com/modelcontextprotocol/ext-tasks) | `09781e83a0` | `adopted` | {§mcp-tasks}, {§mcp-http-server} · `plurnk-mcp/src/McpServerModule.test.ts` | 2026-12-25 |
 | MCP | [MCP Skills Extension (SEP-2640)](https://github.com/modelcontextprotocol/ext-skills) | `1556add740` | `adopted` | {§mcp-skills}, {§skills-sources} · `plurnk-mcp/src/McpResources.test.ts` | 2026-12-20 |
 | MCP | [MCP Auth Extensions (Client Credentials & EMA)](https://github.com/modelcontextprotocol/ext-auth) | `7b5b697afa` | `adopted` | {§oauth-client-credentials}, {§mcp-ema}, {§auth-oauth} · `plurnk-mcp/src/ema.test.ts` · [#664](https://github.com/plurnk/plurnk-service/issues/664) | 2026-12-25 |

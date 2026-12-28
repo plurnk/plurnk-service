@@ -121,14 +121,14 @@
                 "track": "branch",
                 "ref": "main",
                 "path": "schema",
-                "pinned": "de10e9ade14b9ba96c6dbc2f08f25818eadae5cc",
+                "pinned": "450c57594cee209b626f2fa339f621eeb5caec3e",
                 "disposition": "adopted",
                 "specTags": [
                     "mcp-authority",
                     "mcp-http-server"
                 ],
                 "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
-                "verifiedAt": "2026-12-26",
+                "verifiedAt": "2026-12-28",
                 "budgetDays": 14,
                 "notes": "Core 2026-07-28 MCP v2 protocol (stateless, MRTR, Streamable HTTP, 39 client conformance scenarios)"
             },
