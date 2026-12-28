@@ -2,8 +2,8 @@
 
 The runtime behind [Plurnk](https://github.com/plurnk/plurnk): an agentic operating environment on Linux, macOS, and Windows via WSL2, powered by a virtual machine shared across `model`, `client`, and `_plurnk` principals — with one universal `mcp` tool envelope, one URI address space, one selection algebra, a persistent SQLite journal, and a durable multi-session and obligation graph.
 
-- **Start here to use Plurnk:** [Plurnk](https://github.com/plurnk/plurnk#get-started) (`plurnk` CLI, **Plurnk Term**, and **Plurnk Web** at `http://127.0.0.1:1066/`).
-- **Why it is built this way:** [MANIFESTO.md](MANIFESTO.md).
+- **Start here to use Plurnk:** [Plurnk](https://github.com/plurnk/plurnk#get-started) (`plurnk` CLI, **Plurnk Term**, **Plurnk Web** at `http://127.0.0.1:1066/`, and [`@plurnkbot`](https://plurnk.ai)).
+- **Learn the paradigm & patterns:** [Practicing Plurnk: Building Agentic Solutions with Plurnk](https://plurnk.github.io/plurnk-book/) · [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Core organs
 
@@ -71,7 +71,7 @@ flowchart LR
 
 | Area | Authority |
 |---|---|
-| Manifesto & architecture | [MANIFESTO.md](MANIFESTO.md) · [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Book & architecture | [Practicing Plurnk](https://plurnk.github.io/plurnk-book/) · [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Installation, `.env` cascade & backups | [INSTALL.md](plurnk-core/INSTALL.md) (`plurnk-service config defaults`) |
 | Security & operator assurance | [SECURITY.md](SECURITY.md) · [ASSURANCE.md](ASSURANCE.md) |
 | Operations, contracts & parser | [plurnk.md](plurnk-contracts/plurnk.md) · [Contracts](plurnk-contracts/README.md) · [Parser](plurnk-parser/README.md) |

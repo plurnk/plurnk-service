@@ -9,6 +9,18 @@ workspace address space, statement AST, consent gate, and causal journal, whethe
 standard ACPv2, MCPv2, Agent Skills, OAuth 2.1, OpenTelemetry, and SSE (`/notifications`). Package
 specifications own behavior; design history lives in Git and Forge issues.
 
+## The seven virtual-machine claims
+
+| Claim | VM contract | What this forbids |
+| --- | --- | --- |
+| **1. One shared machine, three principals** | `model` (stochastic reasoning), `client` (human operators and external applications over ACPv2 or `/mcp`, even with no model configured), and `_plurnk` (zero-inference schedules, sentinels, stream settlements, and derivations) share one workspace state machine, statement AST, and SQLite journal (`project_root` optional). | Subsystems, schemes, or UI workflows that assume a local Git repository on disk, wake a `model` turn where deterministic `_plurnk` or `client` dispatch suffices, or drop to shell/browser escape hatches for missing VM semantics. |
+| **2. Fixed `mcp` instruction set + RENO (`{§reno}`)** | Built-in verbs, executors, workspace Functionality families, `question`/`storage`, and external MCP servers all dispatch through one fixed `mcp` wire tool (for example, `{"server": "plurnk", "tool": "read", "aside": "inspect entry point", "arguments": {"path": "src/server.py", "range": "1,80"}}`), keeping `tools[]` overhead constant and prefix KV caches stable; RENO deterministically normalizes `"model"`-tier near-misses and reflects canonical syntax back through `toMcpCall` and `ops://` ({§parse-recovery}). | Dynamic `tools[]` mutation across turns, punitive `400` refusals on deterministically normalizable emissions, silent destructive mis-normalizations on mutating verbs, and RENO advisory spam in the packet ({§diagnostic-observation}). |
+| **3. Universal URI addressability** | Project files, `workspace:///` storage, `log:///` receipts, `ops://` programs, `exec:///` streams, `session://` peers, `reasoning://` traces, `skill://` and `persona://` trees, `<mcp>:///` resources, and `http(s)://` targets share one URI space; consent gates attach to target URIs and effect classes ({§proposal}). | Unaddressable ephemeral tool outputs, tool-name-only permission gates disconnected from target URIs and effect classes, and opaque subagents hiding transcripts outside the session graph. |
+| **4. Model-owned working memory (`{§tokenomics}`)** | Every journal row carries its `log:///` address and `chars/2` curation weight; the model distills `note`s, archives excerpts (`copy`, `move`), and retires stale observations (`kill`) non-destructively while SQLite retains the underlying `log:///` record ({§log-history-projection}, {§log-kill-scope}). | Daemon-initiated context compaction, silent summarization, automatic row folding, or behind-the-scenes eviction that the model did not emit. |
+| **5. Pull, not push (`{§teaching-corpus}`)** | Explicit `range`/`pattern` selections return requested slices; unscoped reads and settled streams return bounded previews with total extent; oversized results settle as `413` receipts without mutating the active packet; the operating card and Turn-0 tool index stay minimal while full schemas (`mcp:///`) and manuals (`skill://plurnk/**`) wait until pulled. | Unbounded output floods into the packet, unbudgeted Turn-0 prompt bloat, and repeating Tier-3 reference manuals or defensive workflow lectures in the hot path. |
+| **6. Uniform selection algebra** | Every verb shares one `pattern` field across six dialects — literal/glob, `/regex/`, `//xpath`, `$jsonpath`, `~fts5`, and `&symbol` (`&sym`, `&<sym`, `&>sym`) — with identical semantics across every verb and URI scheme. | Per-resource search silos or verb-specific query syntaxes that break uniform `pattern` and `range` semantics. |
+| **7. Orthogonality under a teaching budget** | Verbs, URI schemes, mimetype projections, and Functionality families compose multiplicatively while teaching cost grows additively: adding a `scheme`, Tree-sitter `mimetype`, or MCP server immediately composes with every existing verb and pattern dialect. | Ad-hoc single-purpose built-in verbs when an existing verb composed with a URI scheme, mimetype projection, or Functionality family expresses the capability orthogonally. |
+
 ## Standards and substrate
 
 ```mermaid
@@ -196,8 +208,7 @@ A project root never contributes executable daemon code; third-party plugin pack
 | Document | Role |
 | --- | --- |
 | `README.md` | Listener map (`:1066`), quickstart entry points, and repository overview. |
-| `MANIFESTO.md` | Architectural constitution: the seven VM claims, their cost-asymmetry rationale (including RENO and pull-not-push budget discipline), and what each claim forbids. |
-| `ARCHITECTURE.md` / `ASSURANCE.md` / `STANDARDS.md` | System boundaries, package ownership, configuration law, state authority, security controls, and upstream standards dispositions. |
+| `ARCHITECTURE.md` / `ASSURANCE.md` / `STANDARDS.md` | The seven VM claims and what each forbids, system boundaries, package ownership, configuration law, state authority, security controls, and upstream standards dispositions. |
 | `AGENTS.md` / `MODEL_DOC_STYLE.md` / `CONTRIBUTING.md` | Contributor and agent operating rules, organ-to-contract routing, model-communication tiers, gates, and release procedures. |
 | `SPEC.md` (per package) | Normative behavioral contracts anchored by `§tag` headings; code, panels, tests, and guides cite `{§tag}`, verified mechanically by `@plurnk/plurnk-spec-check`. |
 

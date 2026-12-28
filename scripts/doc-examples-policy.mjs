@@ -7,8 +7,8 @@ import { usage } from "./lib/usage.mjs";
 
 usage(import.meta, `
 usage: node scripts/doc-examples-policy.mjs   (a step of npm run root:lint)
-Parses universal mcp wire-tool JSON examples across MANIFESTO.md, README.md, plurnk-contracts/plurnk.md, plurnk-*/docs/**/*.md, and plurnk-*/skills/**/*.md through PlurnkParser.lowerMcpCall on the strict "statements" tier and enforces canonical { server, tool, aside, arguments } key order ({§teaching-corpus}, {§reno}, {§lint-gate}).
-Reads: MANIFESTO.md, README.md, plurnk-contracts/plurnk.md, plurnk-*/docs/**/*.md, plurnk-*/skills/**/*.md.
+Parses universal mcp wire-tool JSON examples across ARCHITECTURE.md, README.md, plurnk-contracts/plurnk.md, plurnk-*/docs/**/*.md, and plurnk-*/skills/**/*.md through PlurnkParser.lowerMcpCall on the strict "statements" tier and enforces canonical { server, tool, aside, arguments } key order ({§teaching-corpus}, {§reno}, {§lint-gate}).
+Reads: ARCHITECTURE.md, README.md, plurnk-contracts/plurnk.md, plurnk-*/docs/**/*.md, plurnk-*/skills/**/*.md.
 Writes: violations to stderr; exit 1 on any.
 `);
 
@@ -155,7 +155,7 @@ export const inspectDocExamples = (sources) => {
 
 export const loadDocExampleSources = async (root) => {
     const relPaths = [
-        "MANIFESTO.md",
+        "ARCHITECTURE.md",
         "README.md",
         "plurnk-contracts/plurnk.md",
         ...(await Array.fromAsync(glob(["plurnk-*/docs/**/*.md", "plurnk-*/skills/**/*.md"], { cwd: root }))),

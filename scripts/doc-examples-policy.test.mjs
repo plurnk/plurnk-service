@@ -8,14 +8,14 @@ const root = resolve(import.meta.dirname, "..");
 test("{§teaching-corpus} {§reno} {§lint-gate} repository Markdown mcp JSON examples lower cleanly on statements tier in canonical key order", async () => {
     const sources = await loadDocExampleSources(root);
     const { checked, violations } = inspectDocExamples(sources);
-    assert.ok(checked >= 10, `expected at least 10 mcp JSON doc examples, found ${checked}`);
+    assert.ok(checked >= 3, `expected at least 3 mcp JSON doc examples, found ${checked}`);
     assert.deepEqual(violations, []);
 });
 
 test("{§teaching-corpus} {§reno} {§lint-gate} inspectDocExamples rejects non-canonical key order, unknown top-level keys, and invalid strict-tier payloads", () => {
     const { checked, violations } = inspectDocExamples([
         {
-            name: "MANIFESTO.md",
+            name: "ARCHITECTURE.md",
             content: [
                 "```json",
                 JSON.stringify({

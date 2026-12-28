@@ -23,7 +23,7 @@ extensions included in the default installation. The terminal client is a separa
 | The deterministic tiers | `test:lint`, `test:unit`, `test:intg` per package, booted by `plurnk-core/test/setup.ts` (a fake `mocktest` provider on fixture-scaled reserves, never a real model). |
 | A release | `npm run changeset` with the change; `npm run release:version`, `release:check`, `release:publish`, `release:finalize` ({§package-release-contract}, {§release-finalization}); `CONTRIBUTING.md` § Release has the procedure, the major-only maintenance classes, and the per-major sweep. |
 | The bench | The `plurnk-bench` checkout beside this one; read `../plurnk-bench/deepswe/README.md` before launching anything, and never reconstruct its invocation from memory. |
-| Process boundaries, data flow, ownership | `MANIFESTO.md` (the 7 architectural claims and what each forbids); `ARCHITECTURE.md` (boundaries and ownership); a package's public contract is its `SPEC.md`; implementation notes sit near the code they describe. |
+| Process boundaries, data flow, ownership | `ARCHITECTURE.md` (the 7 VM claims and what each forbids, boundaries, and ownership); a package's public contract is its `SPEC.md`; implementation notes sit near the code they describe. |
 | Model-facing communication & docs | `MODEL_DOC_STYLE.md` (enforced in `root:lint` by `scripts/model-doc-policy.mjs`; {§teaching-corpus}) and Reflective Emission Normalization (`{§reno}` in `plurnk-parser/SPEC.md`). |
 
 ## Rules for operating
