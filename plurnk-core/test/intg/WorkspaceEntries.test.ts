@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test, { describe, type TestContext } from "node:test";
 import {
     Problems,
@@ -14,6 +15,7 @@ import { Mock } from "@plurnk/plurnk-providers";
 import Daemon from "../../src/server/Daemon.ts";
 import { OperationFailureError } from "../../src/sql/results.ts";
 import { openMigrated } from "./_db.ts";
+import { bindListener, serviceUrl } from "./_http.ts";
 import { fixtureExecutors, mcpMockTurn } from "./_mock.ts";
 import { viableWindow } from "./_provider.ts";
 import { waitForDb } from "./_rpc.ts";
@@ -582,6 +584,171 @@ describe("Workspace Extended Storage entries, CAS revisions, downloads, and Watc
                     },
                 ],
             );
+        },
+    );
+
+    test(
+        "{§workspace-entries} {§workspace-files} {§acp-workspace-entries} real-daemon HTTP /entries and /files downloads resolve skill:// and workspace:/// .svg and non-handler media extensions via mimetypeForExtension with active-content sandbox headers while keeping VM text channels on text/markdown",
+        async (t) => {
+            const sandbox = await mkdtemp(join(tmpdir(), "plurnk-svg-http-intg-"));
+            t.after(async () => {
+                await rm(sandbox, { recursive: true, force: true });
+            });
+            const projectRoot = join(sandbox, "science-ws");
+            const skillDir = join(projectRoot, ".agents", "skills", "science-curriculum");
+            await mkdir(join(skillDir, "figures"), { recursive: true });
+            await mkdir(join(skillDir, "media"), { recursive: true });
+            await mkdir(join(projectRoot, "figures"), { recursive: true });
+            await mkdir(join(projectRoot, "media"), { recursive: true });
+
+            await writeFile(
+                join(skillDir, "SKILL.md"),
+                [
+                    "---",
+                    "name: science-curriculum",
+                    "description: Bundled SVG figures and media clips.",
+                    "---",
+                    "Embed figures/leaf.svg and media/clip.mp4.",
+                    "",
+                ].join("\n"),
+                "utf8",
+            );
+            const svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>\n';
+            const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0xff, 0xfe]);
+            const avifBytes = Buffer.from([0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66, 0x80, 0x99]);
+            const corruptSvgBytes = Buffer.from("<svg>\0binary-smuggled</svg>", "latin1");
+
+            await writeFile(join(skillDir, "figures", "leaf.svg"), svgMarkup, "utf8");
+            await writeFile(join(skillDir, "figures", "corrupt.svg"), corruptSvgBytes);
+            await writeFile(join(skillDir, "media", "clip.mp4"), mp4Bytes);
+            await writeFile(join(skillDir, "media", "hero.avif"), avifBytes);
+
+            await withEnv({ PLURNK_SERVICE_PROJECT_ROOT_BASE: sandbox }, async () => {
+                const db = await openMigrated();
+                const http = await bindListener();
+                const provider = new Mock({
+                    contextWindow: viableWindow() * 4,
+                    responses: [
+                        mcpMockTurn(`await plurnk.edit({ path: "workspace:///figures/generated.svg", text: ${JSON.stringify(svgMarkup)} });`),
+                        mcpMockTurn('await plurnk.done({ text: "Wrote workspace SVG." });'),
+                    ],
+                });
+                const daemon = new Daemon({ db, provider, http });
+                t.after(async () => {
+                    await daemon.stop();
+                    await http.close();
+                    await db.close();
+                });
+                await daemon.start();
+                http.admit();
+                const baseUrl = serviceUrl(http);
+
+                const { workspaceId } = await daemon.createWorkspace({ name: "science", projectRoot });
+                await daemon.activateWorkspace({ workspaceId });
+                await daemon.writeWorkspaceFile({
+                    workspaceId,
+                    path: "figures/diagram.svg",
+                    content: svgMarkup,
+                    createOnly: true,
+                });
+                await daemon.uploadWorkspaceFile({
+                    workspaceId,
+                    path: "media/clip.mp4",
+                    stream: Readable.from([mp4Bytes]),
+                    createOnly: true,
+                });
+
+                // 1. Model writes workspace:///figures/generated.svg without explicit MIME (VM stores text/markdown).
+                const { sessionId } = await daemon.createSession({ workspaceId, name: "main" });
+                const { loopId } = await daemon.runLoop({
+                    workspaceId,
+                    sessionId,
+                    prompt: "Create SVG diagram.",
+                    source: "acp://operator/sessions/main/messages/m1",
+                });
+                await waitForDb(
+                    async () => (await daemon.listSessionLoops({ workspaceId, sessionId })).find((l) => l.id === loopId),
+                    (loop) => loop?.status === 200,
+                    { timeoutMs: 10_000 },
+                );
+
+                const vmEntry = await daemon.readEntry({
+                    workspaceId,
+                    target: "workspace:///figures/generated.svg",
+                });
+                assert.equal(
+                    vmEntry.entry?.channels.body?.mimetype,
+                    "text/markdown",
+                    "VM channel storage keeps TEXT_PRIMITIVE_MIMETYPE untouched for line-anchored read/edit",
+                );
+
+                // 2. Real HTTP GET /acp/:workspaceId/entries?target=skill://science-curriculum/figures/leaf.svg
+                const skillSvgUrl = `${baseUrl}/acp/${workspaceId}/entries?target=${encodeURIComponent("skill://science-curriculum/figures/leaf.svg")}`;
+                const skillSvgRes = await fetch(skillSvgUrl);
+                assert.equal(skillSvgRes.status, 200);
+                assert.equal(skillSvgRes.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+                assert.equal(skillSvgRes.headers.get("content-security-policy"), "sandbox");
+                assert.match(skillSvgRes.headers.get("content-disposition") ?? "", /^attachment; filename="leaf\.svg"/u);
+                assert.equal(skillSvgRes.headers.get("x-content-type-options"), "nosniff");
+                assert.equal(skillSvgRes.headers.get("etag"), `"${sha256Hex(svgMarkup)}"`);
+                assert.equal(await skillSvgRes.text(), svgMarkup);
+
+                const skillSvg304 = await fetch(skillSvgUrl, {
+                    headers: { "if-none-match": `"${sha256Hex(svgMarkup)}"` },
+                });
+                assert.equal(skillSvg304.status, 304);
+                assert.equal(skillSvg304.headers.get("content-security-policy"), "sandbox");
+
+                // 3. Real HTTP GET /acp/:workspaceId/entries for binary non-handler skill media (.mp4, .avif) and NUL-guarded .svg
+                const skillMp4Res = await fetch(
+                    `${baseUrl}/acp/${workspaceId}/entries?target=${encodeURIComponent("skill://science-curriculum/media/clip.mp4")}`,
+                );
+                assert.equal(skillMp4Res.status, 200);
+                assert.equal(skillMp4Res.headers.get("content-type"), "video/mp4");
+                assert.equal(skillMp4Res.headers.get("content-disposition"), null);
+                assert.deepEqual(Buffer.from(await skillMp4Res.arrayBuffer()), mp4Bytes);
+
+                const skillAvifRes = await fetch(
+                    `${baseUrl}/acp/${workspaceId}/entries?target=${encodeURIComponent("skill://science-curriculum/media/hero.avif")}`,
+                );
+                assert.equal(skillAvifRes.status, 200);
+                assert.equal(skillAvifRes.headers.get("content-type"), "image/avif");
+                assert.deepEqual(Buffer.from(await skillAvifRes.arrayBuffer()), avifBytes);
+
+                const corruptSvgRes = await fetch(
+                    `${baseUrl}/acp/${workspaceId}/entries?target=${encodeURIComponent("skill://science-curriculum/figures/corrupt.svg")}`,
+                );
+                assert.equal(corruptSvgRes.status, 200);
+                assert.equal(corruptSvgRes.headers.get("content-type"), "application/octet-stream");
+                assert.deepEqual(Buffer.from(await corruptSvgRes.arrayBuffer()), corruptSvgBytes);
+
+                // 4. Real HTTP GET /acp/:workspaceId/entries?target=workspace:///figures/generated.svg
+                const wsSvgRes = await fetch(
+                    `${baseUrl}/acp/${workspaceId}/entries?target=${encodeURIComponent("workspace:///figures/generated.svg")}`,
+                );
+                assert.equal(wsSvgRes.status, 200);
+                assert.equal(wsSvgRes.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+                assert.equal(wsSvgRes.headers.get("content-security-policy"), "sandbox");
+                assert.match(wsSvgRes.headers.get("content-disposition") ?? "", /^attachment; filename="generated\.svg"/u);
+                assert.equal(await wsSvgRes.text(), svgMarkup);
+
+                // 5. Real HTTP GET /acp/:workspaceId/files?path=figures/diagram.svg & media/clip.mp4 vs collaborative readWorkspaceFile
+                const fileSvgRes = await fetch(`${baseUrl}/acp/${workspaceId}/files?path=${encodeURIComponent("figures/diagram.svg")}`);
+                assert.equal(fileSvgRes.status, 200);
+                assert.equal(fileSvgRes.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+                assert.equal(fileSvgRes.headers.get("content-security-policy"), "sandbox");
+                assert.match(fileSvgRes.headers.get("content-disposition") ?? "", /^attachment; filename="diagram\.svg"/u);
+                assert.equal(await fileSvgRes.text(), svgMarkup);
+
+                const fileMp4Res = await fetch(`${baseUrl}/acp/${workspaceId}/files?path=${encodeURIComponent("media/clip.mp4")}`);
+                assert.equal(fileMp4Res.status, 200);
+                assert.equal(fileMp4Res.headers.get("content-type"), "video/mp4");
+                assert.deepEqual(Buffer.from(await fileMp4Res.arrayBuffer()), mp4Bytes);
+
+                const editorRead = await daemon.readWorkspaceFile({ workspaceId, path: "figures/diagram.svg" });
+                assert.equal(editorRead.mimetype, "text/markdown", "collaborative editor read remains editable text/markdown");
+                assert.equal(editorRead.content, svgMarkup);
+            });
         },
     );
 });
