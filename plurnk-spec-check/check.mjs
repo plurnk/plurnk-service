@@ -21,8 +21,9 @@ const UNBRACED_SOURCE_EXTENSIONS = new Set([
     ".ts", ".tsx", ".yaml", ".yml",
 ]);
 const DETERMINISTIC_TEST_FILE = /\.test\.(?:[cm]?[jt]sx?)$/i;
-const LIVE_OR_TERM_TEST_PATH = /(?:^|\/)(?:tiers\/(?:live|demo)|test\/(?:live|demo|term))\//;
-const TEST_CALL = /^[ \t]*(?:await[ \t]+)?(?:[A-Za-z_$][\w$]*\.)?(?:test|it)\s*\(\s*(`(?:\\[\s\S]|[^`])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*,/gm;
+const LIVE_TEST_PATH = /(?:^|\/)(?:tiers\/(?:live|demo)|test\/(?:live|demo))\//;
+const TERM_TEST_PATH = /(?:^|\/)test\/term\//;
+const TEST_CALL = /^[ \t]*(?:await[ \t]+)?(?:[A-Za-z_$][\w$]*\.)?(?:test|it|liveTest)\s*\(\s*(`(?:\\[\s\S]|[^`])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*,/gm;
 
 const locationOrder = (left, right) =>
     left.name.localeCompare(right.name)
@@ -92,7 +93,7 @@ const collectImportedDeclarations = (importedSpecs) => {
 
 const matchesWitnessSelector = (tag, selectors) =>
     selectors.some((selector) =>
-        selector.endsWith("-") ? tag.startsWith(selector) : tag === selector,
+        selector === "*" || (selector.endsWith("-") ? tag.startsWith(selector) : tag === selector),
     );
 
 const collectSpecTags = (files, importedSpecs = []) => {
@@ -206,6 +207,7 @@ export const unwitnessedAnchors = (files, options = {}) => {
         options.importedSpecs ?? [],
     );
     const witnessSelectors = options.witness ?? [];
+    const testWitnessSelectors = options.testWitness ?? [];
     const implWitnessed = new Set(
         references.filter(({ name }) => !isProse(name) && !isTest(name)).map(({ tag }) => tag),
     );
@@ -213,18 +215,21 @@ export const unwitnessedAnchors = (files, options = {}) => {
         references.filter(({ name }) => isTest(name)).map(({ tag }) => tag),
     );
     const bySpec = new Map();
-    const recordIfUnwitnessed = (tag, locations) => {
-        if (implWitnessed.has(tag) && testWitnessed.has(tag)) return;
+    const recordUnwitnessed = (tag, locations) => {
         const { name } = locations[0];
         bySpec.set(name, [...(bySpec.get(name) ?? []), tag]);
     };
     for (const [tag, locations] of declarations) {
-        recordIfUnwitnessed(tag, locations);
+        if (implWitnessed.has(tag) && testWitnessed.has(tag)) continue;
+        recordUnwitnessed(tag, locations);
     }
-    if (witnessSelectors.length > 0) {
+    if (witnessSelectors.length > 0 || testWitnessSelectors.length > 0) {
         for (const [tag, locations] of importedDeclarations) {
-            if (!matchesWitnessSelector(tag, witnessSelectors)) continue;
-            recordIfUnwitnessed(tag, locations);
+            const needsDual = witnessSelectors.length > 0 && matchesWitnessSelector(tag, witnessSelectors);
+            const needsTest = testWitnessSelectors.length > 0 && matchesWitnessSelector(tag, testWitnessSelectors);
+            if (!needsDual && !needsTest) continue;
+            if (needsDual ? (implWitnessed.has(tag) && testWitnessed.has(tag)) : testWitnessed.has(tag)) continue;
+            recordUnwitnessed(tag, locations);
         }
     }
     return Object.fromEntries([...bySpec.entries()]
@@ -252,10 +257,12 @@ export const witnessViolations = (files, allowance, options = {}) => {
     return violations.toSorted();
 };
 
-export const untaggedTests = (files) => {
+export const untaggedTests = (files, options = {}) => {
+    const includeLive = options.includeLive === true;
     const violations = [];
     for (const { name, text } of files) {
-        if (!DETERMINISTIC_TEST_FILE.test(name) || LIVE_OR_TERM_TEST_PATH.test(name)) continue;
+        if (!DETERMINISTIC_TEST_FILE.test(name) || TERM_TEST_PATH.test(name)) continue;
+        if (!includeLive && LIVE_TEST_PATH.test(name)) continue;
         for (const match of text.matchAll(TEST_CALL)) {
             const literal = match[1] ?? "";
             if ([...literal.matchAll(REFERENCE_TAG)].length > 0) continue;
@@ -345,7 +352,7 @@ const printLocations = (stderr, title, entries, render) => {
 };
 
 export const USAGE =
-    "Usage: plurnk-spec-check [directory] [--import pkg-or-path] [--witness prefix-or-tag] [--allowance file] [--write]";
+    "Usage: plurnk-spec-check [directory] [--import pkg-or-path] [--witness prefix-or-tag] [--test-witness prefix-or-tag] [--include-live] [--allowance file] [--write]";
 
 export const runSpecCheck = async (
     argv,
@@ -359,6 +366,8 @@ export const runSpecCheck = async (
             allowance: { type: "string" },
             import: { type: "string", multiple: true },
             witness: { type: "string", multiple: true },
+            "test-witness": { type: "string", multiple: true },
+            "include-live": { type: "boolean" },
             write: { type: "boolean" },
             help: { type: "boolean" },
         },
@@ -375,7 +384,12 @@ export const runSpecCheck = async (
         repositoryFiles(root),
         resolveImportedSpecs(root, values.import ?? []),
     ]);
-    const witnessOptions = { importedSpecs, witness: values.witness ?? [] };
+    const includeLive = values["include-live"] === true;
+    const witnessOptions = {
+        importedSpecs,
+        witness: values.witness ?? [],
+        testWitness: values["test-witness"] ?? [],
+    };
     if (values.write) {
         await fs.writeFile(
             allowancePath,
@@ -384,7 +398,7 @@ export const runSpecCheck = async (
     }
     const analysis = analyzeSpecReferences(files, { importedSpecs });
     const issueShorthands = ambiguousIssueShorthands(files);
-    const untagged = untaggedTests(files);
+    const untagged = untaggedTests(files, { includeLive });
     const allowance = allowancePath === null ? {} : JSON.parse(await fs.readFile(allowancePath, "utf8"));
     if (allowance === null || Array.isArray(allowance) || typeof allowance !== "object"
         || Object.values(allowance).some((tags) => !Array.isArray(tags) || tags.some((tag) => typeof tag !== "string"))) {
@@ -431,7 +445,9 @@ export const runSpecCheck = async (
     );
     printLocations(
         stderr,
-        "Deterministic test blocks without a specification-tag citation",
+        includeLive
+            ? "Test blocks without a specification-tag citation"
+            : "Deterministic test blocks without a specification-tag citation",
         untagged,
         ({ name, line, title }) => `${name}:${line} ${title}`,
     );

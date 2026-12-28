@@ -656,3 +656,108 @@ test("{§spec-check-cli} {§spec-check-tags} --import and --witness resolve exte
     assert.match(allViolations.stderr, /Deterministic test blocks without a specification-tag citation/u);
     assert.match(allViolations.stderr, /Ambiguous issue shorthands/u);
 });
+
+test("{§spec-check-cli} {§spec-check-tags} --include-live and --test-witness enforce live/demo title tags and test-only external contract witnesses", async (t) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "plurnk-spec-check-live-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+
+    const benchRepo = path.join(directory, "bench-repo");
+    const serviceSpecDir = path.join(directory, "service-pkg");
+    await mkdir(path.join(benchRepo, "tiers/live"), { recursive: true });
+    await mkdir(path.join(benchRepo, "tiers/demo"), { recursive: true });
+    await mkdir(path.join(benchRepo, "test/term"), { recursive: true });
+    await mkdir(serviceSpecDir, { recursive: true });
+    await run("git", ["init", "--quiet"], { cwd: benchRepo });
+    await writeFile(path.join(benchRepo, "package.json"), JSON.stringify({ name: "bench-repo", private: true }));
+    await writeFile(
+        path.join(serviceSpecDir, "SPEC.md"),
+        [
+            `# Service`,
+            `## ${declare("service-quiescence")} Hibernation contract`,
+            `Body.`,
+            `## ${declare("acp-actor-session")} Actor session contract`,
+            `Body.`,
+            `## ${declare("internal-sql")} Internal SQL contract`,
+            `Body.`,
+        ].join("\n"),
+    );
+
+    const liveFiles = [
+        {
+            name: "tiers/live/hibernation.test.ts",
+            text: [
+                `liveTest("${cite("service-quiescence")} hibernates cleanly", () => {});`,
+                `liveTest("untagged live drill", () => {});`,
+            ].join("\n"),
+        },
+        {
+            name: "tiers/demo/actors.test.ts",
+            text: `test("untagged demo drill", () => {});\n`,
+        },
+        {
+            name: "test/term/screen.test.ts",
+            text: `test("term screen remains exempt even with --include-live", () => {});\n`,
+        },
+    ];
+    assert.deepEqual(untaggedTests(liveFiles), []);
+    assert.deepEqual(untaggedTests(liveFiles, { includeLive: true }), [
+        { name: "tiers/demo/actors.test.ts", line: 1, title: "untagged demo drill" },
+        { name: "tiers/live/hibernation.test.ts", line: 2, title: "untagged live drill" },
+    ]);
+
+    for (const f of liveFiles) {
+        await writeFile(path.join(benchRepo, f.name), f.text);
+    }
+    const runInBench = async (argv) => {
+        const out = [];
+        const err = [];
+        const { exitCode } = await runSpecCheck(argv, {
+            cwd: benchRepo,
+            stdout: (line) => out.push(line),
+            stderr: (line) => err.push(line),
+        });
+        return { exitCode, stdout: out.join("\n"), stderr: err.join("\n") };
+    };
+
+    const failUntaggedLive = await runInBench([
+        "--include-live",
+        "--import", serviceSpecDir,
+        "--test-witness", "*",
+    ]);
+    assert.equal(failUntaggedLive.exitCode, 1);
+    assert.match(failUntaggedLive.stderr, /Test blocks without a specification-tag citation/u);
+    assert.match(failUntaggedLive.stderr, /tiers\/live\/hibernation\.test\.ts:2 untagged live drill/u);
+    assert.match(failUntaggedLive.stderr, /tiers\/demo\/actors\.test\.ts:1 untagged demo drill/u);
+    assert.match(failUntaggedLive.stderr, /acp-actor-session is cited by no implementation, panel or test/u);
+
+    // Fix the live/demo titles and witness acp-actor-session; allow internal-sql via --write
+    await writeFile(
+        path.join(benchRepo, "tiers/live/hibernation.test.ts"),
+        `liveTest("${cite("service-quiescence")} hibernates cleanly", () => {});\n`,
+    );
+    await writeFile(
+        path.join(benchRepo, "tiers/demo/actors.test.ts"),
+        `test("${cite("acp-actor-session")} isolates actors", () => {});\n`,
+    );
+    const writeAllowance = await runInBench([
+        "--include-live",
+        "--import", serviceSpecDir,
+        "--test-witness", "*",
+        "--allowance", "tiers/allowance.json",
+        "--write",
+    ]);
+    assert.equal(writeAllowance.exitCode, 0);
+    assert.match(writeAllowance.stdout, /1 anchors await a witness/u);
+    const writtenAllowance = JSON.parse(await readFile(path.join(benchRepo, "tiers/allowance.json"), "utf8"));
+    assert.deepEqual(writtenAllowance, { "../service-pkg/SPEC.md": ["internal-sql"] });
+
+    // Prefix and exact --test-witness selectors work without requiring implementation files in benchRepo
+    const prefixCheck = await runInBench([
+        "--include-live",
+        "--import", serviceSpecDir,
+        "--test-witness", "service-",
+        "--test-witness", "acp-actor-session",
+    ]);
+    assert.equal(prefixCheck.exitCode, 0);
+    assert.equal(prefixCheck.stdout, "spec references OK");
+});

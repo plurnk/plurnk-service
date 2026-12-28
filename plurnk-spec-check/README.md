@@ -20,12 +20,14 @@ any external contract selected by `--witness`) needs a citation from both
 implementation/panel and coverage, and every deterministic `test()` title cites
 at least one `{§tag}`.
 
-Client or extension repositories that implement shared contracts declared in an
-installed package's `SPEC.md` import those declarations and optionally enforce
-local dual witnesses by tag or prefix:
+Client, extension, or live/demo benchmark repositories that implement or verify
+shared contracts declared in external `SPEC.md` files import those declarations
+and optionally enforce dual witnesses (`--witness`), test-only witnesses
+(`--test-witness`), and live/demo title tags (`--include-live`):
 
 ```sh
 plurnk-spec-check --import @plurnk/plurnk-contracts --import @plurnk/plurnk-acp --witness client-
+plurnk-spec-check --include-live --import ../plurnk-service/plurnk-core/SPEC.md --test-witness '*' --allowance tiers/allowance.json
 ```
 
 Repositories with existing unwitnessed contracts may explicitly name a JSON
