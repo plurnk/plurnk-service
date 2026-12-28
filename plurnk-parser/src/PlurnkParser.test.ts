@@ -1431,4 +1431,151 @@ describe("PlurnkParser MCP IR and statements", () => {
         }));
         assert.equal(PlurnkParser.toMcpCall(entrySend).arguments.reply, false);
     });
+
+    test("{§reno} normalizes node -e, python3 -c, sh -c, and CLI-wrapper reflexes across js, python3, and sh on the model tier (#1821)", () => {
+        const lower = (
+            tool: string,
+            args: unknown,
+            executors?: readonly string[],
+        ) =>
+            PlurnkParser.toMcpCall(
+                singleStatement(
+                    PlurnkParser.lowerMcpCall(
+                        {
+                            name: "mcp",
+                            arguments: { server: "plurnk", tool, aside: "check", arguments: args },
+                        },
+                        executors !== undefined ? { executors } : {},
+                    ),
+                ),
+            );
+
+        // 1. Inline eval unwrapping in js (including `node` alias, `--input-type=module`, double-quoted template escapes, bare `-e`, `args`, `script: "-e"`, and `cwd`)
+        assert.deepEqual(lower("js", { text: "node -e 'console.log(42)'" }), {
+            server: "plurnk",
+            tool: "js",
+            aside: "check",
+            arguments: { text: "console.log(42)" },
+        });
+        assert.deepEqual(lower("node", { text: 'node --input-type=module --eval "import fs from \'node:fs\'; console.log(`ok=${Boolean(fs)}`)"' }), {
+            server: "plurnk",
+            tool: "js",
+            aside: "check",
+            arguments: { text: "import fs from 'node:fs'; console.log(`ok=${Boolean(fs)}`)" },
+        });
+        assert.deepEqual(lower("js", { text: "--eval='console.log(7)'" }), {
+            server: "plurnk",
+            tool: "js",
+            aside: "check",
+            arguments: { text: "console.log(7)" },
+        });
+        assert.deepEqual(lower("js", { text: "-e 'console.log(9)'", cwd: "packages/core" }), {
+            server: "plurnk",
+            tool: "js",
+            aside: "check",
+            arguments: { cwd: "packages/core", text: "console.log(9)" },
+        });
+        assert.deepEqual(lower("node", { args: ["-e", "console.log('argv')"] }), {
+            server: "plurnk",
+            tool: "js",
+            aside: "check",
+            arguments: { text: "console.log('argv')" },
+        });
+        assert.deepEqual(lower("js", { script: "-e", text: "console.log('flag-in-script')" }), {
+            server: "plurnk",
+            tool: "js",
+            aside: "check",
+            arguments: { text: "console.log('flag-in-script')" },
+        });
+        assert.deepEqual(lower("js", ["-e", "console.log('positional-pair')"]), {
+            server: "plurnk",
+            tool: "js",
+            aside: "check",
+            arguments: { text: "console.log('positional-pair')" },
+        });
+
+        // 2. Script invocation unwrapping in js (`node scripts/run.mjs --dry-run` & `args: ["scripts/run.mjs", ...]`)
+        assert.deepEqual(lower("js", { text: "node scripts/run.mjs --dry-run", cwd: "packages/core" }), {
+            server: "plurnk",
+            tool: "js",
+            aside: "check",
+            arguments: { script: "scripts/run.mjs", cwd: "packages/core", text: "--dry-run" },
+        });
+        assert.deepEqual(lower("node", { args: ["scripts/run.mjs", "--out", "my file.json"] }), {
+            server: "plurnk",
+            tool: "js",
+            aside: "check",
+            arguments: { script: "scripts/run.mjs", text: '--out "my file.json"' },
+        });
+
+        // 3. CLI-only flags (`-p`, `--test`) and shell pipelines (`|`) route to `plurnk.sh` when `sh` is enabled, and never escape to `sh` when `sh` is disabled
+        assert.deepEqual(lower("js", { text: "node -p 'process.version'" }), {
+            server: "plurnk",
+            tool: "sh",
+            aside: "check",
+            arguments: { text: "node -p 'process.version'" },
+        });
+        assert.deepEqual(lower("js", { text: "node -e 'console.log(1)' | head -n 1" }), {
+            server: "plurnk",
+            tool: "sh",
+            aside: "check",
+            arguments: { text: "node -e 'console.log(1)' | head -n 1" },
+        });
+        assert.deepEqual(lower("js", { text: "node -p 'process.version'" }, ["js"]), {
+            server: "plurnk",
+            tool: "js",
+            aside: "check",
+            arguments: { text: "node -p 'process.version'" },
+        });
+
+        // 4. Valid JavaScript expressions starting with identifier `node` remain untouched
+        for (const validJs of [
+            "node.appendChild(child);",
+            "node = document.body; console.log(node);",
+            "node - 1",
+            "node << 2",
+        ]) {
+            assert.deepEqual(lower("js", { text: validJs }), {
+                server: "plurnk",
+                tool: "js",
+                aside: "check",
+                arguments: { text: validJs },
+            });
+        }
+
+        // 5. Symmetric python3 (`-c`, `<script.py>`, `-m`) and sh (`sh -c` / `bash -c`) normalization
+        assert.deepEqual(lower("python3", { text: "python3 -u -c 'import sys; print(sys.version_info[0])'" }), {
+            server: "plurnk",
+            tool: "python3",
+            aside: "check",
+            arguments: { text: "import sys; print(sys.version_info[0])" },
+        });
+        assert.deepEqual(lower("python", { text: "python tools/report.py --limit 5" }), {
+            server: "plurnk",
+            tool: "python3",
+            aside: "check",
+            arguments: { script: "tools/report.py", text: "--limit 5" },
+        });
+        assert.deepEqual(lower("python3", { text: "python3 -m unittest discover" }), {
+            server: "plurnk",
+            tool: "sh",
+            aside: "check",
+            arguments: { text: "python3 -m unittest discover" },
+        });
+        assert.deepEqual(lower("sh", { text: "bash -c 'git status --short'" }), {
+            server: "plurnk",
+            tool: "sh",
+            aside: "check",
+            arguments: { text: "git status --short" },
+        });
+
+        // 6. Strict `"statements"` tier never rewrites authored strings
+        const strictJs = singleStatement(PlurnkParser.parseStatements(`plurnk.js({ text: "node -e 'console.log(1)'" })`));
+        assert.deepEqual(PlurnkParser.toMcpCall(strictJs), {
+            server: "plurnk",
+            tool: "js",
+            aside: "",
+            arguments: { text: "node -e 'console.log(1)'" },
+        });
+    });
 });
