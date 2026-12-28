@@ -18,6 +18,7 @@ import {
 import type { WorkspaceFileDownload } from "@plurnk/plurnk-contracts/port";
 import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
+import { FileByteSource, TEXT_PRIMITIVE_MIMETYPE } from "@plurnk/plurnk-schemes";
 import { createReadStream } from "node:fs";
 import type { Stats } from "node:fs";
 import { lstat, mkdir, readdir, realpath, rename, rm } from "node:fs/promises";
@@ -41,6 +42,7 @@ import Results, { OperationFailureError } from "../sql/results.ts";
 import type { PlurnkSchemeContext } from "../schemes/scheme-types.ts";
 import EntryCrud from "../schemes/_entry-crud.ts";
 import type StorageAccounting from "../schemes/StorageAccounting.ts";
+import { resolveDownloadMimetype } from "./download-mimetype.ts";
 
 export interface WorkspaceFilesDeps {
     readonly db: Db;
@@ -1200,7 +1202,12 @@ export default class WorkspaceFiles {
         if (acquired === null) {
             throw fail(404, "entry-not-found", `No file exists at '${resolved.rel}'.`, { path: resolved.rel });
         }
-        const mimetype = await FileMaterialization.detectMimetype(acquired.canonical, this.#mimetypes);
+        const { mimetype } = await resolveDownloadMimetype({
+            path: acquired.canonical,
+            source: new FileByteSource(async () => acquired.canonical),
+            mimetypes: this.#mimetypes,
+            fallback: TEXT_PRIMITIVE_MIMETYPE,
+        });
         return {
             path: resolved.rel,
             sizeBytes: Number(acquired.stats.size),

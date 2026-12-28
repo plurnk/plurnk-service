@@ -124,12 +124,61 @@ test("{§packet}: the operator's message and the model's own rows are never page
     const bomb = Array.from({ length: 400 }, (_, i) => `line ${i + 1}`).join("\n");
     const target = { scheme: "workspace", username: null, password: null, hostname: null, port: null, pathname: "/x", query: null, fragment: null };
     const prompt = { coordinate: "1/2/1", origin: "_plurnk", op: "send", source: "acp://operator/threads/t/messages/m", target, status: 200, rx: bomb, mimetype_rx: "text/markdown", tx: { body: "" }, folded: [], attrs: { kind: "message" } };
+    const scheduledPrompt = { coordinate: "1/2/2", origin: "_plurnk", op: "send", source: "schedule://nightly-briefing", target, status: 200, rx: JSON.stringify({ status: 200, resource: "message://main/00" }), mimetype_rx: "application/json", tx: { op: "send", body: { raw: bomb } }, mimetype_tx: "application/json", folded: [], attrs: { kind: "message" } };
     const note = { coordinate: "1/3/1", origin: "model", op: "note", source: null, target: null, status: 200, rx: JSON.stringify({ status: 200 }), mimetype_rx: "application/json", tx: { op: "note", body: bomb }, mimetype_tx: "application/json", folded: [], attrs: {} };
-    for (const [row, who] of [[prompt, "the operator's message keeps its own rule"], [note, "a note the model wrote stands whole"]] as const) {
+    for (const [row, who] of [
+        [prompt, "the operator's message keeps its own rule"],
+        [scheduledPrompt, "a scheduled kind=message prompt keeps its whole authored body regardless of source scheme"],
+        [note, "a note the model wrote stands whole"],
+    ] as const) {
         const [projected] = parseLogRecords(PacketWire.renderLog([row], countTokens));
         assert.match(String(projected?.body), /line 400$/m, who);
         assert.equal(projected?.preview, undefined, who);
+        assert.equal(projected?.event, undefined, who);
     }
+});
+
+test("{§packet} {§message-arrival}: machine/application kind=event arrivals project event: true and render their BodyPreview first page", () => {
+    const countTokens = (s: string): number => Math.ceil(s.length / 4);
+    const lines = Number(process.env.PLURNK_SERVICE_PREVIEW_LINES);
+    const chars = Number(process.env.PLURNK_SERVICE_PREVIEW_CHARS);
+    const bomb = Array.from({ length: 400 }, (_, i) => `event payload line ${i + 1}`).join("\n");
+    const row = {
+        coordinate: "1/1/1",
+        origin: "_plurnk",
+        op: "send",
+        source: "funishments:///play/deck-1#completed",
+        target: null,
+        status: 200,
+        rx: JSON.stringify({ status: 200, resource: "message://coach/alice_00" }),
+        mimetype_rx: "application/json",
+        tx: JSON.stringify({ op: "send", body: { raw: bomb } }),
+        mimetype_tx: "application/json",
+        folded: [],
+        attrs: JSON.stringify({
+            kind: "message",
+            event: true,
+            actor: { id: "alice", handle: "alice", name: "Alice" },
+        }),
+    };
+    const [projected] = parseLogRecords(PacketWire.renderLog([row], countTokens));
+    assert.equal(projected?.event, true);
+    assert.equal(projected?.source, "funishments:///play/deck-1#completed");
+    assert.deepEqual(projected?.actor, { id: "alice", handle: "alice", name: "Alice" });
+    assert.equal(projected?.resource, "message://coach/alice_00");
+    assert.match(String(projected?.body), /^ *1:event payload line 1$/m);
+    assert.doesNotMatch(String(projected?.body), new RegExp(`event payload line ${lines + 1}$`, "m"));
+    assert.equal(projected?.preview, `<1,${lines}> of 400 lines`);
+    assert.equal(projected?.lines, undefined);
+
+    const singleLineRow = {
+        ...row,
+        tx: JSON.stringify({ op: "send", body: { raw: "e".repeat(20_000) } }),
+    };
+    const [single] = parseLogRecords(PacketWire.renderLog([singleLineRow], countTokens));
+    assert.equal(single?.event, true);
+    assert.equal((String(single?.body).match(/e+/g) ?? []).reduce((n, m) => Math.max(n, m.length), 0), chars);
+    assert.equal(single?.preview, `<1,1,1,${chars + 1}> of <1,1,1,20001>`);
 });
 
 test("{§tokenomics} a small deliverable rides whole — whole-when-small is the common case, untouched", () => {

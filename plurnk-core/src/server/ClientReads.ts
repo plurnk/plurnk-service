@@ -7,8 +7,8 @@ import type Engine from "../loop/Engine.ts";
 import { PlurnkParser, parsePath } from "@plurnk/plurnk-parser";
 import { isRecord, Validator, type ApplicationStream, type ApplicationStreamChannel, type ClientEntryChannel, type ClientEntryFindItem, type ClientEntryFindResult, type EntryReadResult, type FindStatement, type LogEntryWire } from "@plurnk/plurnk-contracts";
 import type { WorkspaceEntryDownload } from "@plurnk/plurnk-contracts/port";
-import { PathMimetype } from "@plurnk/plurnk-schemes";
 import MimetypeBinary from "../content/mimetype-binary.ts";
+import { refineTextEntryDownloadMimetype, resolveDownloadMimetype } from "./download-mimetype.ts";
 import { entryChannelWireBytes } from "../schemes/_entry-crud.ts";
 import Plurnk from "../schemes/Plurnk.ts";
 import { contentHash } from "../sql/content-hash.ts";
@@ -428,13 +428,13 @@ export default class ClientReads {
                     { target: `skill://${skillAlias}/${skillSubpath}` },
                 );
             }
-            const rawMimetype = await PathMimetype.resolve(
-                skillSubpath,
-                "application/octet-stream",
-                this.#mimetypes,
-            );
-            const binary = await MimetypeBinary.isBinaryMimetype(rawMimetype, this.#mimetypes);
             const bytes = Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+            const { mimetype: rawMimetype, binary } = await resolveDownloadMimetype({
+                path: skillSubpath,
+                source: bytes,
+                mimetypes: this.#mimetypes,
+                fallback: "application/octet-stream",
+            });
             return {
                 target: `skill://${skillAlias}/${skillSubpath}`,
                 channel: "body",
@@ -514,9 +514,17 @@ export default class ClientReads {
             );
         }
         const [selectedChannelName, selectedChannel] = selectedPair;
-        const rawMimetype = selectedChannel.mimetype || "text/plain";
+        const storedMimetype = selectedChannel.mimetype || "text/plain";
+        const bytes = await entryChannelWireBytes(selectedChannel.content, storedMimetype, this.#mimetypes);
+        const rawMimetype = selectedChannelName === "body"
+            ? await refineTextEntryDownloadMimetype({
+                  path: parsed.pathname,
+                  storedMimetype,
+                  bytes,
+                  mimetypes: this.#mimetypes,
+              })
+            : storedMimetype;
         const binary = await MimetypeBinary.isBinaryMimetype(rawMimetype, this.#mimetypes);
-        const bytes = await entryChannelWireBytes(selectedChannel.content, rawMimetype, this.#mimetypes);
         return {
             target: readResult.entry.target,
             channel: selectedChannelName,
