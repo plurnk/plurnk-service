@@ -46,7 +46,7 @@ export interface InteractiveCommandSpec {
     readonly name: string;
     readonly usage: string;
     readonly summary: string;
-    readonly category: InteractiveCommandCategory;
+    readonly category?: InteractiveCommandCategory;
     readonly settingsSection?: string;
     readonly clientOnly?: "term" | "web";
 }
@@ -149,7 +149,9 @@ export const WORKSPACE_LIFECYCLE_SUBCOMMANDS: readonly FamilySubcommandSpec[] = 
     { value: "unarchive", description: "Restore an archived workspace" },
 ]);
 
-export const INTERACTIVE_COMMANDS: readonly InteractiveCommandSpec[] = Object.freeze([
+export const INTERACTIVE_COMMANDS: readonly (InteractiveCommandSpec & {
+    readonly category: InteractiveCommandCategory;
+})[] = Object.freeze([
     { name: "help", usage: "/help [verb]", summary: "Show the command index or one command's usage.", category: "inspect", settingsSection: "help" },
     { name: "version", usage: "/version", summary: "Show the client and connected daemon versions.", category: "inspect", settingsSection: "help" },
     { name: "update", usage: "/update", summary: "Update the model catalog and show how to update Plurnk packages.", category: "session" },
