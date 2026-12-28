@@ -1,5 +1,33 @@
 # @plurnk/plurnk-service
 
+## 14.8.0
+
+### Patch Changes
+
+- Updated dependencies [f0bd571]
+  - @plurnk/plurnk-client-kit@14.8.0
+  - @plurnk/plurnk-acp@14.8.0
+  - @plurnk/plurnk-agent-skills@14.8.0
+  - @plurnk/plurnk-auth@14.8.0
+  - @plurnk/plurnk-contracts@14.8.0
+  - @plurnk/plurnk-digest@14.8.0
+  - @plurnk/plurnk-execs@14.8.0
+  - @plurnk/plurnk-mcp@14.8.0
+  - @plurnk/plurnk-meta@14.8.0
+  - @plurnk/plurnk-mimetypes@14.8.0
+  - @plurnk/plurnk-mimetypes-application-json@14.8.0
+  - @plurnk/plurnk-mimetypes-text-diff@14.8.0
+  - @plurnk/plurnk-mimetypes-text-markdown@14.8.0
+  - @plurnk/plurnk-mimetypes-text-plain@14.8.0
+  - @plurnk/plurnk-models@14.8.0
+  - @plurnk/plurnk-modules@14.8.0
+  - @plurnk/plurnk-parser@14.8.0
+  - @plurnk/plurnk-personas@14.8.0
+  - @plurnk/plurnk-providers@14.8.0
+  - @plurnk/plurnk-schedule@14.8.0
+  - @plurnk/plurnk-schemes@14.8.0
+  - @plurnk/plurnk-skills@14.8.0
+
 ## 14.7.1
 
 ### Patch Changes

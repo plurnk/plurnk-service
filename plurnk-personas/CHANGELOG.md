@@ -1,5 +1,12 @@
 # @plurnk/plurnk-personas
 
+## 14.8.0
+
+### Patch Changes
+
+- @plurnk/plurnk-agent-skills@14.8.0
+  - @plurnk/plurnk-meta@14.8.0
+
 ## 14.7.1
 
 No changes in this release.

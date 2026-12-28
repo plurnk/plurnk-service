@@ -1,5 +1,11 @@
 # @plurnk/plurnk-mimetypes-application-sarif
 
+## 14.8.0
+
+### Patch Changes
+
+- @plurnk/plurnk-mimetypes-application-json@14.8.0
+
 ## 14.7.1
 
 No changes in this release.
