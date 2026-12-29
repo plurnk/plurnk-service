@@ -3,6 +3,7 @@
 // over DigestEvidence, preserving pre-curation tool outputs across `log:///` `kill` curation
 // and embedding delegated `work` / `fork` / `bare` subagent trajectories.
 
+import { createRequire } from "node:module";
 import { isExecutionOp, isPlurnkOp, isRecord } from "@plurnk/plurnk-contracts";
 import { accounting, parseJson, renderStream, rowProblem } from "./DigestFormat.ts";
 import type {
@@ -423,6 +424,12 @@ const isSubstantiveAgentStep = (step: AtifStep): boolean => {
     return step.message.trim().length > 0;
 };
 
+const digestPkg: unknown = createRequire(import.meta.url)("../package.json");
+if (!isRecord(digestPkg) || typeof digestPkg.version !== "string" || digestPkg.version.length === 0) {
+    throw new Error("@plurnk/plurnk-digest package.json is missing a valid version.");
+}
+const digestPackageVersion = digestPkg.version;
+
 export default class Atif {
     static readonly SCHEMA_VERSION: AtifSchemaVersion = "ATIF-v1.7";
 
@@ -433,7 +440,7 @@ export default class Atif {
 
     static project(evidence: DigestEvidence, options: AtifProjectOptions = {}): AtifTrajectory {
         const rows = evidence.rows();
-        const agentVersion = options.agentVersion?.trim() || "14.9.0";
+        const agentVersion = options.agentVersion?.trim() || digestPackageVersion;
 
         let targetWorkspace: WorkspaceRow | undefined;
         if (options.workspaceId !== undefined) {
