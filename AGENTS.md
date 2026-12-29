@@ -42,8 +42,7 @@ extensions included in the default installation. The terminal client is a separa
   the workspaces or the lockfile; the working tree may stay dirty and be edited while it runs.
   The Forge (`origin`, `https://repo.possumtech.com/plurnk/plurnk-service`) is canonical; GitHub is
   its public mirror: after the gate lands a commit, mirror it with
-  `git push --no-verify github origin/main:refs/heads/main` ({§release-finalization}). The mirror's
-  `.github/workflows/ci.yml` runs zero-secret read-only verification (`permissions: { contents: read }`);
+  `git push --no-verify github origin/main:refs/heads/main` ({§release-finalization}).
   `.githooks/pre-push` is the gate, and all release signing and publishing authority stays local.
 - **The clients are part of the gate.** The drill's conformance phases boot the built service and check
   both the terminal client checkout (`../plurnk`, or `PLURNK_CLIENT_CHECKOUT`) and the web module

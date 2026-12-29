@@ -10,7 +10,7 @@ import Service from "./service.ts";
 
 describe("Service config and credential diagnostics", () => {
     test("{§installation} {§operator-config-precedence} systemd unit inspection: system-only, user-only, both-installed, and neither-installed shapes", () => {
-        const userUnitPath = "/home/tay/.config/systemd/user/plurnk.service";
+        const userUnitPath = "/home/ada/.config/systemd/user/plurnk.service";
         const systemUnitPath = "/etc/systemd/system/plurnk.service";
 
         // 1. Only a system unit is installed and owns the running daemon.
@@ -73,7 +73,7 @@ describe("Service config and credential diagnostics", () => {
     });
 
     test("{§installation} {§operator-config-precedence} macOS launchd user agent inspection and packaged plurnk.plist template", async () => {
-        const agentPath = "/Users/tay/Library/LaunchAgents/plurnk.plist";
+        const agentPath = "/Users/ada/Library/LaunchAgents/plurnk.plist";
 
         const runningOwner = Service.inspectLaunchdAgent({
             agentPath,
@@ -105,7 +105,7 @@ describe("Service config and credential diagnostics", () => {
         });
         assert.equal(Service.formatLaunchdLine(absent, null), "launchd: no user agent installed");
 
-        const hostPaths = new HostPaths({ home: "/Users/tay" });
+        const hostPaths = new HostPaths({ home: "/Users/ada" });
         assert.equal(hostPaths.userLaunchdAgentFile, agentPath);
 
         const plist = await readFile(Paths.launchdAgent, "utf8");
@@ -144,8 +144,8 @@ describe("Service config and credential diagnostics", () => {
     });
 
     test("{§installation} {§operator-config-precedence} staleOperatorFiles and formatRestartRequired detect operator file edits after daemon start", () => {
-        const configFile = "/home/tay/.config/plurnk/.env";
-        const localConfigFile = "/home/tay/.config/plurnk/.env.local";
+        const configFile = "/home/ada/.config/plurnk/.env";
+        const localConfigFile = "/home/ada/.config/plurnk/.env.local";
         const status = { pid: 35812, startedAt: 1_700_000_000_000 };
 
         const stale = Service.staleOperatorFiles(
@@ -190,7 +190,7 @@ describe("Service config and credential diagnostics", () => {
     });
 
     test("{§installation} {§operator-config-precedence} detectCredentialDrift catches shell-vs-file divergence without printing secret values", () => {
-        const configFile = "/home/tay/.config/plurnk/.env";
+        const configFile = "/home/ada/.config/plurnk/.env";
         const shellSecret = "sk-shell-rotated-value-never-print";
         const fileSecret = "sk-file-stale-value-never-print";
 

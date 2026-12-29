@@ -19,15 +19,42 @@ const PATH_OWNER = "plurnk-core/src/config/HostPaths.ts";
 // one resolver forms exactly one path, `~/benchmarks`, and is the one other owner.
 const BENCHMARK_HOME_OWNER = "scripts/lib/benchmarks-root.mjs";
 const OWNERS = new Set([PATH_OWNER, BENCHMARK_HOME_OWNER]);
+const UPSTREAM_FIXTURES = new Set(["plurnk-parser/test/fixtures/wpt-url/urltestdata.json"]);
+const SYNTHETIC_TEST_USERS = new Set([
+    "ada",
+    "alice",
+    "bob",
+    "example",
+    "me",
+    "op",
+    "operator",
+    "tester",
+    "tester2",
+    "testerx",
+    "u",
+    "x",
+]);
+const LITERAL_HOME_RE = /\/(?:home|Users)\/([A-Za-z0-9][A-Za-z0-9._-]*)(?=\/|["'`\s,;)}\]]|$)/gu;
 
 const isTest = (name) => /(?:^|\/)(?:test|tests)\//u.test(name) || /\.test\.[^.]+$/u.test(name);
 
 export const hostPathViolations = (sources) => {
     const violations = [];
     for (const { name, content } of sources) {
-        if (isTest(name) || OWNERS.has(name)) continue;
-        if (/\b(?:join|resolve)\(\s*homedir\(\)/u.test(content)) {
+        const testFile = isTest(name);
+        if (!testFile && !OWNERS.has(name) && /\b(?:join|resolve)\(\s*homedir\(\)/u.test(content)) {
             violations.push(`${name}: reconstructs a host path from homedir() outside ${PATH_OWNER} or ${BENCHMARK_HOME_OWNER}`);
+        }
+        if (UPSTREAM_FIXTURES.has(name)) continue;
+        const disallowed = new Set();
+        for (const match of content.matchAll(LITERAL_HOME_RE)) {
+            const account = match[1];
+            if (!testFile || !SYNTHETIC_TEST_USERS.has(account)) {
+                disallowed.add(match[0]);
+            }
+        }
+        if (disallowed.size > 0) {
+            violations.push(`${name}: spells literal host home path(s) ${[...disallowed].toSorted().join(", ")}`);
         }
     }
     return violations;

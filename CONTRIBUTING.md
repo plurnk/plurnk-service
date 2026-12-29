@@ -49,7 +49,7 @@ The deterministic gate requires Node/npm, Git, POSIX `sh`, and `pgrep`/`pkill`. 
 
 ## Development workflow
 
-Maintainers track issues in the canonical development Forge (`repo.possumtech.com`, `(#N)` in commit subjects) and mirror `main`, tags, and releases to GitHub. Contributors do not need a Forge account: open issues and pull requests on GitHub. `.githooks` checks branch and commit conventions, enforces GPG signatures and `npm test` on canonical `main` and tag pushes, and leaves fork remotes and feature branches unblocked; the mirror's `.github/workflows/ci.yml` runs strictly read-only, zero-secret verification (`permissions: { contents: read }`) on pull requests and `main`, while all signing and release authority stays local.
+Maintainers track issues in the canonical development Forge (`repo.possumtech.com`, `(#N)` in commit subjects) and mirror `main`, tags, and releases to GitHub. Contributors do not need a Forge account: open issues and pull requests on GitHub. `.githooks` checks branch and commit conventions, enforces GPG signatures and `npm test` on canonical `main` and tag pushes, and leaves fork remotes and feature branches unblocked; all verification, signing, and release authority stays local.
 
 ## Changes
 
