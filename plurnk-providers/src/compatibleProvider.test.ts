@@ -201,14 +201,14 @@ for (const row of TEMPLATE_EFFORTS) {
     });
 }
 
-test("{§provider-effort} a compatible route without a template refuses a fixed effort and names no declaration", async () => {
+test("{§provider-effort} a compatible route without declared reasoning efforts refuses a fixed effort", async () => {
     mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
         const url = requestUrl(input);
         if (url.endsWith("/models")) return new Response(JSON.stringify({ data: [{ id: "local", n_ctx: 8192 }] }));
         throw new Error(`unexpected request ${url}`);
     });
     await assert.rejects(
-        compatibleProviderFromEnv({ ...env, PLURNK_PROVIDERS_EFFORT: "high", PLURNK_PROVIDERS_REASONING_EFFORTS: "high" }, "local"),
+        compatibleProviderFromEnv({ ...env, PLURNK_PROVIDERS_EFFORT: "high" }, "local"),
         (error: unknown) => error instanceof UnsupportedEffortError
             && error.message.endsWith("effort 'high' is unsupported; supported efforts: off, adaptive. This route sends no fixed-effort control."),
     );
@@ -1125,5 +1125,136 @@ test("{§provider-sdk-boundary} custom openai-compatible proxies replay reasonin
     assert.ok(zaiBody);
     assert.equal(zaiBody.tool_stream, true);
     assert.notDeepEqual(zaiBody.thinking, { type: "disabled" });
+});
+
+test("{§provider-effort} {§provider-request-authority}: non-llama-server compatibleProvider honors PLURNK_PROVIDERS_REASONING_EFFORTS across off, fixed efforts, and adaptive fallback without llama.cpp or think fields (#1843)", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url.endsWith("/models")) {
+            return new Response(
+                JSON.stringify({
+                    data: [{ id: "thinkingmachines/Inkling-2-Mini@deepinfra", max_model_len: 131_072 }],
+                }),
+                { headers: { "content-type": "application/json" } },
+            );
+        }
+        assert.ok(url.endsWith("/chat/completions"), `unexpected fetch url: ${url}`);
+        bodies.push(JSON.parse(requestBody(init)) as Record<string, unknown>);
+        return new Response(
+            [
+                `data: ${JSON.stringify({
+                    id: "chatcmpl-1843",
+                    object: "chat.completion.chunk",
+                    choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+                })}`,
+                "data: [DONE]",
+            ].join("\n\n"),
+            { headers: { "content-type": "text/event-stream" } },
+        );
+    });
+
+    const defaults = parseEnv(await readFile(new URL("../.env.defaults", import.meta.url), "utf8"));
+    const baseEnv: NodeJS.ProcessEnv = {
+        ...defaults,
+        PLURNK_PROVIDERS_PROBE_ATTEMPTS: "1",
+        PLURNK_PROVIDERS_PROBE_DELAY_MS: "0",
+        PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
+    };
+    const baseUrl = "http://127.0.0.1:8899/v1";
+    const model = "thinkingmachines/Inkling-2-Mini@deepinfra";
+
+    // Undeclared fixed effort still rejects cleanly when REASONING_EFFORTS omits it
+    await assert.rejects(
+        () =>
+            compatibleProviderFromEnv(
+                {
+                    ...baseEnv,
+                    PLURNK_PROVIDERS_REASONING_EFFORTS: "low,high",
+                    PLURNK_PROVIDERS_EFFORT: "xhigh",
+                },
+                model,
+                baseUrl,
+            ),
+        (err: unknown) => err instanceof UnsupportedEffortError,
+    );
+
+    const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly efforts: string;
+        readonly effort: string;
+        readonly fallback?: string;
+        readonly expectedEffort: string | undefined;
+        readonly expectedSupported: readonly string[];
+    }> = [
+        {
+            label: "fixed low",
+            efforts: "low,high,max",
+            effort: "low",
+            expectedEffort: "low",
+            expectedSupported: ["off", "adaptive", "low", "high", "max"],
+        },
+        {
+            label: "fixed max",
+            efforts: "low,high,max",
+            effort: "max",
+            expectedEffort: "max",
+            expectedSupported: ["off", "adaptive", "low", "high", "max"],
+        },
+        {
+            label: "off without none declared omits reasoning_effort",
+            efforts: "low,high",
+            effort: "off",
+            expectedEffort: undefined,
+            expectedSupported: ["off", "adaptive", "low", "high"],
+        },
+        {
+            label: "off with none declared sends reasoning_effort=none",
+            efforts: "none,low,high",
+            effort: "off",
+            expectedEffort: "none",
+            expectedSupported: ["off", "adaptive", "low", "high"],
+        },
+        {
+            label: "adaptive with supported fallback sends fallback",
+            efforts: "low,high",
+            effort: "adaptive",
+            fallback: "high",
+            expectedEffort: "high",
+            expectedSupported: ["off", "adaptive", "low", "high"],
+        },
+        {
+            label: "adaptive with empty or unsupported fallback omits reasoning_effort",
+            efforts: "low,medium",
+            effort: "adaptive",
+            fallback: "high",
+            expectedEffort: undefined,
+            expectedSupported: ["off", "adaptive", "low", "medium"],
+        },
+    ];
+
+    for (const c of cases) {
+        const p = await compatibleProviderFromEnv(
+            {
+                ...baseEnv,
+                PLURNK_PROVIDERS_REASONING_EFFORTS: c.efforts,
+                PLURNK_PROVIDERS_EFFORT: c.effort,
+                ...(c.fallback !== undefined ? { PLURNK_PROVIDERS_EFFORT_FALLBACK: c.fallback } : {}),
+            },
+            model,
+            baseUrl,
+        );
+        assert.deepEqual(p.supportedEfforts, c.expectedSupported, c.label);
+        bodies.length = 0;
+        await p.generate({
+            sessionId: `sess-1843-${c.effort}`,
+            messages: [{ role: "user", content: "Solve" }],
+        });
+        const wire = bodies[0];
+        assert.ok(wire, c.label);
+        assert.equal(wire.reasoning_effort, c.expectedEffort, c.label);
+        assert.equal(wire.chat_template_kwargs, undefined, `${c.label}: must not emit llama.cpp chat_template_kwargs`);
+        assert.equal(wire.think, undefined, `${c.label}: must not emit ollama think field`);
+    }
 });
 }

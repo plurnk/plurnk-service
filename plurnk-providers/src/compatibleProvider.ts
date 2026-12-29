@@ -35,8 +35,10 @@ import { providerSource } from "./notices.ts";
 import { UnsupportedEffortError, type InputModality, type Provider } from "./types.ts";
 import { emitWarningOnce } from "./warnings.ts";
 import { attributionHeadersFromEnv } from "./attributionHeaders.ts";
+import { withProviderDefaults } from "./defaults.ts";
 import { resolveCompatibleEndpoint } from "./modelAdapters.ts";
 import { providerSetting } from "./provider-env.ts";
+import { adaptiveEffortFromEnv } from "./reasoning-effort.ts";
 
 type EndpointProbe = {
     nCtx: number | null;
@@ -217,7 +219,9 @@ export const compatibleProviderFromEnv = async (
 
     const explicitModalities = declaredInputModalities(provider, env);
     const probedModalities = new Set<InputModality>(probe.inputModalities);
+    const declaredEfforts = declaredReasoningEfforts(provider, env);
     let reasoningStyle: ReasoningStyle = "think";
+    let reasoningRequestBody: ((mode: Effort, budget: number | null) => Record<string, unknown>) | undefined;
     let slotCount: number | null = null;
     let eosText: string | undefined;
     let tokenizeUrl: string | undefined;
@@ -230,6 +234,18 @@ export const compatibleProviderFromEnv = async (
         for (const modality of props.inputModalities) probedModalities.add(modality);
         tokenizeUrl = url.replace(/(?:\/v1)?\/chat\/completions$/, "/tokenize");
         promptTokensUrl = url.replace(/(?:\/v1)?\/chat\/completions$/, "/v1/chat/completions/input_tokens");
+    } else if (declaredEfforts.length > 0) {
+        reasoningStyle = "none";
+        const wireEffortSet = new Set<string>(declaredEfforts);
+        const adaptiveWireEffort = adaptiveEffortFromEnv(withProviderDefaults(env), declaredEfforts);
+        reasoningRequestBody = (mode, budget) => {
+            if (budget !== null) {
+                throw new TypeError(`${provider} provider: reasoning budget is unsupported on this route`);
+            }
+            if (mode === "off") return wireEffortSet.has("none") ? { reasoning_effort: "none" } : {};
+            if (mode !== "adaptive") return { reasoning_effort: mode };
+            return adaptiveWireEffort !== undefined ? { reasoning_effort: adaptiveWireEffort } : {};
+        };
     }
     const inputModalities: ReadonlySet<InputModality> = explicitModalities ?? probedModalities;
 
@@ -241,9 +257,12 @@ export const compatibleProviderFromEnv = async (
     }
     const envelope = generationEnvelopeFromEnv(env, provider, contextWindow, maxOutputTokens);
     const effort = effortFromEnv(env, provider, envelope.reasoningBudget);
-    const supportedEfforts: readonly Effort[] = reasoningStyle === "template" ? templateEfforts(provider, env) : ["off", "adaptive"];
+    const acceptsDeclaredEfforts = reasoningStyle === "template" || declaredEfforts.length > 0;
+    const supportedEfforts: readonly Effort[] = acceptsDeclaredEfforts
+        ? templateEfforts(provider, env)
+        : ["off", "adaptive"];
     if (!supportedEfforts.includes(effort.mode)) {
-        throw new UnsupportedEffortError(providerSource(provider), effort.mode, supportedEfforts, reasoningStyle === "template"
+        throw new UnsupportedEffortError(providerSource(provider), effort.mode, supportedEfforts, acceptsDeclaredEfforts
             ? `Declare each effort the served chat template distinguishes: PLURNK_PROVIDERS_REASONING_EFFORTS=${effort.mode} (comma-separated; an alias suffix scopes it to one alias).`
             : "This route sends no fixed-effort control.");
     }
@@ -284,6 +303,7 @@ export const compatibleProviderFromEnv = async (
         effort,
         reasoningResponseStyle: reasoningResponseStyleFromEnv(env, provider),
         reasoningStyle,
+        ...(reasoningRequestBody === undefined ? {} : { reasoningRequestBody }),
         ...samplingFromEnv(env, provider),
         repeatPenalty: parseOptionalFloat(env.PLURNK_PROVIDERS_REPEAT_PENALTY, "PLURNK_PROVIDERS_REPEAT_PENALTY", provider, 0),
         dryMultiplier: parseOptionalFloat(env.PLURNK_PROVIDERS_DRY_MULTIPLIER, "PLURNK_PROVIDERS_DRY_MULTIPLIER", provider, 0) ?? undefined,
