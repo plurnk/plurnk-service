@@ -1,7 +1,7 @@
 // {§acp-event-translation} {§acp-session-owner} {§acp-proposal-resolve} {§acp-topology-scope}
 // Translates daemon workspace/session events and runtime stream events into ACP v2 session/update notifications and gate dispatches.
 
-import type { SessionConfigOption, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import type { AvailableCommand, SessionConfigOption, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     evaluatePrincipalCapabilities,
     isRecord,
@@ -230,30 +230,53 @@ export const broadcastWorkspaceCommandsUpdate = async (
     notifyPeerSession: (peer: AcpPeer, sessionId: string, update: SessionUpdate) => void,
     workspaceId: number,
     excludePeer?: AcpPeer,
+    targetSessionId: number | null = null,
 ): Promise<void> => {
     const wsPeers = [...peers].filter((p) => {
         if (p === excludePeer || (p.suppressInitialOptionUpdates ?? 0) > 0) return false;
         for (const s of p.sessions.values()) {
-            if (s.workspaceId === workspaceId) return true;
+            if (s.workspaceId === workspaceId && (targetSessionId === null || s.sessionId === targetSessionId)) {
+                return true;
+            }
         }
         return false;
     });
     if (wsPeers.length === 0) return;
-    const needsWithSkills = wsPeers.some((p) => p.supportsSkillCommands === true);
-    const needsWithoutSkills = wsPeers.some((p) => p.supportsSkillCommands !== true);
-    const [withSkills, withoutSkills] = await Promise.all([
-        needsWithSkills ? buildAvailableCommands(seam, workspaceId, { includeSkills: true }) : null,
-        needsWithoutSkills ? buildAvailableCommands(seam, workspaceId, { includeSkills: false }) : null,
-    ]);
+    const requested = new Map<string, { readonly sessionId: number; readonly includeSkills: boolean }>();
+    for (const peer of wsPeers) {
+        const includeSkills = peer.supportsSkillCommands === true;
+        for (const s of peer.sessions.values()) {
+            if (s.workspaceId !== workspaceId) continue;
+            if (targetSessionId !== null && s.sessionId !== targetSessionId) continue;
+            requested.set(`${s.sessionId}:${includeSkills ? "1" : "0"}`, {
+                sessionId: s.sessionId,
+                includeSkills,
+            });
+        }
+    }
+    if (requested.size === 0) return;
+    const perSessionKey = new Map<string, AvailableCommand[]>();
+    await Promise.all(
+        [...requested.entries()].map(async ([key, req]) => {
+            perSessionKey.set(
+                key,
+                await buildAvailableCommands(seam, workspaceId, {
+                    includeSkills: req.includeSkills,
+                    sessionId: req.sessionId,
+                }),
+            );
+        }),
+    );
     for (const peer of wsPeers) {
         if (!peers.has(peer)) continue;
-        const availableCommands =
-            peer.supportsSkillCommands === true ? (withSkills ?? []) : (withoutSkills ?? []);
+        const includeSkills = peer.supportsSkillCommands === true;
         const visited = new Set<BoundSession>();
         for (const session of peer.sessions.values()) {
             if (visited.has(session)) continue;
             visited.add(session);
             if (session.workspaceId !== workspaceId) continue;
+            if (targetSessionId !== null && session.sessionId !== targetSessionId) continue;
+            const availableCommands = perSessionKey.get(`${session.sessionId}:${includeSkills ? "1" : "0"}`) ?? [];
             notifyPeerSession(peer, session.acpSessionId, {
                 sessionUpdate: "available_commands_update",
                 availableCommands,
@@ -981,7 +1004,7 @@ export const dispatchDaemonEvent = (
             if (params.family === "skills" || params.family === "mcp" || params.family === "personas") {
                 optionSync.recordCommandsUpdate(
                     workspaceId,
-                    broadcastWorkspaceCommandsUpdate(seam, peers, notifyPeerSession, workspaceId),
+                    broadcastWorkspaceCommandsUpdate(seam, peers, notifyPeerSession, workspaceId, undefined, targetSessionId),
                 );
             }
             optionSync.recordConfigUpdate(
@@ -1037,6 +1060,12 @@ export const dispatchDaemonEvent = (
                     ? { persona: params.persona }
                     : {}),
             };
+            if (params.persona === null || typeof params.persona === "string") {
+                optionSync.recordCommandsUpdate(
+                    workspaceId,
+                    broadcastWorkspaceCommandsUpdate(seam, peers, notifyPeerSession, workspaceId, undefined, params.sessionId),
+                );
+            }
             optionSync.recordConfigUpdate(
                 workspaceId,
                 broadcastConfigOptionsUpdate(seam, peers, notifyPeerSession, workspaceId, params.sessionId, {

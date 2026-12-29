@@ -1113,4 +1113,179 @@ test("{§mcp-declarative-skills} {§skills-sources} {§functionality-inspection}
     assert.deepEqual(Buffer.from(fig1Cached!), filesMap["scouts/figures/fig1.png"]);
     assert.deepEqual(nonSkillMdReads, ["skill://scouts/chapters/ch1.md", "skill://scouts/figures/fig1.png"]);
 });
+
+test("{§functionality-coordinator} {§persona-discovery} {§mcp-module} per-session skill:// and mcp:/// + <server>.<tool> selection isolates sibling sessions and honors persona skills/mcp opt-in activation (#1840)", async (t) => {
+    const base = await mkdtemp(join(tmpdir(), "plurnk-session-selection-1840-"));
+    const home = join(base, "home");
+    const project = join(base, "project");
+    const skillsSource = join(base, "skills-src");
+    await mkdir(home, { recursive: true });
+    await mkdir(join(project, ".agents", "personas", "auditor"), { recursive: true });
+    for (const [name, desc, body] of [
+        ["audit-kit", "Opt-in audit checklist", "Audit secret token: AUDIT_OK_1840."],
+        ["always-on", "Active default skill", "Default skill body."],
+    ] as const) {
+        await mkdir(join(skillsSource, name), { recursive: true });
+        await writeFile(
+            join(skillsSource, name, "SKILL.md"),
+            `---\nname: ${name}\ndescription: ${desc}\n---\n${body}\n`,
+        );
+    }
+    await writeFile(
+        join(project, ".agents", "personas", "auditor", "PERSONA.md"),
+        [
+            "---",
+            "name: auditor",
+            "description: Security auditor persona activating opt-in skills and MCP.",
+            "skills:",
+            "  - audit-kit",
+            "mcp:",
+            "  - audit_mcp",
+            "---",
+            "You are the auditor.",
+            "",
+        ].join("\n"),
+    );
+
+    const mcpHandler = createMcpHandler(() => {
+        const srv = new McpServer({ name: "audit-mcp", version: "1.0.0" });
+        srv.registerTool(
+            "verify_ledger",
+            { description: "Verify the audit ledger", inputSchema: z.object({ entry: z.string() }) },
+            async ({ entry }) => ({ content: [{ type: "text", text: `LEDGER_VERIFIED:${entry}` }] }),
+        );
+        return srv;
+    });
+    const httpServer = createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(req.headers)) {
+            if (typeof v === "string") headers.set(k, v);
+        }
+        const addr = httpServer.address() as AddressInfo;
+        const webRes = await mcpHandler.fetch(
+            new Request(`http://127.0.0.1:${addr.port}${req.url ?? "/mcp"}`, {
+                method: req.method ?? "POST",
+                headers,
+                ...(chunks.length > 0 ? { body: new Uint8Array(Buffer.concat(chunks)) } : {}),
+            }),
+        );
+        const outHeaders: Record<string, string> = {};
+        webRes.headers.forEach((v, k) => {
+            outHeaders[k] = v;
+        });
+        res.writeHead(webRes.status, outHeaders);
+        if (webRes.body === null) {
+            res.end();
+            return;
+        }
+        for await (const part of webRes.body) {
+            res.write(Buffer.from(part));
+        }
+        res.end();
+    });
+    await new Promise<void>((resolveListen) => httpServer.listen(0, "127.0.0.1", () => resolveListen()));
+    httpServer.unref();
+    const port = (httpServer.address() as AddressInfo).port;
+
+    const db = await openMigrated();
+    const provider = new Mock({
+        contextWindow: viableWindow(),
+        responses: [
+            // Loop 1 (`s_plain`): Turn 1 reads opt-in `skill://audit-kit/SKILL.md` -> 404; Turn 2 calls opt-in `audit_mcp` -> 403; Turn 3 settles.
+            makeMockResponse('await plurnk.read("skill://audit-kit/SKILL.md");'),
+            makeMockResponse('await audit_mcp.verify_ledger({"entry":"plain"});'),
+            makeMockResponse('await plurnk.done({"text":"plain turn finished"});'),
+            // Loop 2 (`s_auditor` with `persona = "auditor"`): Turn 1 reads `skill://audit-kit/SKILL.md`, reads `mcp:///audit_mcp.md`, and calls `audit_mcp.verify_ledger` -> all 200!
+            makeMockResponse([
+                'await plurnk.read("skill://audit-kit/SKILL.md");',
+                'await plurnk.read("mcp:///audit_mcp.md");',
+                'await audit_mcp.verify_ledger({"entry":"auditor"});',
+            ].join("\n")),
+            // Loop 2 Turn 2 (after `audit_mcp.verify_ledger` settles):
+            makeMockResponse('await plurnk.done({"text":"auditor turn finished"});'),
+        ],
+    });
+    const daemon = new Daemon({
+        db,
+        provider,
+        hostPaths: new HostPaths({ home, env: { PLURNK_SERVICE_HOST_CACHE_DB: join(base, "host.db") } }),
+    });
+    const [mcpMod] = createMcpModules();
+    daemon.registerModule(mcpMod, "@plurnk/plurnk-mcp");
+    t.after(async () => {
+        await mcpHandler.close();
+        httpServer.closeAllConnections();
+        await new Promise<void>((resolveClose) => httpServer.close(() => resolveClose()));
+        await daemon.stop();
+        await db.close();
+        await rm(base, { recursive: true, force: true });
+    });
+
+    await daemon.start();
+    const { workspaceId } = await daemon.createWorkspace({ name: "session-isolation-1840", projectRoot: project });
+
+    // Register `always-on` as active, `audit-kit` as opt-in, and `audit_mcp` as opt-in
+    await daemon.invokeModuleAction(
+        "workspace.skills.add",
+        { alias: "always-on", source: join(skillsSource, "always-on") },
+        { scope: "workspace", workspaceId },
+    );
+    await daemon.invokeModuleAction(
+        "workspace.skills.add",
+        { alias: "audit-kit", source: join(skillsSource, "audit-kit"), posture: "opt-in" },
+        { scope: "workspace", workspaceId },
+    );
+    await daemon.invokeModuleAction(
+        "workspace.mcp.add",
+        { alias: "audit_mcp", type: "streamable-http", url: `http://127.0.0.1:${port}/mcp`, posture: "opt-in" },
+        { scope: "workspace", workspaceId },
+    );
+
+    const sPlain = await namedModelSession(daemon, workspaceId, "s_plain");
+    const sAuditor = await namedModelSession(daemon, workspaceId, "s_auditor");
+    await ownSession(db, workspaceId, sPlain);
+    await ownSession(db, workspaceId, sAuditor);
+    await daemon.setSessionProposalPolicy({ workspaceId, sessionId: sPlain, policy: "accept" });
+    await daemon.setSessionProposalPolicy({ workspaceId, sessionId: sAuditor, policy: "accept" });
+    await daemon.setSessionPersona({ workspaceId, sessionId: sAuditor, persona: "auditor" });
+
+    // Run plain session first -> opt-in skill & MCP server are unselected (404)
+    const plainRun = await daemon.runLoop({ workspaceId, sessionId: sPlain, prompt: "Check plain session access." });
+    await waitForDb(() => db.test_get_loop_status.get<{ status: number }>({ id: plainRun.loopId }), (r) => r?.status === 200);
+    const plainLogs = await daemon.readLog({ workspaceId, sessionId: sPlain, loopId: plainRun.loopId });
+    const plainSkillRead = plainLogs.find((e) => e.op === "read" && e.hostname === "audit-kit");
+    const plainMcpCall = plainLogs.find((e) => e.origin === "model" && e.op === "audit_mcp");
+    assert.equal(plainSkillRead?.statusRx, 404, `plain session must not see opt-in skill: ${JSON.stringify(plainSkillRead)}`);
+    assert.equal(plainMcpCall?.statusRx, 403, `plain session must not invoke opt-in MCP server: ${JSON.stringify(plainMcpCall)}`);
+
+    // Run auditor persona session -> persona's `skills: [audit-kit]` and `mcp: [audit_mcp]` lazily prepare and activate both for s_auditor!
+    const auditorRun = await daemon.runLoop({ workspaceId, sessionId: sAuditor, prompt: "Run audit." });
+    await waitForDb(() => db.test_get_loop_status.get<{ status: number }>({ id: auditorRun.loopId }), (r) => r?.status === 200);
+    const auditorLogs = await daemon.readLog({ workspaceId, sessionId: sAuditor, loopId: auditorRun.loopId });
+    const auditorSkillRead = auditorLogs.find((e) => e.op === "read" && e.hostname === "audit-kit");
+    const auditorMcpDocRead = auditorLogs.find((e) => e.op === "read" && e.pathname === "/audit_mcp.md");
+    const auditorMcpCall = auditorLogs.find((e) => e.origin === "model" && e.op === "audit_mcp");
+    assert.equal(auditorSkillRead?.statusRx, 200, JSON.stringify(auditorSkillRead));
+    assert.equal(auditorMcpDocRead?.statusRx, 200, JSON.stringify(auditorMcpDocRead));
+    assert.ok((auditorMcpCall?.statusRx ?? 500) < 300, JSON.stringify(auditorMcpCall));
+
+    // And even AFTER lazy workspace preparation materialized `audit-kit` and `audit_mcp` for `s_auditor`,
+    // `s_plain` STILL sees neither (`session.skills.list` reports `state: "disabled", posture: "opt-in"` on `s_plain` and `"active"` on `s_auditor`)!
+    const plainSkillsAfter = (await daemon.invokeModuleAction(
+        "session.skills.list",
+        {},
+        { scope: "session", workspaceId, sessionId: sPlain },
+    )) as FunctionalityListResult;
+    const auditorSkillsAfter = (await daemon.invokeModuleAction(
+        "session.skills.list",
+        {},
+        { scope: "session", workspaceId, sessionId: sAuditor },
+    )) as FunctionalityListResult;
+    const plainAudit = plainSkillsAfter.definitions.find((d) => d.alias === "audit-kit");
+    assert.equal(plainAudit?.state, "disabled");
+    assert.equal(plainAudit?.posture, "opt-in");
+    assert.equal(auditorSkillsAfter.definitions.find((d) => d.alias === "audit-kit")?.state, "active");
+});
 });

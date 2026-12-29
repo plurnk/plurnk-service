@@ -26,6 +26,7 @@ import type Functionality from "./Functionality.ts";
 import FunctionalityManager from "../teaching/FunctionalityManager.ts";
 import type { HostSetupSeam } from "./ModuleHost.ts";
 import type NotificationHub from "./NotificationHub.ts";
+import type HostResourceCache from "./HostResourceCache.ts";
 import type Retention from "./Retention.ts";
 import StorageAccounting from "../schemes/StorageAccounting.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
@@ -36,6 +37,7 @@ export const startDaemonLifecycle = async (args: {
     readonly discoveryCwd: string;
     readonly configuration: ConfigurationDiagnostics;
     readonly retention: Retention | null;
+    readonly hostResourceCache?: HostResourceCache;
     readonly storageAccounting: StorageAccounting;
     readonly clientOperations: ClientOperations;
     readonly drains: DrainSupervisor;
@@ -65,6 +67,7 @@ export const startDaemonLifecycle = async (args: {
         discoveryCwd,
         configuration,
         retention,
+        hostResourceCache,
         storageAccounting,
         drains,
         mimetypes,
@@ -80,8 +83,11 @@ export const startDaemonLifecycle = async (args: {
         deleteSession,
         onFileChanged,
     } = args;
+    const hostSkillAuthorities = hostResourceCache !== undefined
+        ? await hostResourceCache.refreshSources()
+        : ["plurnk"];
     if (retention !== null) {
-        const storage = await retention.prepareStorage();
+        const storage = await retention.prepareStorage(hostSkillAuthorities);
         if (storage.converted) {
             console.error(
                 `database: converted to auto_vacuum=${retention.policy.autoVacuum} (${storage.pagesBefore} → ${storage.pagesAfter} pages)`,

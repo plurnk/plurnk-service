@@ -2374,4 +2374,160 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
             await h.close();
         }
     });
+
+    test("{§acp-action-binding} {§acp-plurnk-metadata} {§functionality-coordinator}: session-scoped skills/mcp list and toggles isolate configOptions, availableCommands, and SkillReference resolution per session (#1840)", async () => {
+        const h = await createHarness();
+        try {
+            const origListActions = h.port.listModuleActions.bind(h.port);
+            const origInvokeAction = h.port.invokeModuleAction.bind(h.port);
+            const selectedBySession = new Map<number, Set<string>>();
+            const isSelected = (sessionId: number | undefined, alias: string, defaultActive: boolean): boolean => {
+                if (sessionId === undefined) return defaultActive;
+                const set = selectedBySession.get(sessionId);
+                if (set !== undefined && set.has(alias)) return true;
+                if (set !== undefined && set.has(`!${alias}`)) return false;
+                return defaultActive;
+            };
+
+            h.port.listModuleActions = () => [
+                ...origListActions(),
+                {
+                    name: "session.skills.list",
+                    scope: "session" as const,
+                    inputSchema: { type: "object", properties: {} },
+                    outputSchema: { type: "object" },
+                },
+                {
+                    name: "session.skills.enable",
+                    scope: "session" as const,
+                    inputSchema: { type: "object", properties: { alias: { type: "string" } }, required: ["alias"] },
+                    outputSchema: { type: "object" },
+                },
+                {
+                    name: "session.skills.disable",
+                    scope: "session" as const,
+                    inputSchema: { type: "object", properties: { alias: { type: "string" } }, required: ["alias"] },
+                    outputSchema: { type: "object" },
+                },
+                {
+                    name: "session.skills.remove",
+                    scope: "session" as const,
+                    inputSchema: { type: "object", properties: { alias: { type: "string" } }, required: ["alias"] },
+                    outputSchema: { type: "object" },
+                },
+            ];
+            h.port.invokeModuleAction = async (name, params, context) => {
+                if (name === "session.skills.list") {
+                    const sid = context.scope === "session" ? context.sessionId : undefined;
+                    const auditSelected = isSelected(sid, "audit-kit", false);
+                    return {
+                        family: "skills",
+                        definitions: [
+                            {
+                                alias: "audit-kit",
+                                origin: "host",
+                                ...(auditSelected
+                                    ? { state: "active" }
+                                    : { state: "disabled", posture: "opt-in" }),
+                                detail: { description: "Opt-in audit checklist" },
+                            },
+                        ],
+                    };
+                }
+                if (name === "session.skills.enable" && context.scope === "session") {
+                    const alias = String(params.alias);
+                    const set = selectedBySession.get(context.sessionId) ?? new Set<string>();
+                    set.delete(`!${alias}`);
+                    set.add(alias);
+                    selectedBySession.set(context.sessionId, set);
+                    return { status: 200, family: "skills", alias };
+                }
+                if (name === "session.skills.disable" && context.scope === "session") {
+                    const alias = String(params.alias);
+                    const set = selectedBySession.get(context.sessionId) ?? new Set<string>();
+                    set.delete(alias);
+                    set.add(`!${alias}`);
+                    selectedBySession.set(context.sessionId, set);
+                    return { status: 200, family: "skills", alias };
+                }
+                if (name === "session.skills.remove" && context.scope === "session") {
+                    const alias = String(params.alias);
+                    const set = selectedBySession.get(context.sessionId);
+                    set?.delete(alias);
+                    set?.delete(`!${alias}`);
+                    return { status: 200, family: "skills", alias, removed: true };
+                }
+                return origInvokeAction(name, params, context);
+            };
+
+            const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            await createAcpClient().connectWith(stream, async (ctx) => {
+                const sessA = await ctx.request(methods.agent.session.new, {
+                    cwd: "/workspace/alpha",
+                    _meta: { plurnk: { name: "sess-a" } },
+                });
+                const sessB = await ctx.request(methods.agent.session.new, {
+                    cwd: "/workspace/alpha",
+                    _meta: { plurnk: { name: "sess-b" } },
+                });
+
+                // Initially opt-in -> currentValue is false and omitted from availableCommands on both sessions
+                const optA0 = sessA.configOptions?.find((c) => c.configId === "skills:audit-kit");
+                assert.equal(optA0?.type, "boolean");
+                assert.equal(optA0?.currentValue, false);
+                assert.equal(sessA.availableCommands?.some((c) => c.name === "audit-kit"), false);
+                assert.equal(sessB.availableCommands?.some((c) => c.name === "audit-kit"), false);
+
+                // Toggle on sess-a via session/set_config_option -> routes to session.skills.enable for sess-a only
+                const toggledA = await ctx.request(methods.agent.session.setConfigOption, {
+                    sessionId: sessA.sessionId,
+                    configId: "skills:audit-kit",
+                    type: "boolean",
+                    value: true,
+                });
+                assert.equal(
+                    toggledA.configOptions.find((c) => c.configId === "skills:audit-kit")?.currentValue,
+                    true,
+                );
+
+                const optsA = await ctx.request(methods.agent.session.options, {
+                    cwd: "/workspace/alpha",
+                    sessionId: sessA.sessionId,
+                });
+                const optsB = await ctx.request(methods.agent.session.options, {
+                    cwd: "/workspace/alpha",
+                    sessionId: sessB.sessionId,
+                });
+                assert.equal(optsA.availableCommands?.some((c) => c.type === "skill" && c.name === "audit-kit"), true);
+                assert.equal(optsB.availableCommands?.some((c) => c.type === "skill" && c.name === "audit-kit"), false);
+                assert.equal(
+                    optsB.configOptions?.find((c) => c.configId === "skills:audit-kit")?.currentValue,
+                    false,
+                );
+
+                // SkillReference block succeeds on sess-a and fails -32602 on sess-b
+                const promptedA = await ctx.request(methods.agent.session.prompt, {
+                    sessionId: sessA.sessionId,
+                    prompt: [
+                        { type: "skill", name: "audit-kit" },
+                        { type: "text", text: "Run the audit." },
+                    ],
+                });
+                assert.ok(typeof promptedA.messageId === "string" && promptedA.messageId.length > 0);
+                await assert.rejects(
+                    () =>
+                        ctx.request(methods.agent.session.prompt, {
+                            sessionId: sessB.sessionId,
+                            prompt: [
+                                { type: "skill", name: "audit-kit" },
+                                { type: "text", text: "Run the audit." },
+                            ],
+                        }),
+                    (err: { code?: number }) => err.code === -32602,
+                );
+            });
+        } finally {
+            await h.close();
+        }
+    });
 });

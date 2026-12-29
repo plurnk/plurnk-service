@@ -28,8 +28,7 @@ import {
     staleOperatorFiles,
 } from "./ServiceSupervision.ts";
 import { contentWeight } from "../sql/content-weight.ts";
-import HostResourceCache from "./HostResourceCache.ts";
-import PlurnkSkill from "../teaching/PlurnkSkill.ts";
+import HostResourceCache, { loadDefaultHostSkillTrees } from "./HostResourceCache.ts";
 import { formatServiceUsageReport, readOfflineUsageStatus } from "./ServiceUsage.ts";
 
 export interface ResolvedCliConfigEntry {
@@ -591,7 +590,7 @@ export const runBackupCli = (args: {
     return result;
 };
 
-// {§host-resource-cache} Offline operator prebuild/validation for the shared read-only host.db cache (#1712).
+// {§host-resource-cache} Offline operator prebuild/validation for the shared read-only host.db cache (#1712, #1840).
 export const runHostCacheCli = async (args: {
     readonly dbPath: string;
     readonly nodeModulesPath: string;
@@ -600,7 +599,7 @@ export const runHostCacheCli = async (args: {
     const mimetypes = new Mimetypes({ discoverOptions: { cwd: dirname(args.nodeModulesPath) } });
     const cache = new HostResourceCache({
         dbPath: args.dbPath,
-        loadTree: () => PlurnkSkill.load(args.nodeModulesPath),
+        loadTrees: () => loadDefaultHostSkillTrees(args.nodeModulesPath, process.env),
         mimetypes,
         weigh: contentWeight,
     });

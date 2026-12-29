@@ -76,6 +76,15 @@ const isEffort = (value: unknown): value is Effort =>
 export const isInlineDefinition = (value: PersonaDefinition): value is PersonaInlineDefinition =>
     "description" in value && "body" in value;
 
+const MCP_SERVER_ALIAS = /^[a-z][a-z0-9_-]*$/u;
+
+const PERSONA_SELECTOR_LIST_SCHEMA: JsonSchema = Object.freeze({
+    anyOf: [
+        { type: "array", items: { type: "string", minLength: 1 } },
+        { type: "string" },
+    ],
+});
+
 const PERSONA_INLINE_SCHEMA: JsonSchema = Object.freeze({
     type: "object",
     additionalProperties: false,
@@ -87,6 +96,8 @@ const PERSONA_INLINE_SCHEMA: JsonSchema = Object.freeze({
         effort: { type: "string", enum: [...EFFORTS] },
         outputSchema: { type: "object", additionalProperties: true },
         scopes: { type: "array", items: { type: "string", minLength: 1 } },
+        skills: PERSONA_SELECTOR_LIST_SCHEMA,
+        mcp: PERSONA_SELECTOR_LIST_SCHEMA,
         visibility: { type: "string", enum: [...SESSION_VISIBILITIES] },
         title: { type: "string", minLength: 1, maxLength: 128 },
         metadata: { type: "object", additionalProperties: true },
@@ -103,6 +114,8 @@ const PERSONA_SOURCE_SCHEMA: JsonSchema = Object.freeze({
         effort: { type: "string", enum: [...EFFORTS] },
         outputSchema: { type: "object", additionalProperties: true },
         scopes: { type: "array", items: { type: "string", minLength: 1 } },
+        skills: PERSONA_SELECTOR_LIST_SCHEMA,
+        mcp: PERSONA_SELECTOR_LIST_SCHEMA,
         visibility: { type: "string", enum: [...SESSION_VISIBILITIES] },
         title: { type: "string", minLength: 1, maxLength: 128 },
         metadata: { type: "object", additionalProperties: true },
@@ -156,6 +169,104 @@ export const validatePersonaScopes = (
         );
     }
     return checked.scope ?? ["acp"];
+};
+
+const readSelectorTokens = (
+    value: unknown,
+    field: "skills" | "mcp",
+    label: string,
+    extensions: Readonly<Record<string, unknown>>,
+): readonly string[] => {
+    if (typeof value === "string") {
+        if (value.trim().length === 0) return [];
+        return value
+            .split(",")
+            .map((part) => part.trim())
+            .filter((part) => part.length > 0);
+    }
+    if (Array.isArray(value) && value.every((item): item is string => typeof item === "string")) {
+        return value.map((item) => item.trim());
+    }
+    throw refusePersona(
+        "persona-invalid",
+        400,
+        `${label} '${field}' must be an array of selector strings or a comma-separated string.`,
+        extensions,
+    );
+};
+
+export const validatePersonaSkills = (
+    value: unknown,
+    label: string,
+    extensions: Readonly<Record<string, unknown>> = {},
+): readonly string[] => {
+    const rawTokens = readSelectorTokens(value, "skills", label, extensions);
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const token of rawTokens) {
+        if (token !== "*") {
+            const negated = token.startsWith("!");
+            const alias = negated ? token.slice(1) : token;
+            if (negated && alias === "plurnk") {
+                throw refusePersona(
+                    "persona-invalid",
+                    400,
+                    `${label} 'skills' cannot disable built-in skill 'plurnk' ('!plurnk').`,
+                    extensions,
+                );
+            }
+            if (alias.length === 0 || !SKILL_NAME.test(alias)) {
+                throw refusePersona(
+                    "persona-invalid",
+                    400,
+                    `${label} 'skills' contains invalid skill selector ${JSON.stringify(token)}.`,
+                    extensions,
+                );
+            }
+        }
+        if (!seen.has(token)) {
+            seen.add(token);
+            out.push(token);
+        }
+    }
+    return out;
+};
+
+export const validatePersonaMcp = (
+    value: unknown,
+    label: string,
+    extensions: Readonly<Record<string, unknown>> = {},
+): readonly string[] => {
+    const rawTokens = readSelectorTokens(value, "mcp", label, extensions);
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const token of rawTokens) {
+        if (token !== "*") {
+            const negated = token.startsWith("!");
+            const alias = negated ? token.slice(1) : token;
+            if (alias === "plurnk") {
+                throw refusePersona(
+                    "persona-invalid",
+                    400,
+                    `${label} 'mcp' cannot target built-in server 'plurnk' (${JSON.stringify(token)}).`,
+                    extensions,
+                );
+            }
+            if (alias.length === 0 || !MCP_SERVER_ALIAS.test(alias)) {
+                throw refusePersona(
+                    "persona-invalid",
+                    400,
+                    `${label} 'mcp' contains invalid MCP server selector ${JSON.stringify(token)}.`,
+                    extensions,
+                );
+            }
+        }
+        if (!seen.has(token)) {
+            seen.add(token);
+            out.push(token);
+        }
+    }
+    return out;
 };
 
 export const validatePersonaVisibility = (
@@ -255,6 +366,8 @@ export const formatPersonaMarkdown = (name: string, def: PersonaInlineDefinition
     ...(def.effort === undefined ? [] : [`effort: ${def.effort}`]),
     ...(def.outputSchema === undefined ? [] : [`outputSchema: ${JSON.stringify(def.outputSchema)}`]),
     ...(def.scopes === undefined ? [] : [`scopes: ${JSON.stringify(def.scopes)}`]),
+    ...(def.skills === undefined ? [] : [`skills: ${JSON.stringify(def.skills)}`]),
+    ...(def.mcp === undefined ? [] : [`mcp: ${JSON.stringify(def.mcp)}`]),
     ...(def.visibility === undefined ? [] : [`visibility: ${def.visibility}`]),
     ...(def.metadata === undefined ? [] : [`metadata: ${JSON.stringify(def.metadata)}`]),
     "---",
@@ -276,6 +389,8 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
         "effort",
         "outputSchema",
         "scopes",
+        "skills",
+        "mcp",
         "visibility",
         "metadata",
     ]);
@@ -310,6 +425,14 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
     if (raw.scopes !== undefined) {
         scopes = validatePersonaScopes(raw.scopes, "Persona definition");
     }
+    let skills: readonly string[] | undefined;
+    if (raw.skills !== undefined) {
+        skills = validatePersonaSkills(raw.skills, "Persona definition");
+    }
+    let mcp: readonly string[] | undefined;
+    if (raw.mcp !== undefined) {
+        mcp = validatePersonaMcp(raw.mcp, "Persona definition");
+    }
     let visibility: SessionVisibility | undefined;
     if (raw.visibility !== undefined) {
         visibility = validatePersonaVisibility(raw.visibility, "Persona definition");
@@ -334,6 +457,8 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
             ...(effort === undefined ? {} : { effort }),
             ...(outputSchema === undefined ? {} : { outputSchema }),
             ...(scopes === undefined ? {} : { scopes }),
+            ...(skills === undefined ? {} : { skills }),
+            ...(mcp === undefined ? {} : { mcp }),
             ...(visibility === undefined ? {} : { visibility }),
             ...(metadata === undefined ? {} : { metadata }),
         };
@@ -356,6 +481,8 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
         ...(effort === undefined ? {} : { effort }),
         ...(outputSchema === undefined ? {} : { outputSchema }),
         ...(scopes === undefined ? {} : { scopes }),
+        ...(skills === undefined ? {} : { skills }),
+        ...(mcp === undefined ? {} : { mcp }),
         ...(visibility === undefined ? {} : { visibility }),
         ...(metadata === undefined ? {} : { metadata }),
     };
@@ -380,10 +507,12 @@ export const servicePersonas = (environ: NodeJS.ProcessEnv = process.env): Funct
         } catch (cause) {
             throw new ConfigurationError(key, `${key}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
         }
+        const posture = env.posture(alias);
         out.push({
             alias,
             definition,
-            enabled: env.enabled(alias),
+            enabled: posture === "active",
+            posture,
             provenance: { kind: "environment", source: key },
         });
     }
@@ -473,6 +602,32 @@ export const parsePersonaDocument = (
             `${file}: Persona '${expectedName}' frontmatter`,
         );
     }
+    const hasFrontmatterSkills = Object.hasOwn(document.metadata, "skills");
+    let skills: readonly string[] | undefined;
+    if (overrides.skills !== undefined) {
+        skills = validatePersonaSkills(
+            overrides.skills,
+            `${file}: Persona '${expectedName}'`,
+        );
+    } else if (hasFrontmatterSkills) {
+        skills = validatePersonaSkills(
+            document.metadata.skills,
+            `${file}: Persona '${expectedName}' frontmatter`,
+        );
+    }
+    const hasFrontmatterMcp = Object.hasOwn(document.metadata, "mcp");
+    let mcp: readonly string[] | undefined;
+    if (overrides.mcp !== undefined) {
+        mcp = validatePersonaMcp(
+            overrides.mcp,
+            `${file}: Persona '${expectedName}'`,
+        );
+    } else if (hasFrontmatterMcp) {
+        mcp = validatePersonaMcp(
+            document.metadata.mcp,
+            `${file}: Persona '${expectedName}' frontmatter`,
+        );
+    }
     const hasFrontmatterVisibility = Object.hasOwn(document.metadata, "visibility");
     let visibility: SessionVisibility | undefined;
     if (overrides.visibility !== undefined) {
@@ -511,6 +666,8 @@ export const parsePersonaDocument = (
             ...(effort === undefined ? {} : { effort }),
             ...(outputSchema === undefined ? {} : { outputSchema }),
             ...(scopes === undefined ? {} : { scopes }),
+            ...(skills === undefined ? {} : { skills }),
+            ...(mcp === undefined ? {} : { mcp }),
             ...(visibility === undefined ? {} : { visibility }),
             ...(metadata === undefined ? {} : { metadata }),
         },
@@ -545,6 +702,8 @@ export const parsePersonaEditBody = (alias: string, rawBody: string): PersonaDef
         ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
         ...(parsed.projection.outputSchema === undefined ? {} : { outputSchema: parsed.projection.outputSchema }),
         ...(parsed.projection.scopes === undefined ? {} : { scopes: parsed.projection.scopes }),
+        ...(parsed.projection.skills === undefined ? {} : { skills: parsed.projection.skills }),
+        ...(parsed.projection.mcp === undefined ? {} : { mcp: parsed.projection.mcp }),
         ...(parsed.projection.visibility === undefined ? {} : { visibility: parsed.projection.visibility }),
         ...(parsed.projection.metadata === undefined ? {} : { metadata: parsed.projection.metadata }),
     };

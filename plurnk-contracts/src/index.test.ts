@@ -490,6 +490,8 @@ test("{§contract-representations} mimetypeForExtension and extensionForMimetype
         model: "fast",
         effort: "high",
         scopes: ["entries:read"],
+        skills: ["homework-coach"],
+        mcp: ["!unsafe-server"],
         visibility: "actor",
         metadata: { emoji: "🐹" },
     };

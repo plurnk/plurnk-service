@@ -17,8 +17,12 @@
             "enum": ["disabled", "dormant", "active", "unavailable", "authorization-required"]
         },
         "disabledBy": {
-            "description": "The authority holding this definition disabled when state is 'disabled': 'host', 'service', or 'workspace' when locked by an outer tier, or 'client' / 'model' at the current scope.",
-            "enum": ["host", "service", "workspace", "client", "model"]
+            "description": "The authority holding this definition disabled when state is 'disabled': 'host', 'service', or 'workspace' when locked by an outer tier, 'persona' when excluded by the bound persona's selector, or 'client' / 'model' at the current scope.",
+            "enum": ["host", "service", "workspace", "persona", "client", "model"]
+        },
+        "posture": {
+            "description": "Catalog default-inactive posture ('opt-in') when state is 'disabled' without an administrative prohibition, allowing subordinate scopes to enable the definition.",
+            "enum": ["opt-in"]
         },
         "definition": { "type": "object" },
         "provenance": {

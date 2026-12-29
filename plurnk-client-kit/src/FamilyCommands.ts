@@ -41,6 +41,71 @@ const SHELL_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const MCP_ENV_REF_RE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u;
 const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
+const MCP_SERVER_ALIAS_RE = /^[a-z][a-z0-9_-]*$/u;
+
+export const parsePersonaFunctionalityTokens = (
+    flag: "--skills" | "--mcp",
+    raw: string,
+    sub: string,
+): readonly string[] | "none" => {
+    const trimmed = raw.trim();
+    if (trimmed === "none") {
+        if (sub !== "replace") {
+            throw new FamilyCommandUsageError(`${flag} none is only valid on \`personas replace\`.`);
+        }
+        return "none";
+    }
+    if (trimmed.length === 0 || trimmed === "[]") {
+        return [];
+    }
+    let rawTokens: string[];
+    if (trimmed.startsWith("[")) {
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(trimmed);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            throw new FamilyCommandUsageError(`Invalid ${flag} JSON array: ${msg}`);
+        }
+        if (!Array.isArray(parsed) || !parsed.every((item): item is string => typeof item === "string")) {
+            throw new FamilyCommandUsageError(`${flag} JSON value must be an array of selector strings.`);
+        }
+        rawTokens = parsed.map((s) => s.trim()).filter((s) => s.length > 0);
+    } else {
+        rawTokens = trimmed
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => s.length > 0);
+    }
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const token of rawTokens) {
+        if (token !== "*") {
+            const negated = token.startsWith("!");
+            const alias = negated ? token.slice(1) : token;
+            if (flag === "--skills") {
+                if (negated && alias === "plurnk") {
+                    throw new FamilyCommandUsageError(`${flag} cannot disable built-in skill 'plurnk' ('!plurnk').`);
+                }
+                if (alias.length === 0 || !SKILL_NAME.test(alias)) {
+                    throw new FamilyCommandUsageError(`Invalid ${flag} selector '${token}'.`);
+                }
+            } else {
+                if (alias === "plurnk") {
+                    throw new FamilyCommandUsageError(`${flag} cannot target built-in server 'plurnk' ('${token}').`);
+                }
+                if (alias.length === 0 || !MCP_SERVER_ALIAS_RE.test(alias)) {
+                    throw new FamilyCommandUsageError(`Invalid ${flag} selector '${token}'.`);
+                }
+            }
+        }
+        if (!seen.has(token)) {
+            seen.add(token);
+            out.push(token);
+        }
+    }
+    return out;
+};
 
 export const parsePersonaScopesInput = (raw: string, sub: string): readonly string[] | "none" => {
     const trimmed = raw.trim();
@@ -327,12 +392,14 @@ export interface ParsedFamilyCommand {
 }
 
 const SERVICE_SCOPED_FAMILIES: ReadonlySet<string> = new Set(["mcp", "skills", "personas", "env"]);
+const SESSION_SCOPED_FAMILIES: ReadonlySet<string> = new Set(["env", "mcp", "skills"]);
 
 /** {§acp-action-binding} {§client-family-commands} Parses a family command (`mcp`, `skills`, `personas`, `members`, `env`, `schedule`) into its action kind and parameters. */
 export const parseFamilyCommand = (family: string, args: readonly string[]): ParsedFamilyCommand => {
     let scopePrefix: "service" | "workspace" | "session" = family === "env" ? "session" : "workspace";
     const parseScope = (raw: string): "service" | "workspace" | "session" => {
         if (raw === "service" && SERVICE_SCOPED_FAMILIES.has(family)) return "service";
+        if (raw === "session" && SESSION_SCOPED_FAMILIES.has(family)) return "session";
         if (raw === "workspace") return "workspace";
         return family === "env" ? "session" : "workspace";
     };
@@ -352,7 +419,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
     }
     const headArg = filteredArgs[0];
     const isListOption = headArg !== undefined
-        && /^--(query|state|origin|offset|limit)(?:=|$)/u.test(headArg);
+        && /^--(query|state|posture|origin|offset|limit)(?:=|$)/u.test(headArg);
     const rawSub = isListOption ? "list" : (headArg !== undefined && headArg.length > 0 ? headArg : "list");
     const rest = isListOption ? filteredArgs : filteredArgs.slice(1);
     if (family === "schedule") {
@@ -363,6 +430,18 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
         : family === "env" && rawSub === "unset"
           ? "remove"
           : rawSub;
+    if (
+        scopePrefix === "session"
+        && (family === "skills" || family === "mcp")
+        && sub !== "list"
+        && sub !== "enable"
+        && sub !== "disable"
+        && sub !== "remove"
+    ) {
+        throw new FamilyCommandUsageError(
+            `Session scope on '${family}' supports list, enable, disable, and remove; manage definitions at workspace or service scope.`,
+        );
+    }
     const actionName = `${scopePrefix}.${family}.${sub}`;
 
     if (sub === "list") {
@@ -371,14 +450,38 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
     if (sub === "discover") {
         return { scopePrefix, sub, rest, actionName, params: parseFamilyDiscoverArgs(family, rest) };
     }
-    if (sub === "enable" || sub === "disable" || sub === "remove") {
-        const target = rest[0] ?? "";
+    if (sub === "enable" || sub === "disable" || sub === "opt-in" || sub === "remove") {
+        let optInFlag = sub === "opt-in";
+        const posArgs: string[] = [];
+        for (const tok of rest) {
+            if (tok === "--opt-in" && sub === "disable") {
+                optInFlag = true;
+            } else {
+                posArgs.push(tok);
+            }
+        }
+        if (optInFlag) {
+            if (family === "members") {
+                throw new FamilyCommandUsageError("Opt-in posture is not supported on 'members' mutations.");
+            }
+            if (scopePrefix === "session") {
+                throw new FamilyCommandUsageError(
+                    "Opt-in posture applies at workspace or service scope, not session scope.",
+                );
+            }
+        }
+        const effectiveVerb = sub === "opt-in" ? "disable" : sub;
+        const target = posArgs[0] ?? "";
         return {
             scopePrefix,
-            sub,
+            sub: effectiveVerb,
             rest,
-            actionName,
-            params: family === "members" ? { file: target } : { alias: target },
+            actionName: `${scopePrefix}.${family}.${effectiveVerb}`,
+            params: family === "members"
+                ? { file: target }
+                : optInFlag
+                  ? { alias: target, posture: "opt-in" }
+                  : { alias: target },
         };
     }
     if ((sub === "add" || sub === "replace") && family === "mcp") {
@@ -400,6 +503,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
         let audienceFlag: string | undefined;
         let rawSkillsFlag: string | undefined;
         let noSkillsFlag = false;
+        let postureFlag: "active" | "opt-in" | undefined;
         const argFlags: string[] = [];
         const envObj: Record<string, string> = {};
         const headersObj: Record<string, string> = {};
@@ -513,6 +617,12 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
                 rawSkillsFlag = tok.slice("--skills=".length);
             } else if (tok === "--no-skills") {
                 noSkillsFlag = true;
+            } else if (tok === "--opt-in" || tok === "--active") {
+                const nextPosture = tok === "--opt-in" ? "opt-in" : "active";
+                if (postureFlag !== undefined && postureFlag !== nextPosture) {
+                    throw new FamilyCommandUsageError("Cannot combine --opt-in and --active.");
+                }
+                postureFlag = nextPosture;
             } else if (tok.startsWith("--")) {
                 throw new FamilyCommandUsageError(`Unknown mcp ${sub} option '${tok}'.`);
             } else {
@@ -667,6 +777,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
                 ...(authorization !== undefined ? { authorization } : {}),
                 ...(plurnkSkills !== undefined ? { plurnkSkills } : {}),
                 ...(Object.keys(secretsObj).length > 0 ? { secrets: secretsObj } : {}),
+                ...(postureFlag !== undefined ? { posture: postureFlag } : {}),
             };
             return {
                 scopePrefix,
@@ -920,6 +1031,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
     if ((sub === "add" || sub === "replace") && family === "skills") {
         let sourceFlag: string | undefined;
         let ref: string | undefined;
+        let postureFlag: "active" | "opt-in" | undefined;
         const posArgs: string[] = [];
         for (let i = 0; i < rest.length; i += 1) {
             const tok = rest[i] ?? "";
@@ -933,6 +1045,14 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
                 i += 1;
             } else if (tok.startsWith("--ref=")) {
                 ref = tok.slice("--ref=".length);
+            } else if (tok === "--opt-in" || tok === "--active") {
+                const nextPosture = tok === "--opt-in" ? "opt-in" : "active";
+                if (postureFlag !== undefined && postureFlag !== nextPosture) {
+                    throw new FamilyCommandUsageError("Cannot combine --opt-in and --active.");
+                }
+                postureFlag = nextPosture;
+            } else if (tok.startsWith("--")) {
+                throw new FamilyCommandUsageError(`Unknown skills ${sub} option '${tok}'.`);
             } else {
                 posArgs.push(tok);
             }
@@ -948,6 +1068,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
                 alias,
                 source,
                 ...(ref !== undefined ? { ref } : {}),
+                ...(postureFlag !== undefined ? { posture: postureFlag } : {}),
             },
         };
     }
@@ -959,9 +1080,12 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
         let description: string | undefined;
         let body: string | undefined;
         let rawScopes: string | undefined;
+        let rawSkills: string | undefined;
+        let rawMcp: string | undefined;
         let rawVisibility: string | undefined;
         let rawOutputSchema: string | undefined;
         let rawMetadata: string | undefined;
+        let postureFlag: "active" | "opt-in" | undefined;
         const posArgs: string[] = [];
 
         const takePersonaOpt = (flag: string, next: string | undefined): string => {
@@ -1001,6 +1125,14 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
                 rawScopes = takePersonaOpt(tok, rest[++i]);
             } else if (tok.startsWith("--scopes=")) {
                 rawScopes = tok.slice("--scopes=".length);
+            } else if (tok === "--skills") {
+                rawSkills = takePersonaOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--skills=")) {
+                rawSkills = tok.slice("--skills=".length);
+            } else if (tok === "--mcp") {
+                rawMcp = takePersonaOpt(tok, rest[++i]);
+            } else if (tok.startsWith("--mcp=")) {
+                rawMcp = tok.slice("--mcp=".length);
             } else if (tok === "--visibility") {
                 rawVisibility = takePersonaOpt(tok, rest[++i]);
             } else if (tok.startsWith("--visibility=")) {
@@ -1013,6 +1145,12 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
                 rawMetadata = takePersonaOpt(tok, rest[++i]);
             } else if (tok.startsWith("--metadata=")) {
                 rawMetadata = tok.slice("--metadata=".length);
+            } else if (tok === "--opt-in" || tok === "--active") {
+                const nextPosture = tok === "--opt-in" ? "opt-in" : "active";
+                if (postureFlag !== undefined && postureFlag !== nextPosture) {
+                    throw new FamilyCommandUsageError("Cannot combine --opt-in and --active.");
+                }
+                postureFlag = nextPosture;
             } else if (tok.startsWith("--")) {
                 throw new FamilyCommandUsageError(`Unknown personas ${sub} option '${tok}'.`);
             } else {
@@ -1022,6 +1160,10 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
 
         const parsedTitle = rawTitle !== undefined ? parsePersonaTitleFlag(rawTitle, sub) : undefined;
         const parsedScopes = rawScopes !== undefined ? parsePersonaScopesInput(rawScopes, sub) : undefined;
+        const parsedSkills =
+            rawSkills !== undefined ? parsePersonaFunctionalityTokens("--skills", rawSkills, sub) : undefined;
+        const parsedMcp =
+            rawMcp !== undefined ? parsePersonaFunctionalityTokens("--mcp", rawMcp, sub) : undefined;
         let parsedVisibility: SessionVisibility | undefined;
         if (rawVisibility !== undefined) {
             const trimmedVis = rawVisibility.trim();
@@ -1063,9 +1205,12 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
                 ...(model !== undefined ? { model } : {}),
                 ...(effort !== undefined ? { effort } : {}),
                 ...(parsedScopes !== undefined && parsedScopes !== "none" ? { scopes: parsedScopes } : {}),
+                ...(parsedSkills !== undefined && parsedSkills !== "none" ? { skills: parsedSkills } : {}),
+                ...(parsedMcp !== undefined && parsedMcp !== "none" ? { mcp: parsedMcp } : {}),
                 ...(parsedVisibility !== undefined ? { visibility: parsedVisibility } : {}),
                 ...(parsedSchema !== undefined && parsedSchema !== "none" ? { outputSchema: parsedSchema } : {}),
                 ...(parsedMetadata !== undefined && parsedMetadata !== "none" ? { metadata: parsedMetadata } : {}),
+                ...(postureFlag !== undefined ? { posture: postureFlag } : {}),
             },
         };
     }
@@ -1079,21 +1224,43 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
         };
     }
     if ((sub === "add" || sub === "replace") && family === "env") {
-        const first = rest[0] ?? "";
-        const eqIdx = rest.length === 1 ? first.indexOf("=") : -1;
+        let postureFlag: "active" | "opt-in" | undefined;
+        const posArgs: string[] = [];
+        for (const tok of rest) {
+            if (tok === "--opt-in" || tok === "--active") {
+                if (scopePrefix === "session") {
+                    throw new FamilyCommandUsageError(
+                        "Opt-in posture applies at workspace or service scope, not session scope.",
+                    );
+                }
+                const nextPosture = tok === "--opt-in" ? "opt-in" : "active";
+                if (postureFlag !== undefined && postureFlag !== nextPosture) {
+                    throw new FamilyCommandUsageError("Cannot combine --opt-in and --active.");
+                }
+                postureFlag = nextPosture;
+            } else {
+                posArgs.push(tok);
+            }
+        }
+        const first = posArgs[0] ?? "";
+        const eqIdx = posArgs.length === 1 ? first.indexOf("=") : -1;
         const alias = eqIdx > 0 ? first.slice(0, eqIdx) : first;
-        const value = eqIdx > 0 ? first.slice(eqIdx + 1) : rest.slice(1).join(" ");
+        const value = eqIdx > 0 ? first.slice(eqIdx + 1) : posArgs.slice(1).join(" ");
         return {
             scopePrefix,
             sub,
             rest,
             actionName: `${scopePrefix}.env.${sub}`,
-            params: { alias, value },
+            params: {
+                alias,
+                value,
+                ...(postureFlag !== undefined ? { posture: postureFlag } : {}),
+            },
         };
     }
-    if (family === "personas" && rest.some((tok) => /^--(title|scopes|visibility|output-schema|metadata)(?:=|$)/u.test(tok))) {
+    if (family === "personas" && rest.some((tok) => /^--(title|scopes|skills|mcp|visibility|output-schema|metadata)(?:=|$)/u.test(tok))) {
         throw new FamilyCommandUsageError(
-            "`--title`, `--scopes`, `--visibility`, `--output-schema`, and `--metadata` are only supported on `personas add` and `personas replace`.",
+            "`--title`, `--scopes`, `--skills`, `--mcp`, `--visibility`, `--output-schema`, and `--metadata` are only supported on `personas add` and `personas replace`.",
         );
     }
     return {
@@ -1123,6 +1290,7 @@ export const formatFamilyRows = (family: string, result: Readonly<Record<string,
         }
         const alias = typeof item.alias === "string" ? item.alias : "";
         const state = typeof item.state === "string" ? item.state : "active";
+        const displayState = state === "disabled" && item.posture === "opt-in" ? "opt-in" : state;
         const def = isRecord(item.definition) ? item.definition : {};
         const detail = isRecord(item.detail) ? item.detail : {};
         const type = typeof def.type === "string" ? def.type : "";
@@ -1177,6 +1345,26 @@ export const formatFamilyRows = (family: string, result: Readonly<Record<string,
                 ? "scopes=[]"
                 : `scopes=${personaScopesRaw.filter((s): s is string => typeof s === "string").join(",")}`)
             : "";
+        const personaSkillsRaw = Array.isArray(def.skills)
+            ? def.skills
+            : Array.isArray(detail.skills)
+              ? detail.skills
+              : null;
+        const personaSkillsTag = personaSkillsRaw !== null
+            ? (personaSkillsRaw.length === 0
+                ? "skills=[]"
+                : `skills=${personaSkillsRaw.filter((s): s is string => typeof s === "string").join(",")}`)
+            : "";
+        const personaMcpRaw = Array.isArray(def.mcp)
+            ? def.mcp
+            : Array.isArray(detail.mcp)
+              ? detail.mcp
+              : null;
+        const personaMcpTag = personaMcpRaw !== null
+            ? (personaMcpRaw.length === 0
+                ? "mcp=[]"
+                : `mcp=${personaMcpRaw.filter((s): s is string => typeof s === "string").join(",")}`)
+            : "";
         const hasOutputSchema = isRecord(def.outputSchema) || isRecord(detail.outputSchema);
         const hasMetadata =
             (isRecord(def.metadata) && Object.keys(def.metadata).length > 0) ||
@@ -1189,6 +1377,8 @@ export const formatFamilyRows = (family: string, result: Readonly<Record<string,
                       personaEffort.length > 0 ? `effort=${personaEffort}` : "",
                       personaVisibility.length > 0 ? `visibility=${personaVisibility}` : "",
                       personaScopesTag,
+                      personaSkillsTag,
+                      personaMcpTag,
                       hasOutputSchema ? "outputSchema" : "",
                       hasMetadata ? "metadata" : "",
                   ]
@@ -1210,7 +1400,7 @@ export const formatFamilyRows = (family: string, result: Readonly<Record<string,
         const problemNote = probHead.length > 0 ? `— ${probHead}${distinctDiag}` : "";
         const prov = isRecord(item.provenance) ? item.provenance : {};
         const source = typeof prov.source === "string" && prov.source.length > 0 ? `source=${prov.source}` : "";
-        const rowParts = [alias, state, type, target, extra, problemNote, source].filter((p) => p.length > 0);
+        const rowParts = [alias, displayState, type, target, extra, problemNote, source].filter((p) => p.length > 0);
         lines.push(rowParts.join("  "));
     }
     if (footer !== null) {

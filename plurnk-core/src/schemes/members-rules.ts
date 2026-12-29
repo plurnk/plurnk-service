@@ -117,10 +117,12 @@ export const serviceMembers = (
         const earlier = declared.get(glob);
         if (earlier !== undefined) throw new ConfigurationError(key, `${key} repeats the definition '${glob}' of ${earlier}.`);
         declared.set(glob, key);
+        const posture = environment.posture(alias);
         return {
             alias: glob,
             definition: { glob, provenance: { kind: "host-configuration" } } satisfies MembersDefinition,
-            enabled: environment.enabled(alias),
+            enabled: posture === "active",
+            ...(posture === "opt-in" ? { posture: "opt-in" as const } : {}),
             provenance: { kind: "environment", source: key },
         };
     });

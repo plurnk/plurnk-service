@@ -104,7 +104,23 @@ test("{§contract-representations} {§client-interactive-commands} completeInter
     );
     assert.deepEqual(
         completeInteractiveCommand("/mcp --scope ", snapshot).suggestions.map((s) => s.value),
-        ["workspace", "service"],
+        ["session", "workspace", "service"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/skills --scope ", snapshot).suggestions.map((s) => s.value),
+        ["session", "workspace", "service"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/mcp --scope session ", snapshot).suggestions.map((s) => s.value),
+        ["list", "enable", "disable", "remove"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/skills --scope session ", snapshot).suggestions.map((s) => s.value),
+        ["list", "enable", "disable", "remove"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/mcp opt-in g", snapshot).suggestions.map((s) => s.value),
+        ["github", "gitea"],
     );
     assert.deepEqual(
         completeInteractiveCommand("/mcp secrets ", snapshot).suggestions.map((s) => s.value),
@@ -171,8 +187,12 @@ test("{§contract-representations} {§client-interactive-commands} completeInter
         ["host", "service", "workspace", "session"],
     );
     assert.deepEqual(
+        completeInteractiveCommand("/mcp list --posture ", snapshot).suggestions.map((s) => s.value),
+        ["opt-in"],
+    );
+    assert.deepEqual(
         completeInteractiveCommand("/mcp --scope ", snapshot).suggestions.map((s) => s.value),
-        ["workspace", "service"],
+        ["session", "workspace", "service"],
     );
     assert.deepEqual(
         completeInteractiveCommand("/env --scope ", snapshot).suggestions.map((s) => s.value),

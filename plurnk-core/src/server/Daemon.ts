@@ -120,6 +120,7 @@ import { OperationFailureError, type SchemeResult } from "../sql/results.ts";
 import SchemeRegistry from "../schemes/SchemeRegistry.ts";
 import ServiceUpdater from "./ServiceUpdater.ts";
 import type StopDeadline from "../loop/StopDeadline.ts";
+import PlurnkSkill from "../teaching/PlurnkSkill.ts";
 import { readInstructionsSystem } from "../teaching/teaching-corpus.ts";
 import ConfigPolicy from "../config/ConfigPolicy.ts";
 import WorkspaceConfig from "../config/WorkspaceConfig.ts";
@@ -189,6 +190,7 @@ import DrainSupervisor, { type DrainInjectionArgs, type DrainInjectionResult } f
 import EnvFunctionality from "../schemes/EnvFunctionality.ts";
 import { bindDaemonExecScheme, createDaemonEnvFunctionality } from "./EnvSchemeWiring.ts";
 import Functionality from "./Functionality.ts";
+import FunctionalityState from "./FunctionalityState.ts";
 import type HttpListener from "./HttpListener.ts";
 import MembersFunctionality from "./MembersFunctionality.ts";
 import MessageDelivery from "./MessageDelivery.ts";
@@ -202,8 +204,7 @@ import type {
 } from "./ModuleHost.ts";
 import NotificationHub, { type NotifyTarget } from "./NotificationHub.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
-import PlurnkSkill from "../teaching/PlurnkSkill.ts";
-import HostResourceCache from "./HostResourceCache.ts";
+import HostResourceCache, { loadDefaultHostSkillTrees } from "./HostResourceCache.ts";
 import QuiescenceEndpoint from "./QuiescenceEndpoint.ts";
 import type Retention from "./Retention.ts";
 import SessionCapabilities from "../session/SessionCapabilities.ts";
@@ -439,6 +440,67 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             readSessionModuleState: (sessionId, owner) => this.#residency.readSessionModuleState(sessionId, owner),
             replaceSessionModuleState: (sessionId, owner, state) =>
                 this.#residency.replaceSessionModuleState(sessionId, owner, state),
+            readSessionPersonaTokens: async (workspaceId, sessionId, family) => {
+                if (family !== "skills" && family !== "mcp") return undefined;
+                const row = await this.#db.envelope_get_session_by_id.get<{ workspace_id: number; persona: string | null }>({ id: sessionId });
+                if (row === undefined || row.workspace_id !== workspaceId || typeof row.persona !== "string" || row.persona.length === 0) {
+                    return undefined;
+                }
+                const personas = await (this.#personaReader?.(workspaceId) ?? Promise.resolve([]));
+                const matched = personas.find((p) => p.name === row.persona);
+                if (matched === undefined) return undefined;
+                return family === "skills" ? matched.skills : matched.mcp;
+            },
+            listWorkspaceDemandedOptInAliases: async (workspaceId, family, namespaceOwner, optInDefinitions) => {
+                if (family !== "skills" && family !== "mcp") return new Set();
+                const rows = await this.#db.workspace_active_session_selections.all<{
+                    session_id: number;
+                    persona: string | null;
+                    module_state: string | null;
+                }>({
+                    workspace_id: workspaceId,
+                    namespace_owner: namespaceOwner,
+                });
+                if (rows.length === 0) return new Set();
+                const needsPersonas = rows.some((row) => typeof row.persona === "string" && row.persona.length > 0);
+                const personas = needsPersonas
+                    ? await (this.#personaReader?.(workspaceId) ?? Promise.resolve([]))
+                    : [];
+                const personasByName = new Map(personas.map((p) => [p.name, p] as const));
+                const demanded = new Set<string>();
+                for (const row of rows) {
+                    const matchedPersona = typeof row.persona === "string" && row.persona.length > 0
+                        ? personasByName.get(row.persona)
+                        : undefined;
+                    const personaTokens = matchedPersona === undefined
+                        ? undefined
+                        : (family === "skills" ? matchedPersona.skills : matchedPersona.mcp);
+                    let parsedDefinitions: Record<string, { origin: "host" | "service" | "workspace" | "session"; enabled: boolean }> = {};
+                    if (row.module_state !== null) {
+                        try {
+                            const raw: unknown = JSON.parse(row.module_state);
+                            if (isRecord(raw) && isRecord(raw.definitions)) {
+                                for (const [alias, rec] of Object.entries(raw.definitions)) {
+                                    if (isRecord(rec) && typeof rec.enabled === "boolean") {
+                                        parsedDefinitions[alias] = { origin: "workspace", enabled: rec.enabled };
+                                    }
+                                }
+                            }
+                        } catch {
+                            parsedDefinitions = {};
+                        }
+                    }
+                    const evaluated = FunctionalityState.evaluateSessionSelection(
+                        optInDefinitions,
+                        personaTokens,
+                        { version: 1, definitions: parsedDefinitions },
+                    );
+                    for (const [alias, def] of evaluated) {
+                        if (def.enabled) demanded.add(alias);
+                    }
+                }
+                return demanded;
+            },
             withWorkspaceGate: (workspaceId, owner, gate, run, signal) =>
                 this.#residency.exclusively(workspaceId, owner, gate, run, signal),
             atWorkspaceBoundary: (workspaceId, run) => this.#workspaceGate.atBoundary(workspaceId, run),
@@ -476,7 +538,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         });
         this.#hostResourceCache = new HostResourceCache({
             dbPath: this.#hostPaths.hostCacheFile,
-            loadTree: () => PlurnkSkill.load(this.#nodeModulesPath),
+            loadTrees: () => loadDefaultHostSkillTrees(this.#nodeModulesPath, process.env),
             mimetypes: this.#mimetypes,
             weigh: contentWeight,
         });
@@ -494,7 +556,11 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             isStoragePressured: (workspaceId) => this.#storageAccounting.isPressured(workspaceId),
             beforeWorkspaceOperation: (workspaceId) => this.#workspaceFileRooms.beginWorkspaceOperation(workspaceId),
             afterWorkspaceExec: (workspaceId) => this.#workspaceFileRooms.syncWorkspaceFromDisk(workspaceId, "model"),
-            hostResourceCache: (scheme, authority, tree) => (scheme === "skill" && authority === "plurnk" && tree instanceof PlurnkSkill ? this.#hostResourceCache : null),
+            hostResourceCache: (scheme, authority, tree) => (scheme === "skill" && this.#hostResourceCache.matchesTree(authority, tree) ? this.#hostResourceCache : null),
+            resolveSessionFamilySelection: async ({ family, workspaceId, sessionId }) => {
+                if (!this.#functionality.families().includes(family)) return null;
+                return this.#functionality.resolveSessionSelection(family, workspaceId, sessionId);
+            },
             streamEventNotify: (workspaceId, event) => this.notifyStreamEvent(workspaceId, event),
             operationSettledNotify: (workspaceId, logEntryId) => this.#drains.operationSettled(workspaceId, logEntryId),
             reasoningEventNotify: (workspaceId, event) => this.notifyReasoningEvent(workspaceId, event),
@@ -513,8 +579,15 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             workspaceTurnStarting: async ({ workspaceId }) => {
                 const { generation } = this.#syncEnvironment();
                 if (this.#workspaceEnvGenerations.get(workspaceId) !== generation) {
+                    await this.#hostResourceCache.refreshSources();
                     await this.#functionality.refreshAllIfChanged({ workspaceId }, { gate: "none" });
                     this.#workspaceEnvGenerations.set(workspaceId, generation);
+                } else {
+                    for (const family of ["mcp", "skills"] as const) {
+                        if (this.#functionality.families().includes(family)) {
+                            await this.#functionality.refresh(family, { workspaceId }, { gate: "none", ifChanged: true });
+                        }
+                    }
                 }
                 await this.#functionality.refreshChanged({ workspaceId });
                 return [];
@@ -843,6 +916,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         }
         const { generation } = this.#syncEnvironment(options);
         if (!this.#started) return;
+        await this.#hostResourceCache.refreshSources();
         await this.#storageAccounting.applySqliteLimits();
         for (const workspaceId of this.#residency.activeWorkspaceIds()) {
             if (!options.force && this.#workspaceEnvGenerations.get(workspaceId) === generation) continue;
@@ -1334,13 +1408,28 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return await (this.#personaReader?.(workspaceId) ?? Promise.resolve([]));
     }
 
-    setSessionPersona(args: {
+    async #refreshResidentSessionSelections(workspaceId: number): Promise<void> {
+        if (!this.#residency.activeWorkspaceIds().includes(workspaceId)) return;
+        for (const family of ["mcp", "skills"] as const) {
+            if (!this.#functionality.families().includes(family)) continue;
+            try {
+                await this.#functionality.refresh(family, { workspaceId }, { gate: "try", ifChanged: true });
+            } catch (cause) {
+                if (cause instanceof OperationFailureError && cause.result.status === 409) continue;
+                throw cause;
+            }
+        }
+    }
+
+    async setSessionPersona(args: {
         readonly workspaceId: number;
         readonly sessionId: number;
         readonly persona: string | null;
     }): Promise<{ readonly persona: string | null }> {
         this.#syncEnvironment();
-        return this.#places.setSessionPersona(args);
+        const result = await this.#places.setSessionPersona(args);
+        await this.#refreshResidentSessionSelections(args.workspaceId);
+        return result;
     }
 
     listSessions(workspaceId: number, query: ApplicationSessionQuery = {}): Promise<ApplicationSessionProjection[]> {
@@ -1707,8 +1796,10 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         });
     }
 
-    setSessionArchived(args: { readonly workspaceId: number; readonly sessionId: number; readonly archived: boolean }): Promise<ApplicationSessionArchiving> {
-        return this.#places.setSessionArchived(args);
+    async setSessionArchived(args: { readonly workspaceId: number; readonly sessionId: number; readonly archived: boolean }): Promise<ApplicationSessionArchiving> {
+        const result = await this.#places.setSessionArchived(args);
+        await this.#refreshResidentSessionSelections(args.workspaceId);
+        return result;
     }
 
     async deleteSession(args: { readonly workspaceId: number; readonly sessionId: number }): Promise<ApplicationSessionDeletion> {
@@ -1728,6 +1819,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             this.#sessionPrincipals.delete(key);
             this.#sessionCausalActors.delete(key);
         }
+        await this.#refreshResidentSessionSelections(args.workspaceId);
         return deleted;
     }
 
@@ -1735,9 +1827,11 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#places.setSessionTitle(args);
     }
 
-    createSession(args: ApplicationSessionCreation): Promise<{ sessionId: number; sessionName: string }> {
+    async createSession(args: ApplicationSessionCreation): Promise<{ sessionId: number; sessionName: string }> {
         this.#syncEnvironment();
-        return this.#places.createSession(args);
+        const created = await this.#places.createSession(args);
+        await this.#refreshResidentSessionSelections(args.workspaceId);
+        return created;
     }
 
     async forkSession(args: {
@@ -1759,6 +1853,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         if (donorActors.length > 0) {
             this.#sessionCausalActors.set(`${args.workspaceId}:${forked.sessionId}`, donorActors);
         }
+        await this.#refreshResidentSessionSelections(args.workspaceId);
         return forked;
     }
 
@@ -2105,6 +2200,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             discoveryCwd: this.#discoveryCwd,
             configuration: this.#configuration,
             retention: this.#retention,
+            hostResourceCache: this.#hostResourceCache,
             storageAccounting: this.#storageAccounting,
             clientOperations: this.#clientOperations,
             drains: this.#drains,

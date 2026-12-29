@@ -43,7 +43,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 export { default as Knob } from "./Knob.ts";
 export { ConfigurationError };
-export { default as ResourceEnvironment } from "./ResourceEnvironment.ts";
+export { default as ResourceEnvironment, type FunctionalityPosture } from "./ResourceEnvironment.ts";
 export { default as ErrorDetail } from "./ErrorDetail.ts";
 
 export const collectConfigurationFailures = (

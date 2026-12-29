@@ -27,14 +27,34 @@ test("{§env-knob} lowercase declarations and uppercase controls are distinct an
     }
 });
 
-test("{§env-knob} settings may precede definitions without manufacturing resources", () => {
-    const environment = read({ PLURNK_FIXTURE_ENABLED: "0", PLURNK_FIXTURE_imported_ENABLED: "1" });
+test("{§env-knob} settings may precede definitions without manufacturing resources and resolve active, opt-in, and disabled postures", () => {
+    const environment = read({
+        PLURNK_FIXTURE_ENABLED: "0",
+        PLURNK_FIXTURE_imported_ENABLED: "1",
+        PLURNK_FIXTURE_cataloged_ENABLED: "opt-in",
+    });
     assert.deepEqual([...environment.definitions], []);
+    assert.equal(environment.posture("imported"), "active");
     assert.equal(environment.enabled("imported"), true);
+    assert.equal(environment.posture("cataloged"), "opt-in");
+    assert.equal(environment.enabled("cataloged"), false);
+    assert.equal(environment.posture("another"), "disabled");
     assert.equal(environment.enabled("another"), false);
     const defined = read({ PLURNK_FIXTURE_ENABLED: "0", PLURNK_FIXTURE_imported_ENABLED: "1", PLURNK_FIXTURE_imported: "later definition" });
     assert.equal(defined.enabled("imported"), true);
     assert.deepEqual([...defined.definitions.keys()], ["imported"]);
+
+    const optInDefault = read({
+        PLURNK_FIXTURE_ENABLED: "opt-in",
+        PLURNK_FIXTURE_always_on_ENABLED: "1",
+        PLURNK_FIXTURE_banned_ENABLED: "0",
+    });
+    assert.equal(optInDefault.posture("defaulted"), "opt-in");
+    assert.equal(optInDefault.enabled("defaulted"), false);
+    assert.equal(optInDefault.posture("always-on"), "active");
+    assert.equal(optInDefault.enabled("always-on"), true);
+    assert.equal(optInDefault.posture("banned"), "disabled");
+    assert.equal(optInDefault.enabled("banned"), false);
 });
 
 test("{§env-knob} a family's alias grammar preserves digit-leading and Unicode identities", () => {
@@ -59,7 +79,7 @@ test("{§env-knob} a family's alias grammar preserves digit-leading and Unicode 
 });
 
 test("{§env-knob} empty definitions are invalid even when disabled; absent definitions remain absent", () => {
-    for (const enabled of ["0", "1"]) {
+    for (const enabled of ["0", "1", "opt-in"]) {
         for (const value of ["", " \t\r\n"]) {
             assert.throws(() => read({ PLURNK_FIXTURE_ENABLED: enabled, PLURNK_FIXTURE_one: value, PLURNK_FIXTURE_one_ENABLED: "0" }), {
                 message: "PLURNK_FIXTURE_one must contain a definition; use PLURNK_FIXTURE_one_ENABLED=0 to disable a defined resource.",
@@ -80,10 +100,12 @@ test("{§env-knob} invalid names, controls and switches fail without exposing de
         message: "PLURNK_FIXTURE_one_UNKNOWN names unsupported resource setting 'UNKNOWN'.",
     });
     assert.throws(() => read({}), { message: "PLURNK_FIXTURE_ENABLED is missing from the assembled environment floor." });
-    for (const value of ["[]", "true", "", "2"]) {
-        assert.throws(() => read({ PLURNK_FIXTURE_ENABLED: value }), { message: `PLURNK_FIXTURE_ENABLED must be 0 or 1; got ${JSON.stringify(value)}.` });
+    for (const value of ["[]", "true", "", "2", "OPT-IN", "Opt-In", "opt_in"]) {
+        assert.throws(() => read({ PLURNK_FIXTURE_ENABLED: value }), {
+            message: `PLURNK_FIXTURE_ENABLED must be one of 0, 1, opt-in; got ${JSON.stringify(value)}.`,
+        });
         assert.throws(() => read({ PLURNK_FIXTURE_ENABLED: "1", PLURNK_FIXTURE_one_ENABLED: value }), {
-            message: `PLURNK_FIXTURE_one_ENABLED must be 0 or 1; got ${JSON.stringify(value)}.`,
+            message: `PLURNK_FIXTURE_one_ENABLED must be one of 0, 1, opt-in; got ${JSON.stringify(value)}.`,
         });
     }
 });

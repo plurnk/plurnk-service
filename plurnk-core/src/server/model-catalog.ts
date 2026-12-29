@@ -84,16 +84,22 @@ export const isolateTieredEndpointCredentials = (
         }
     }
 
+    const hasHostsConstraint = (env.PLURNK_PROVIDERS_HOSTS?.trim().length ?? 0) > 0;
     if (endpointTier === 0 && maxTier === 0) {
-        if (env.PLURNK_PROVIDERS_PUBLIC_ONLY !== "1" && env.PLURNK_PROVIDERS_HTTPS_ONLY !== "1") {
+        if (
+            env.PLURNK_PROVIDERS_PUBLIC_ONLY !== "1"
+            && env.PLURNK_PROVIDERS_HTTPS_ONLY !== "1"
+            && !hasHostsConstraint
+        ) {
             return { env, endpointTier: 0 };
         }
-        // Pure host/catalog endpoints remain exempt from client egress confinement, matching PLURNK_MCP_{PUBLIC,HTTPS}_ONLY.
+        // Pure host/catalog endpoints remain exempt from client egress confinement, matching PLURNK_MCP_{PUBLIC,HTTPS}_ONLY / HOSTS.
         return {
             env: {
                 ...env,
                 PLURNK_PROVIDERS_PUBLIC_ONLY: "0",
                 PLURNK_PROVIDERS_HTTPS_ONLY: "0",
+                PLURNK_PROVIDERS_HOSTS: "",
             },
             endpointTier: 0,
         };
@@ -101,15 +107,19 @@ export const isolateTieredEndpointCredentials = (
 
     const isolated: NodeJS.ProcessEnv = { ...env };
     if (endpointTier === 0) {
-        // Pure host/catalog endpoints remain exempt from client egress confinement, matching PLURNK_MCP_{PUBLIC,HTTPS}_ONLY.
+        // Pure host/catalog endpoints remain exempt from client egress confinement, matching PLURNK_MCP_{PUBLIC,HTTPS}_ONLY / HOSTS.
         isolated.PLURNK_PROVIDERS_PUBLIC_ONLY = "0";
         isolated.PLURNK_PROVIDERS_HTTPS_ONLY = "0";
+        isolated.PLURNK_PROVIDERS_HOSTS = "";
     } else {
         if (hostEnv.PLURNK_PROVIDERS_PUBLIC_ONLY !== undefined) {
             isolated.PLURNK_PROVIDERS_PUBLIC_ONLY = hostEnv.PLURNK_PROVIDERS_PUBLIC_ONLY;
         }
         if (hostEnv.PLURNK_PROVIDERS_HTTPS_ONLY !== undefined) {
             isolated.PLURNK_PROVIDERS_HTTPS_ONLY = hostEnv.PLURNK_PROVIDERS_HTTPS_ONLY;
+        }
+        if (hostEnv.PLURNK_PROVIDERS_HOSTS !== undefined) {
+            isolated.PLURNK_PROVIDERS_HOSTS = hostEnv.PLURNK_PROVIDERS_HOSTS;
         }
     }
 

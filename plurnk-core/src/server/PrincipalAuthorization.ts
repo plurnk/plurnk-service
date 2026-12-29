@@ -153,6 +153,7 @@ export const reflectDaemonPolicyForPrincipal = (
             families,
             familyScopes,
             ...(basePolicy.config !== undefined ? { config: basePolicy.config } : {}),
+            ...(basePolicy.providers !== undefined ? { providers: basePolicy.providers } : {}),
             ...(basePolicy.mcp !== undefined ? { mcp: basePolicy.mcp } : {}),
             ...(basePolicy.skills !== undefined ? { skills: basePolicy.skills } : {}),
             ...(basePolicy.schedule !== undefined ? { schedule: basePolicy.schedule } : {}),

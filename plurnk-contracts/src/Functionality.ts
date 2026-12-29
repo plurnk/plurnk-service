@@ -8,6 +8,7 @@ import type { FunctionalityCandidate, FunctionalityDiscoverQuery, FunctionalityP
 
 export type FunctionalityOrigin = "host" | "service" | "workspace" | "session";
 export type FunctionalityScope = "service" | "workspace" | "session";
+export type FunctionalityPosture = "active" | "opt-in" | "disabled";
 
 export interface FunctionalityCallerPrincipal {
     readonly subject?: string;
@@ -71,6 +72,7 @@ export interface FunctionalityAdmission<Definition extends object = object> exte
 // enabledness; a workspace's durable state may override the enabledness only.
 export interface FunctionalityServiceDefinition<Definition extends object = object> extends FunctionalityDefinitionSource<Definition> {
     readonly enabled: boolean;
+    readonly posture?: FunctionalityPosture;
     readonly origin?: FunctionalityOrigin;
     readonly provenance?: FunctionalityProvenance;
     // Source-specific interpretation, owned by the adapter; never persisted as a local definition.

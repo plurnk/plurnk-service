@@ -2,7 +2,7 @@
 // local to the selected provider.
 
 import { EFFORTS, MAX_TIMER_MS, Validator, type Effort } from "@plurnk/plurnk-contracts";
-import { GuardBlockedError, isPublicUrl, outboundFetch } from "@plurnk/plurnk-meta";
+import { GuardBlockedError, isPublicUrl, matchesHostPatterns, outboundFetch, parseHostPatterns } from "@plurnk/plurnk-meta";
 import type { ModelEffort } from "@plurnk/plurnk-models";
 import { providerSetting } from "./provider-env.ts";
 import InferenceAdmission from "./InferenceAdmission.ts";
@@ -234,9 +234,10 @@ export const dataCaptureFromEnv = (env: NodeJS.ProcessEnv, label: string): { top
 export interface ProviderEgressPolicy {
     readonly publicOnly: boolean;
     readonly httpsOnly: boolean;
+    readonly hosts?: readonly string[];
 }
 
-// {§provider-configuration} Host-level provider egress confinement knobs (#716).
+// {§provider-configuration} Host-level provider egress confinement knobs (#716, #1840).
 export const providerEgressPolicyFromEnv = (
     env: NodeJS.ProcessEnv,
     label: string,
@@ -249,9 +250,11 @@ export const providerEgressPolicyFromEnv = (
     if (rawHttps !== undefined && rawHttps !== "" && rawHttps !== "0" && rawHttps !== "1") {
         throw new Error(`${label} provider: PLURNK_PROVIDERS_HTTPS_ONLY must be "0" or "1"`);
     }
+    const hosts = parseHostPatterns(env.PLURNK_PROVIDERS_HOSTS, "PLURNK_PROVIDERS_HOSTS");
     return {
         publicOnly: rawPublic === "1",
         httpsOnly: rawHttps === "1",
+        ...(hosts === null ? {} : { hosts }),
     };
 };
 
@@ -260,7 +263,8 @@ export const assertProviderEgressUrlSyntax = (
     policy: ProviderEgressPolicy,
     label: string,
 ): void => {
-    if (!policy.httpsOnly && !policy.publicOnly) return;
+    const { hosts } = policy;
+    if (!policy.httpsOnly && !policy.publicOnly && hosts === undefined) return;
     const normalized = rawUrl.includes("{location}")
         ? rawUrl.replaceAll("{location}", "us-central1")
         : rawUrl;
@@ -293,6 +297,14 @@ export const assertProviderEgressUrlSyntax = (
             { status: 403 },
         );
     }
+    if (hosts !== undefined && !matchesHostPatterns(parsed.href, hosts)) {
+        throw new ProviderError(
+            providerSource(label),
+            "unauthorized",
+            `${label} provider: endpoint host '${parsed.hostname}' is forbidden by PLURNK_PROVIDERS_HOSTS.`,
+            { status: 403 },
+        );
+    }
 };
 
 export const assertProviderEgressTarget = async (
@@ -317,7 +329,7 @@ export const providerFetchFromPolicy = (
     policy: ProviderEgressPolicy,
     label: string,
 ): typeof globalThis.fetch => {
-    if (!policy.publicOnly && !policy.httpsOnly) return outboundFetch;
+    if (!policy.publicOnly && !policy.httpsOnly && policy.hosts === undefined) return outboundFetch;
     return async (input, init) => {
         const targetHref = typeof input === "string"
             ? input
@@ -325,10 +337,14 @@ export const providerFetchFromPolicy = (
                 ? input.href
                 : input.url;
         await assertProviderEgressTarget(targetHref, policy, label);
-        return await outboundFetch(input, {
+        const response = await outboundFetch(input, {
             ...init,
             ...(policy.publicOnly ? { publicOnly: true } : {}),
         });
+        if (response.redirected && response.url.length > 0) {
+            await assertProviderEgressTarget(response.url, policy, label);
+        }
+        return response;
     };
 };
 

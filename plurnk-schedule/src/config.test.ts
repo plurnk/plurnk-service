@@ -57,12 +57,20 @@ test("{§schedule-residency} complete declarations sort by canonical alias and d
 test("{§schedule-residency} per-alias enablement overrides the family default without hiding definitions", () => {
     const env = { PLURNK_SCHEDULE_heartbeat: HEARTBEAT, PLURNK_SCHEDULE_ENABLED: "0" };
     assert.equal(serviceDefinitions(env).get("heartbeat")?.enabled, false);
+    assert.equal(serviceDefinitions(env).get("heartbeat")?.posture, undefined);
     assert.equal(serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat_ENABLED: "1" }).get("heartbeat")?.enabled, true);
+    assert.deepEqual(
+        {
+            enabled: serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat_ENABLED: "opt-in" }).get("heartbeat")?.enabled,
+            posture: serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat_ENABLED: "opt-in" }).get("heartbeat")?.posture,
+        },
+        { enabled: false, posture: "opt-in" },
+    );
     for (const value of ["", " \t"]) {
         assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: value }), /PLURNK_SCHEDULE_heartbeat must contain a definition/u);
     }
     assert.deepEqual(serviceDefinitions({ ...env, PLURNK_SCHEDULE_missing_ENABLED: "0" }), serviceDefinitions(env), "controls for future definitions do not manufacture schedules");
-    assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_missing_ENABLED: "true" }), /PLURNK_SCHEDULE_missing_ENABLED must be 0 or 1/u);
+    assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_missing_ENABLED: "true" }), /PLURNK_SCHEDULE_missing_ENABLED must be one of 0, 1, opt-in/u);
 });
 
 test("{§schedule-residency} malformed service configuration fails at once, naming the variable", () => {
@@ -73,8 +81,8 @@ test("{§schedule-residency} malformed service configuration fails at once, nami
     assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: "not json" }), /PLURNK_SCHEDULE_heartbeat is not JSON/u);
     assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: '{"rule":"FREQ=HOURLY","prompt":"orphan"}' }), /PLURNK_SCHEDULE_heartbeat must be a schedule definition/u);
     assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: '{"rule":"FREQ=HOURLY","target":"agent://bot","prompt":"x"}' }), /must be a schedule definition/u);
-    assert.throws(() => serviceDefinitions({ PLURNK_SCHEDULE_ENABLED: '["heartbeat"]' }), /PLURNK_SCHEDULE_ENABLED must be 0 or 1/u);
-    assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: HEARTBEAT, PLURNK_SCHEDULE_heartbeat_ENABLED: "true" }), /PLURNK_SCHEDULE_heartbeat_ENABLED must be 0 or 1/u);
+    assert.throws(() => serviceDefinitions({ PLURNK_SCHEDULE_ENABLED: '["heartbeat"]' }), /PLURNK_SCHEDULE_ENABLED must be one of 0, 1, opt-in/u);
+    assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: HEARTBEAT, PLURNK_SCHEDULE_heartbeat_ENABLED: "true" }), /PLURNK_SCHEDULE_heartbeat_ENABLED must be one of 0, 1, opt-in/u);
     assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: '{"rule":"FREQ=HOURLY","unknown":1}', PLURNK_SCHEDULE_heartbeat_ENABLED: "0" }), /PLURNK_SCHEDULE_heartbeat must be a schedule definition/u);
     assert.equal(serviceDefinitions({ ...env, PLURNK_SCHEDULE_chore: '{"rule":"FREQ=DAILY","title":"Check"}' }).get("chore")?.definition.title, "Check");
 });

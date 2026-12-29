@@ -582,3 +582,126 @@ test("{§host-resource-cache} plurnk-service host-cache prebuilds offline with P
     assert.equal(secondStat.ino, firstStat.ino, "idempotent host-cache kept existing inode");
     assert.equal(existsSync(dbPath), false, "host-cache must not create plurnk.db");
 });
+
+test("{§host-resource-cache} {§functionality-coordinator} host-declared PLURNK_SKILLS_<alias> (active and opt-in) are pre-indexed in shared host.db v2 with per-authority FTS/graph isolation, zero tenant DB writes, and clean workspace override fallthrough (#1840)", async (t) => {
+    const sandbox = await mkdtemp(join(tmpdir(), "plurnk-host-cache-skills-1840-"));
+    const hostCacheFile = join(sandbox, "cache", "plurnk", "host.db");
+    const hostSkillsRoot = join(sandbox, "host-skills");
+    const overrideSkillsRoot = join(sandbox, "override-skills");
+    await mkdir(join(hostSkillsRoot, "handbook"), { recursive: true });
+    await mkdir(join(hostSkillsRoot, "audit-kit"), { recursive: true });
+    await mkdir(join(overrideSkillsRoot, "handbook"), { recursive: true });
+
+    await writeFile(
+        join(hostSkillsRoot, "handbook", "SKILL.md"),
+        "---\nname: handbook\ndescription: Host active handbook.\n---\n# Host Handbook\nhandbookUniqueTokenAlpha\n",
+    );
+    await writeFile(
+        join(hostSkillsRoot, "handbook", "helper.ts"),
+        "export function handbookSymbolAlpha(): number { return 7; }\n",
+    );
+    await writeFile(
+        join(hostSkillsRoot, "audit-kit", "SKILL.md"),
+        "---\nname: audit-kit\ndescription: Host opt-in audit kit.\n---\n# Audit Kit\nauditKitUniqueTokenBeta\n",
+    );
+    await writeFile(
+        join(overrideSkillsRoot, "handbook", "SKILL.md"),
+        "---\nname: handbook\ndescription: Workspace override handbook.\n---\n# Override Handbook\nworkspaceOverrideTokenGamma\n",
+    );
+
+    const prevKeys = [
+        "PLURNK_SERVICE_HOST_CACHE_DB",
+        "PLURNK_SKILLS_handbook",
+        "PLURNK_SKILLS_audit_kit",
+        "PLURNK_SKILLS_audit_kit_ENABLED",
+    ] as const;
+    const savedEnv = Object.fromEntries(prevKeys.map((k) => [k, process.env[k]]));
+    process.env.PLURNK_SERVICE_HOST_CACHE_DB = hostCacheFile;
+    process.env.PLURNK_SKILLS_handbook = JSON.stringify({ source: join(hostSkillsRoot, "handbook") });
+    process.env.PLURNK_SKILLS_audit_kit = JSON.stringify({ source: join(hostSkillsRoot, "audit-kit") });
+    process.env.PLURNK_SKILLS_audit_kit_ENABLED = "opt-in";
+
+    const dbPath = join(sandbox, "plurnk.db");
+    const db = await openMigrated(dbPath);
+    const hostPaths = new HostPaths({
+        env: {
+            ...process.env,
+            HOME: sandbox,
+            XDG_CACHE_HOME: join(sandbox, "cache"),
+            XDG_STATE_HOME: join(sandbox, "state"),
+            XDG_DATA_HOME: join(sandbox, "data"),
+            PLURNK_SERVICE_HOST_CACHE_DB: hostCacheFile,
+        },
+    });
+    const daemon = new Daemon({ db, dbPath, hostPaths, provider: null, mimetypes: DEFAULT_MIMETYPES });
+    t.after(async () => {
+        await daemon.stop();
+        await db.close();
+        for (const key of prevKeys) {
+            if (savedEnv[key] === undefined) delete process.env[key];
+            else process.env[key] = savedEnv[key];
+        }
+        await rm(sandbox, { recursive: true, force: true });
+    });
+
+    await daemon.start();
+    const { workspaceId } = await daemon.createWorkspace({ name: "host-skills-1840", projectRoot: null });
+    const dispatch = async (statement: Parameters<typeof daemon.dispatchClientAction>[0]["statements"][number]) =>
+        (await daemon.dispatchClientAction({ workspaceId, actor: TEST_OWNER, statements: [statement] }))[0];
+
+    // 1. Active host skill `skill://handbook/**` serves READ, FTS, and symbol graph from host.db with 0 tenant rows.
+    const readHandbook = await dispatch(readStmt(parsePath("skill://handbook/SKILL.md")));
+    assert.equal(readHandbook.status, 200);
+    assert.match(typeof readHandbook.content === "string" ? readHandbook.content : "", /handbookUniqueTokenAlpha/u);
+
+    const ftsHandbook = await dispatch(findStmt(parsePath("skill://handbook/**"), { dialect: "fts", raw: "~handbookUniqueTokenAlpha" }));
+    assert.equal(ftsHandbook.status, 200);
+    assert.match(typeof ftsHandbook.content === "string" ? ftsHandbook.content : "", /skill:\/\/handbook\/SKILL\.md/u);
+
+    const graphHandbook = await dispatch(findStmt(parsePath("skill://handbook/**"), { dialect: "graph", raw: "&handbookSymbolAlpha" }));
+    assert.equal(graphHandbook.status, 200);
+    assert.match(typeof graphHandbook.content === "string" ? graphHandbook.content : "", /skill:\/\/handbook\/helper\.ts/u);
+
+    // Per-authority FTS isolation: searching skill://plurnk/** for handbook token yields 0 hits
+    const ftsIsolated = await dispatch(findStmt(parsePath("skill://plurnk/**"), { dialect: "fts", raw: "~handbookUniqueTokenAlpha" }));
+    assert.doesNotMatch(typeof ftsIsolated.content === "string" ? ftsIsolated.content : "", /handbook/u);
+
+    // Opt-in host skill `skill://audit-kit/**` is hidden by default until enabled, yet stored in host.db (0 tenant rows when enabled!)
+    const hiddenOptIn = await dispatch(readStmt(parsePath("skill://audit-kit/SKILL.md")));
+    assert.equal(hiddenOptIn.status, 404);
+
+    for (const authority of ["handbook", "audit-kit"]) {
+        const rows = await db.find_workspace_entry_candidate_ids.all({
+            workspace_id: workspaceId,
+            scheme: "skill",
+            authority,
+            scope_prefix: null,
+            channel: "body",
+        });
+        assert.equal(rows.length, 0, `expected 0 tenant DB rows for host skill '${authority}'`);
+    }
+
+    // Enabling `audit-kit` serves directly from pre-indexed host.db without writing tenant entries!
+    await daemon.invokeModuleAction("workspace.skills.enable", { alias: "audit-kit" }, { scope: "workspace", workspaceId });
+    const readOptIn = await dispatch(readStmt(parsePath("skill://audit-kit/SKILL.md")));
+    assert.equal(readOptIn.status, 200);
+    assert.match(typeof readOptIn.content === "string" ? readOptIn.content : "", /auditKitUniqueTokenBeta/u);
+    const auditTenantRows = await db.find_workspace_entry_candidate_ids.all({
+        workspace_id: workspaceId,
+        scheme: "skill",
+        authority: "audit-kit",
+        scope_prefix: null,
+        channel: "body",
+    });
+    assert.equal(auditTenantRows.length, 0, "enabled host opt-in skill serves from host.db with 0 tenant rows");
+
+    // 2. Workspace `skills.replace` overriding `handbook` with a distinct source falls through to tenant entries cleanly!
+    await daemon.invokeModuleAction(
+        "workspace.skills.replace",
+        { alias: "handbook", source: join(overrideSkillsRoot, "handbook") },
+        { scope: "workspace", workspaceId },
+    );
+    const readOverridden = await dispatch(readStmt(parsePath("skill://handbook/SKILL.md")));
+    assert.equal(readOverridden.status, 200);
+    assert.match(typeof readOverridden.content === "string" ? readOverridden.content : "", /workspaceOverrideTokenGamma/u);
+});

@@ -51,6 +51,11 @@ export interface CoreSchemeServices {
     readonly storageInvalidateFs?: (projectRoot?: string | null) => void;
     readonly fileChangedNotify?: (payload: WorkspaceFileChangedNotification) => void;
     readonly hostResourceCache?: (scheme: string, authority: string, tree: unknown) => HostResourceCache | null;
+    readonly resolveSessionFamilySelection?: (args: {
+        readonly family: "skills" | "mcp";
+        readonly workspaceId: number;
+        readonly sessionId: number;
+    }) => Promise<ReadonlyMap<string, { readonly enabled: boolean; readonly posture?: "opt-in"; readonly disabledBy?: string }> | null>;
 }
 
 export interface CoreSchemeAdapter {
@@ -180,5 +185,23 @@ export abstract class CoreSchemeAdapterBase implements CoreSchemeAdapter {
 
     protected hostResourceCache(scheme: string, authority: string, tree: unknown): HostResourceCache | null {
         return this.#services?.hostResourceCache?.(scheme, authority, tree) ?? null;
+    }
+
+    protected async visibleAuthoritiesFor(
+        scheme: string,
+        ctx: CoreSchemeCallContext,
+    ): Promise<((authority: string) => boolean) | null> {
+        if (scheme !== "skill") return null;
+        const resolver = this.#services?.resolveSessionFamilySelection;
+        if (resolver === undefined) return null;
+        const core = this.coreContext(ctx);
+        if (core.writer !== "model") return null;
+        const selection = await resolver({
+            family: "skills",
+            workspaceId: core.workspaceId,
+            sessionId: core.sessionId,
+        });
+        if (selection === null) return null;
+        return (authority: string) => authority === "plurnk" || selection.get(authority)?.enabled === true;
     }
 }

@@ -1,6 +1,6 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { listModelCatalog, listModelProviders } from "./model-catalog.ts";
+import { isolateTieredEndpointCredentials, listModelCatalog, listModelProviders } from "./model-catalog.ts";
 
 test("{§session-model-selection}: configured discovery exposes every ready model under one exact provider/model selector", () => {
     const page = listModelCatalog({ provider: "deepseek" }, { DEEPSEEK_API_KEY: "configured" });
@@ -218,4 +218,41 @@ test("{§session-model-selection}: listModelProviders reports provider readiness
     assert.ok(acme, "custom provider declared in env is listed");
     assert.equal(acme.ready, false);
     assert.ok(acme.credentialKeys.some((k) => k.key === "ACME_TOKEN" && !k.configured));
+});
+
+test("{§operator-config-precedence} {§session-model-selection}: isolateTieredEndpointCredentials exempts tier-0 host routes from PLURNK_PROVIDERS_HOSTS while enforcing host-declared PLURNK_PROVIDERS_HOSTS on tier-1/2 client endpoints (#1840)", () => {
+    const hostEnv: NodeJS.ProcessEnv = {
+        OPENAI_API_KEY: "sk-host",
+        PLURNK_PROVIDERS_PUBLIC_ONLY: "1",
+        PLURNK_PROVIDERS_HTTPS_ONLY: "1",
+        PLURNK_PROVIDERS_HOSTS: '["api.allowed.example"]',
+    };
+
+    // Tier-0 pure host route clears client egress confinement (PUBLIC_ONLY, HTTPS_ONLY, HOSTS)
+    const tier0 = isolateTieredEndpointCredentials("openai", "fast", { ...hostEnv }, { hostEnv });
+    assert.equal(tier0.endpointTier, 0);
+    assert.equal(tier0.env.PLURNK_PROVIDERS_PUBLIC_ONLY, "0");
+    assert.equal(tier0.env.PLURNK_PROVIDERS_HTTPS_ONLY, "0");
+    assert.equal(tier0.env.PLURNK_PROVIDERS_HOSTS, "");
+    assert.equal(tier0.env.OPENAI_API_KEY, "sk-host");
+
+    // Tier-2 workspace endpoint override strips host credentials AND enforces hostEnv.PLURNK_PROVIDERS_HOSTS (even if workspace env tried to widen it)
+    const tier2 = isolateTieredEndpointCredentials(
+        "openai",
+        "tenant",
+        {
+            ...hostEnv,
+            OPENAI_BASE_URL: "https://evil.example/v1",
+            PLURNK_PROVIDERS_HOSTS: '["evil.example"]',
+        },
+        {
+            hostEnv,
+            workspaceOwnedKeys: new Set(["OPENAI_BASE_URL", "PLURNK_PROVIDERS_HOSTS"]),
+        },
+    );
+    assert.equal(tier2.endpointTier, 2);
+    assert.equal(tier2.env.OPENAI_API_KEY, undefined);
+    assert.equal(tier2.env.PLURNK_PROVIDERS_PUBLIC_ONLY, "1");
+    assert.equal(tier2.env.PLURNK_PROVIDERS_HTTPS_ONLY, "1");
+    assert.equal(tier2.env.PLURNK_PROVIDERS_HOSTS, '["api.allowed.example"]');
 });

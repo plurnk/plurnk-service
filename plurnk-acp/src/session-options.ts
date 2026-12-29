@@ -27,15 +27,25 @@ export interface SessionPolicyHint {
     readonly persona?: string | null;
 }
 
-export const isWorkspaceScopedConfigId = (configId: string): boolean => {
+export const isWorkspaceScopedConfigId = (configId: string, seam?: ApplicationPort): boolean => {
     const colonIdx = configId.indexOf(":");
     if (colonIdx <= 0) return false;
     const family = configId.slice(0, colonIdx);
-    return family === "mcp" || family === "skills" || family === "schedule" || family === "personas";
+    if (family === "schedule" || family === "personas") return true;
+    if (family === "mcp" || family === "skills") {
+        if (seam?.listModuleActions !== undefined) {
+            return !seam.listModuleActions().some((a) => a.name === `session.${family}.enable`);
+        }
+        return true;
+    }
+    return false;
 };
 
 export const isCommandAffectingConfigId = (configId: string): boolean =>
-    configId.startsWith("skills:") || configId.startsWith("mcp:") || configId.startsWith("personas:");
+    configId === "persona" ||
+    configId.startsWith("skills:") ||
+    configId.startsWith("mcp:") ||
+    configId.startsWith("personas:");
 
 export const buildConfigOptions = async (
     seam: ApplicationPort,
@@ -217,14 +227,23 @@ export const buildConfigOptions = async (
     if (workspaceId !== undefined) {
         const registeredActions = seam.listModuleActions?.() ?? [];
         for (const family of ["mcp", "skills", "schedule", "personas"] as const) {
-            if (!registeredActions.some((a) => a.name === `workspace.${family}.list`)) continue;
-            const listed = await seam
-                .invokeModuleAction(`workspace.${family}.list`, {}, { scope: "workspace", workspaceId })
-                .catch(() => null);
+            const useSessionList =
+                sessionId !== undefined &&
+                (family === "mcp" || family === "skills") &&
+                registeredActions.some((a) => a.name === `session.${family}.list`);
+            if (!useSessionList && !registeredActions.some((a) => a.name === `workspace.${family}.list`)) continue;
+            const listed = await (useSessionList
+                ? seam.invokeModuleAction(
+                      `session.${family}.list`,
+                      {},
+                      { scope: "session", workspaceId, sessionId },
+                  )
+                : seam.invokeModuleAction(`workspace.${family}.list`, {}, { scope: "workspace", workspaceId })
+            ).catch(() => null);
             if (!isRecord(listed) || !Array.isArray(listed.definitions)) continue;
             for (const item of listed.definitions) {
                 if (!isRecord(item) || typeof item.alias !== "string" || item.alias.length === 0) continue;
-                const enabled = item.state !== "disabled";
+                const enabled = item.state !== "disabled" && item.state !== "opt-in";
                 const toolNames =
                     family === "mcp" && isRecord(item.detail) && Array.isArray(item.detail.tools)
                         ? item.detail.tools
@@ -383,12 +402,23 @@ export const applyConfigOption = async (
                     });
                 }
                 const verb = rawValue ? "enable" : "disable";
+                const useSessionToggle =
+                    (family === "mcp" || family === "skills") &&
+                    (seam.listModuleActions?.().some((a) => a.name === `session.${family}.${verb}`) ?? false);
                 try {
-                    await seam.invokeModuleAction(
-                        `workspace.${family}.${verb}`,
-                        { alias },
-                        { scope: "workspace", workspaceId: bound.workspaceId },
-                    );
+                    if (useSessionToggle) {
+                        await seam.invokeModuleAction(
+                            `session.${family}.${verb}`,
+                            { alias },
+                            { scope: "session", workspaceId: bound.workspaceId, sessionId: bound.sessionId },
+                        );
+                    } else {
+                        await seam.invokeModuleAction(
+                            `workspace.${family}.${verb}`,
+                            { alias },
+                            { scope: "workspace", workspaceId: bound.workspaceId },
+                        );
+                    }
                 } catch (err) {
                     rethrowInvalidOptionValue(err);
                 }
@@ -479,7 +509,10 @@ export const resolveSessionOptions = async (
         const target = await lookupSessionTarget(seam, params.sessionId, params.cwd, params._meta, options?.scopes);
         const [configOptions, availableCommands] = await Promise.all([
             buildConfigOptions(seam, target.workspaceId, target.session.id),
-            buildAvailableCommands(seam, target.workspaceId, options),
+            buildAvailableCommands(seam, target.workspaceId, {
+                ...options,
+                sessionId: target.session.id,
+            }),
         ]);
         return {
             configOptions,

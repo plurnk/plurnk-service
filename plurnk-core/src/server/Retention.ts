@@ -61,12 +61,14 @@ export default class Retention {
     get policy(): RetentionPolicy { return this.#policy; }
 
     // {§content-store} {§host-resource-cache} — once per open: evict any legacy tenant rows for
-    // host-backed read-only projections (`skill://plurnk/**`), convert auto-vacuum mode when policy
-    // differs, and reclaim any freelist pages + checkpoint/truncate startup or migration `-wal` before serving (#1698, #1712).
-    async prepareStorage(): Promise<{ converted: boolean; pagesBefore: number; pagesAfter: number; evictedHostEntries: number }> {
+    // host-backed read-only projections (`skill://plurnk/**` and host-configured local skills), convert
+    // auto-vacuum mode when policy differs, and reclaim any freelist pages + checkpoint/truncate startup
+    // or migration `-wal` before serving (#1698, #1712, #1840).
+    async prepareStorage(hostSkillAuthorities: readonly string[] = ["plurnk"]): Promise<{ converted: boolean; pagesBefore: number; pagesAfter: number; evictedHostEntries: number }> {
         const before = await this.#pages();
+        const authorities = JSON.stringify([...new Set(["plurnk", ...hostSkillAuthorities])]);
         const evictedHostEntries = await ContentUse.collect(this.#db, async () => {
-            const evicted = await this.#db.retention_evict_host_cached_entries.run({});
+            const evicted = await this.#db.retention_evict_host_cached_entries.run({ authorities });
             if (evicted.changes > 0) {
                 await this.#db.retention_collect_derivations.run({});
                 await this.#db.retention_collect_contents.run({});

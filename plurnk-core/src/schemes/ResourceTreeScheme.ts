@@ -83,6 +83,23 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
         }
     }
 
+    async #visibleTrees(ctx: CoreSchemeCallContext): Promise<{
+        readonly trees: ReadonlyMap<string, ResourceTree>;
+        readonly allTrees: ReadonlyMap<string, ResourceTree>;
+        readonly allowAuthority: ((authority: string) => boolean) | null;
+    }> {
+        const allTrees = this.#source.trees(ctx.workspaceId);
+        const allowAuthority = await this.visibleAuthoritiesFor(this.manifest.name, ctx);
+        if (allowAuthority === null) {
+            return { trees: allTrees, allTrees, allowAuthority: null };
+        }
+        const filtered = new Map<string, ResourceTree>();
+        for (const [authority, tree] of allTrees) {
+            if (allowAuthority(authority)) filtered.set(authority, tree);
+        }
+        return { trees: filtered, allTrees, allowAuthority };
+    }
+
     async resolveEntryAddress(
         target: ParsedPath,
         ctx: CoreSchemeCallContext,
@@ -92,7 +109,7 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
             ? this.#source.normalizeAddress(target)
             : entryCoordinateOf(target, "resource");
         if (access === "write" && this.#source.editBatch !== undefined) return address;
-        const trees = this.#source.trees(ctx.workspaceId);
+        const { trees } = await this.#visibleTrees(ctx);
         return PathSyntax.hasGlob(address.authority) || trees.has(address.authority) ? address : null;
     }
 
@@ -201,7 +218,8 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
         const address = this.#source.normalizeAddress !== undefined
             ? this.#source.normalizeAddress(target)
             : entryCoordinateOf(target, "resource");
-        const liveTree = this.#source.trees(core.workspaceId).get(address.authority);
+        const { trees } = await this.#visibleTrees(core);
+        const liveTree = trees.get(address.authority);
         if (liveTree === undefined) return null;
         const cache = this.hostResourceCache(this.manifest.name, address.authority, liveTree);
         if (cache === null) return null;
@@ -225,13 +243,15 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
 
     async prepareRepresentation(request: RepresentationPreparationRequest, ctx: CoreSchemeCallContext): Promise<RepresentationPreparationResult> {
         const core = this.coreContext(ctx);
-        const liveTree = this.#source.trees(core.workspaceId).get(request.authority);
-        if (liveTree !== undefined) {
-            const cache = this.hostResourceCache(this.manifest.name, request.authority, liveTree);
-            if (cache !== null) {
-                if (await cache.has(request.pathname)) return { status: 200 };
-                return this.#refusal({ code: "ENOENT" }, request);
-            }
+        const { trees } = await this.#visibleTrees(core);
+        const liveTree = trees.get(request.authority);
+        if (liveTree === undefined) {
+            return this.#refusal({ code: "ENOENT" }, request);
+        }
+        const cache = this.hostResourceCache(this.manifest.name, request.authority, liveTree);
+        if (cache !== null) {
+            if (await cache.has(request.pathname, request.authority)) return { status: 200 };
+            return this.#refusal({ code: "ENOENT" }, request);
         }
         return this.#materialize(request, core);
     }
@@ -239,12 +259,18 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
     async readEntry(pathname: string, ctx: CoreSchemeCallContext): Promise<ReadEntryResult> {
         const core = this.coreContext(ctx);
         const authority = SchemeCtxImpl.authorityOf(ctx);
-        const liveTree = this.#source.trees(core.workspaceId).get(authority);
-        if (liveTree !== undefined) {
-            const cache = this.hostResourceCache(this.manifest.name, authority, liveTree);
-            if (cache !== null) {
-                return cache.readEntry(pathname, this.manifest.name, authority);
-            }
+        const { trees } = await this.#visibleTrees(core);
+        const liveTree = trees.get(authority);
+        if (liveTree === undefined) {
+            const target = `${this.manifest.name}://${authority}${pathname}`;
+            return {
+                entry: null,
+                ...Results.failure(`scheme:${this.manifest.name}`, "entry-not-found", 404, `No resource exists at ${target}.`, {}, { target }),
+            };
+        }
+        const cache = this.hostResourceCache(this.manifest.name, authority, liveTree);
+        if (cache !== null) {
+            return cache.readEntry(pathname, this.manifest.name, authority);
         }
         return EntryCrud.readEntry({ authority, pathname }, core, this.manifest.name);
     }
@@ -417,7 +443,7 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
         const inScope = (pathname: string): boolean => scope.kind === "glob" && scope.shallowPrefix !== null
             ? pathname.startsWith(scope.shallowPrefix)
             : pathScopeMatches(scope, pathname);
-        const trees = this.#source.trees(core.workspaceId);
+        const { trees, allTrees, allowAuthority } = await this.#visibleTrees(core);
 
         const hostAuthorities: Array<{ readonly authority: string; readonly tree: ResourceTree }> = [];
         const tenantTrees = new Map<string, ResourceTree>();
@@ -459,7 +485,7 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
                 scope,
                 inScope,
                 tenantTrees,
-                trees,
+                allTrees,
                 multipleAuthorities,
                 coordinate,
             );
@@ -487,7 +513,7 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
                 authority: null, scope_prefix: null, channel: "body",
             });
             for (const address of cached) {
-                const liveTree = trees.get(address.authority);
+                const liveTree = allTrees.get(address.authority);
                 const hostBacked = liveTree !== undefined && this.hostResourceCache(this.manifest.name, address.authority, liveTree) !== null;
                 if (hostBacked || liveTree === undefined) {
                     await EntryCrud.deleteEntry(address, core, this.manifest.name);
@@ -497,7 +523,7 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
                 const target = EntryManifest.toPath(this.manifest.name, coordinate.authority, scope.pathname);
                 const liveTree = trees.get(coordinate.authority);
                 const cache = liveTree === undefined ? null : this.hostResourceCache(this.manifest.name, coordinate.authority, liveTree);
-                if (cache === null || !await cache.has(scope.pathname)) {
+                if (cache === null || !await cache.has(scope.pathname, coordinate.authority)) {
                     return Results.failure(
                         `scheme:${this.manifest.name}`,
                         "entry-not-found",
@@ -536,17 +562,27 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
             authority: null, scope_prefix: null, channel: "body",
         });
         for (const address of cached) {
-            const liveTree = trees.get(address.authority);
+            const liveTree = allTrees.get(address.authority);
             const hostBacked = liveTree !== undefined && this.hostResourceCache(this.manifest.name, address.authority, liveTree) !== null;
             if (hostBacked
                 || liveTree === undefined
-                || (pathScopeMatches(authorityScope, address.authority)
+                || (trees.has(address.authority)
+                    && pathScopeMatches(authorityScope, address.authority)
                     && inScope(address.pathname)
                     && !available.has(`${address.authority}\0${address.pathname}`))) {
                 await EntryCrud.deleteEntry(address, core, this.manifest.name);
             }
         }
-        if (hostResources.length === 0) {
+        const authorityPrefix = `${this.manifest.name}://`;
+        const isAllowedResourcePath = (resourcePath: string): boolean => {
+            if (allowAuthority === null) return true;
+            if (!resourcePath.startsWith(authorityPrefix)) return true;
+            const rest = resourcePath.slice(authorityPrefix.length);
+            const slashIdx = rest.indexOf("/");
+            const auth = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+            return allowAuthority(auth);
+        };
+        if (hostResources.length === 0 && allowAuthority === null) {
             return EntryFind.findWorkspaceEntries(effectiveStatement, core, this.manifest, {
                 bytes: (pathname, authority) => this.byteSource({ authority, pathname }, core),
             });
@@ -556,9 +592,24 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
         });
         const tenantResources: FindProjectionResource[] = [];
         if (tenantRaw.ok) {
-            tenantResources.push(...tenantRaw.resources);
+            for (const item of tenantRaw.resources) {
+                if (isAllowedResourcePath(item.item[0].path)) {
+                    tenantResources.push(item);
+                }
+            }
         } else if (tenantRaw.result.status >= 400 && tenantRaw.result.status !== 404) {
             return tenantRaw.result;
+        }
+        if (scope.kind === "exact" && !multipleAuthorities && hostResources.length === 0 && tenantResources.length === 0) {
+            const target = EntryManifest.toPath(this.manifest.name, coordinate.authority, scope.pathname);
+            return Results.failure(
+                `scheme:${this.manifest.name}`,
+                "entry-not-found",
+                404,
+                missDetail(this.manifest.name, target),
+                emptyFindFields(),
+                missExtensions(this.manifest.name, target),
+            );
         }
         const mergedResources = effectiveStatement.matcher?.dialect === "fts"
             ? [...hostResources, ...tenantResources]

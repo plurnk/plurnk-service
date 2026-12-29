@@ -32,6 +32,15 @@ describe("ResourceTrees", () => {
         const size = await tree.resource("PERSONA.md").size();
         assert.equal(size, Buffer.byteLength(docSource));
 
+        const fp1 = await tree.fingerprint();
+        assert.match(fp1, /^[0-9a-f]{64}$/u);
+        assert.equal(await tree.fingerprint(), fp1);
+        await writeFile(join(dir, "refs", "checklist.md"), "# Updated Checklist\n");
+        const fp2 = await tree.fingerprint();
+        assert.notEqual(fp2, fp1);
+        await writeFile(join(dir, "refs", "checklist.md"), "# Checklist\n");
+        assert.equal(await tree.fingerprint(), fp1);
+
         await assert.rejects(() => tree.resolve("/etc/passwd"), (err: unknown) => {
             assert.ok(err instanceof SkillResourceError);
             assert.equal(err.code, "SKILL_PATH_OUTSIDE_ROOT");
@@ -90,5 +99,12 @@ describe("ResourceTrees", () => {
         assert.equal(new TextDecoder().decode(await inline.resource("PERSONA.md").read(1, inlineSize)), docSource);
         assert.equal(await inline.resource("other.md").size(), null);
         await assert.rejects(() => inline.resource("/abs/path").size(), SkillResourceError);
+
+        const singleFp = await single.fingerprint();
+        const inlineFp = await inline.fingerprint();
+        assert.match(singleFp, /^[0-9a-f]{64}$/u);
+        assert.equal(singleFp, inlineFp, "identical single-entry content yields identical SHA-256 fingerprint");
+        await writeFile(file, `${docSource}\nMore notes.\n`);
+        assert.notEqual(await single.fingerprint(), singleFp);
     });
 });

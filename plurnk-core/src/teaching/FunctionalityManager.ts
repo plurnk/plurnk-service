@@ -547,36 +547,65 @@ export default class FunctionalityManager extends BaseExecutor {
         return { tools: extras.length === 0 ? familyTools : [...familyTools, ...extras] };
     }
 
-    static #hasScope(entry: FunctionalityFamilyEntry): boolean {
-        const listProps = isRecord(entry.inputSchemas.list) && isRecord(entry.inputSchemas.list.properties)
-            ? entry.inputSchemas.list.properties
-            : null;
-        return listProps !== null && Object.hasOwn(listProps, "scope");
+    static #verbHasScope(entry: FunctionalityFamilyEntry, verb: FunctionalityVerb): boolean {
+        const schema = entry.inputSchemas[verb];
+        if (!isRecord(schema)) return false;
+        if (isRecord(schema.properties) && Object.hasOwn(schema.properties, "scope")) return true;
+        const branches = Array.isArray(schema.oneOf)
+            ? schema.oneOf
+            : Array.isArray(schema.anyOf)
+              ? schema.anyOf
+              : null;
+        return branches !== null
+            && branches.some((branch) => isRecord(branch) && isRecord(branch.properties) && Object.hasOwn(branch.properties, "scope"));
     }
 
-    static #writableScopes(entry: FunctionalityFamilyEntry): ReadonlySet<string> {
-        const listProps = isRecord(entry.inputSchemas.list) && isRecord(entry.inputSchemas.list.properties)
-            ? entry.inputSchemas.list.properties
-            : null;
-        const scopeProp = listProps !== null && isRecord(listProps.scope) ? listProps.scope : null;
-        if (scopeProp !== null && Array.isArray(scopeProp.enum)) {
-            return new Set(scopeProp.enum.filter((item): item is string => typeof item === "string"));
-        }
+    static #hasScope(entry: FunctionalityFamilyEntry): boolean {
+        return FunctionalityManager.#verbHasScope(entry, "list");
+    }
+
+    static #writableScopes(entry: FunctionalityFamilyEntry, verb?: FunctionalityVerb): ReadonlySet<string> {
+        const schema = verb !== undefined ? entry.inputSchemas[verb] : entry.inputSchemas.list;
+        const extractScopeEnum = (candidate: unknown): string[] => {
+            if (!isRecord(candidate)) return [];
+            const out: string[] = [];
+            if (isRecord(candidate.properties) && isRecord(candidate.properties.scope) && Array.isArray(candidate.properties.scope.enum)) {
+                for (const item of candidate.properties.scope.enum) {
+                    if (typeof item === "string") out.push(item);
+                }
+            }
+            const branches = Array.isArray(candidate.oneOf)
+                ? candidate.oneOf
+                : Array.isArray(candidate.anyOf)
+                  ? candidate.anyOf
+                  : null;
+            if (branches !== null) {
+                for (const branch of branches) {
+                    for (const item of extractScopeEnum(branch)) out.push(item);
+                }
+            }
+            return out;
+        };
+        const found = extractScopeEnum(schema);
+        if (found.length > 0) return new Set(found);
         return new Set(["workspace"]);
     }
 
     static #normalizeNonListScope(
         entry: FunctionalityFamilyEntry,
         normalized: Readonly<Record<string, unknown>>,
+        verb?: FunctionalityVerb,
     ): Record<string, unknown> {
-        const hasScope = FunctionalityManager.#hasScope(entry);
+        const hasScope = verb !== undefined
+            ? FunctionalityManager.#verbHasScope(entry, verb)
+            : FunctionalityManager.#hasScope(entry);
         let out: Record<string, unknown> = !hasScope && normalized.scope === "workspace"
             ? (() => {
                 const { scope: _scope, ...rest } = normalized;
                 return rest;
             })()
             : { ...normalized };
-        if (typeof out.origin === "string" && FunctionalityManager.#writableScopes(entry).has(out.origin)) {
+        if (typeof out.origin === "string" && FunctionalityManager.#writableScopes(entry, verb).has(out.origin)) {
             const originScope = out.origin;
             if (!hasScope) {
                 const { origin: _origin, ...rest } = out;
@@ -906,7 +935,22 @@ export default class FunctionalityManager extends BaseExecutor {
         if (Object.keys(listParsed).filter((key) => key !== "scope").every((key) => listFilterKeys.has(key))) {
             return { verb: "list", params: listParsed };
         }
-        const parsed = FunctionalityManager.#normalizeNonListScope(entry, normalized);
+        const rawNonScopeKeys = Object.keys(normalized).filter((key) => key !== "scope");
+        let targetVerb: FunctionalityVerb = verbs.includes("add") ? "add" : (verbs.includes("replace") ? "replace" : "add");
+        if (Object.hasOwn(normalized, "discover")) {
+            targetVerb = "discover";
+        } else if (Object.hasOwn(normalized, "remove")) {
+            targetVerb = "remove";
+        } else if (Object.hasOwn(normalized, "enabled") && (verbs.includes("enable") || verbs.includes("disable"))) {
+            const defKeys = FunctionalityManager.#definitionKeys(entry);
+            const hasDef = defKeys.size > 0
+                ? rawNonScopeKeys.some((key) => defKeys.has(key))
+                : rawNonScopeKeys.some((key) => key !== "enabled" && key !== "alias" && key !== "file" && key !== "files" && !LIST_FILTER_KEYS.has(key));
+            if (!(normalized.enabled === true && hasDef)) {
+                targetVerb = normalized.enabled === false ? "disable" : "enable";
+            }
+        }
+        const parsed = FunctionalityManager.#normalizeNonListScope(entry, normalized, targetVerb);
         const nonScopeKeys = Object.keys(parsed).filter((key) => key !== "scope");
         if (Object.hasOwn(parsed, "discover")) {
             const { discover: rawDiscover, ...rawRest } = parsed;

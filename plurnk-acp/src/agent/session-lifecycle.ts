@@ -167,7 +167,10 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             const hasWorkspaceScopedOptions =
                 Array.isArray(ctx.params.configOptions) &&
                 ctx.params.configOptions.some(
-                    (opt) => isRecord(opt) && typeof opt.configId === "string" && isWorkspaceScopedConfigId(opt.configId),
+                    (opt) =>
+                        isRecord(opt) &&
+                        typeof opt.configId === "string" &&
+                        isWorkspaceScopedConfigId(opt.configId, seam),
                 );
             if (hasAdditionalDirs || hasMcpServers || hasWorkspaceScopedOptions) {
                 assertPeerWorkspaceFullAuthority(
@@ -207,6 +210,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 buildConfigOptions(seam, bound.workspaceId, bound.sessionId),
                 buildAvailableCommands(seam, bound.workspaceId, {
                     includeSkills: peer.supportsSkillCommands === true,
+                    sessionId: bound.sessionId,
                 }),
                 seam.readSessionModel({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
                 seam.sessionAccounting({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
@@ -322,7 +326,10 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             const hasWorkspaceScopedOptions =
                 Array.isArray(ctx.params.configOptions) &&
                 ctx.params.configOptions.some(
-                    (opt) => isRecord(opt) && typeof opt.configId === "string" && isWorkspaceScopedConfigId(opt.configId),
+                    (opt) =>
+                        isRecord(opt) &&
+                        typeof opt.configId === "string" &&
+                        isWorkspaceScopedConfigId(opt.configId, seam),
                 );
             if (actorOnly && (hasAdditionalDirs || hasMcpServers || hasSystemPrompt || hasConfigOptions)) {
                 throwAcpInsufficientScope([`acp:${bound.workspaceId}`, `session:${bound.workspaceId}`]);
@@ -406,6 +413,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     : buildConfigOptions(seam, bound.workspaceId, bound.sessionId),
                 buildAvailableCommands(seam, bound.workspaceId, {
                     includeSkills: peer.supportsSkillCommands === true,
+                    sessionId: bound.sessionId,
                 }),
                 isolatedActorId !== undefined
                     ? Promise.resolve({ model: null, childModel: null })
@@ -432,7 +440,8 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     await optionSync.flush(bound.workspaceId);
                 } else {
                     const hasWorkspaceScoped =
-                        ctx.params.configOptions?.some((entry) => isWorkspaceScopedConfigId(entry.configId)) === true;
+                        ctx.params.configOptions?.some((entry) => isWorkspaceScopedConfigId(entry.configId, seam)) ===
+                        true;
                     await broadcastConfigOptionsUpdate(
                         seam,
                         peers,
@@ -1093,7 +1102,10 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             const hasWorkspaceScopedOptions =
                 Array.isArray(ctx.params.configOptions) &&
                 ctx.params.configOptions.some(
-                    (opt) => isRecord(opt) && typeof opt.configId === "string" && isWorkspaceScopedConfigId(opt.configId),
+                    (opt) =>
+                        isRecord(opt) &&
+                        typeof opt.configId === "string" &&
+                        isWorkspaceScopedConfigId(opt.configId, seam),
                 );
             if (hasMcpServers || hasWorkspaceScopedOptions) {
                 assertPeerWorkspaceFullAuthority(seam, activeScopes, parentWsTarget);

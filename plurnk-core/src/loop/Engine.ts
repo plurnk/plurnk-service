@@ -25,7 +25,7 @@ import type { ProposalPendingEvent } from "./ProposalLifecycle.ts";
 import ClientInteractions, { type ClientInteractionPendingEvent, type RehydratableQuestionRow } from "../session/ClientInteractions.ts";
 import Exec from "../schemes/Exec.ts";
 import Dispatcher from "./Dispatcher.ts";
-import type { StorageAdmissionCheck } from "./DispatchAdmission.ts";
+import type { SessionFamilySelectionResolver, StorageAdmissionCheck } from "./DispatchAdmission.ts";
 import type HostResourceCache from "../server/HostResourceCache.ts";
 import EntryAddressBinding from "../schemes/EntryAddressBinding.ts";
 import type { ClientEntryAcquisition, DispatchContext, DispatchResult } from "./Dispatcher.ts";
@@ -155,7 +155,7 @@ export default class Engine {
     readonly #loopDriver: LoopDriver;
 
     // The daemon's callbacks arrive flat and travel as one bundle ({§session-loop-lifecycle}).
-    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, isStoragePressured, beforeWorkspaceOperation, afterWorkspaceExec, hostResourceCache, resolveCausalActors, ...notify }: {
+    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, isStoragePressured, beforeWorkspaceOperation, afterWorkspaceExec, hostResourceCache, resolveSessionFamilySelection, resolveCausalActors, ...notify }: {
         db: Db;
         lifecycle?: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -172,6 +172,7 @@ export default class Engine {
         beforeWorkspaceOperation?: (workspaceId: number) => Promise<(() => void) | void>;
         afterWorkspaceExec?: (workspaceId: number) => Promise<void>;
         hostResourceCache?: (scheme: string, authority: string, tree: unknown) => HostResourceCache | null;
+        resolveSessionFamilySelection?: SessionFamilySelectionResolver;
         resolveCausalActors?: (args: { readonly workspaceId: number; readonly sessionId: number; readonly loopId: number }) => Promise<readonly ExteriorActorProfile[]>;
     } & EngineNotifications) {
         this.#db = db;
@@ -228,7 +229,8 @@ export default class Engine {
             ...(checkStorageAdmission === undefined ? {} : { checkStorageAdmission }),
             ...(noteStorageDeletion === undefined ? {} : { noteStorageDeletion }),
             ...(beforeWorkspaceOperation === undefined ? {} : { beforeWorkspaceOperation }),
-            ...(afterWorkspaceExec === undefined ? {} : { afterWorkspaceExec }) });
+            ...(afterWorkspaceExec === undefined ? {} : { afterWorkspaceExec }),
+            ...(resolveSessionFamilySelection === undefined ? {} : { resolveSessionFamilySelection }) });
         this.#turnRunner = new TurnRunner({
             db,
             schemes,
@@ -268,7 +270,8 @@ export default class Engine {
             ...(storageStatus === undefined ? {} : { storageStatus }),
             ...(storageInvalidateFs === undefined ? {} : { storageInvalidateFs }),
             ...(notify.fileChangedNotify === undefined ? {} : { fileChangedNotify: notify.fileChangedNotify }),
-            ...(hostResourceCache === undefined ? {} : { hostResourceCache }) });
+            ...(hostResourceCache === undefined ? {} : { hostResourceCache }),
+            ...(resolveSessionFamilySelection === undefined ? {} : { resolveSessionFamilySelection }) });
         this.#loopDriver = new LoopDriver({
             loopSignals: this.#loopSignals,
             db: this.#db,

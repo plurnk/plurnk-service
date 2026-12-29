@@ -2566,4 +2566,169 @@ test("{§functionality-coordinator} {§functionality-adapter} {§functionality-m
     assert.equal(statusRes.status, 200);
     assert.deepEqual(invokedStatusUpdates, [{ alias: "a", status: "done" }]);
 });
+
+test("{§functionality-coordinator} {§functionality-adapter} {§functionality-model-projection} 3-state active | opt-in | disabled posture cascade, persona/session selection algebra, lazy preparation, and remove reset (#1840)", async () => {
+    const actions = new Map<string, ModuleActionRegistration>();
+    let provider!: WorkspaceCapabilityProvider;
+    let serviceState: unknown = null;
+    const workspaceStates = new Map<number, unknown>();
+    const sessionStates = new Map<number, unknown>();
+    const sessionPersonas = new Map<number, readonly string[]>();
+    const knownSessions = [10, 11];
+    const preparedCalls: string[][] = [];
+
+    const coord = new Functionality({
+        signal: new AbortController().signal,
+        registerModuleAction: (reg) => { actions.set(reg.name, reg); },
+        registerWorkspaceCapabilityProvider: (_owner, p) => { provider = p; },
+        readServiceModuleState: async () => serviceState,
+        replaceServiceModuleState: async (_owner, state) => { serviceState = structuredClone(state); },
+        readWorkspaceModuleState: async (ws) => workspaceStates.get(ws) ?? null,
+        replaceWorkspaceCapabilities: async (rep, opts) => {
+            workspaceStates.set(rep.workspaceId, structuredClone(rep.state));
+            opts?.publish?.();
+        },
+        readSessionModuleState: async (sessionId) => sessionStates.get(sessionId) ?? null,
+        replaceSessionModuleState: async (sessionId, _owner, state) => {
+            if (state === null) sessionStates.delete(sessionId);
+            else sessionStates.set(sessionId, structuredClone(state));
+        },
+        resolveSessionAuthority: async (_workspaceId, sessionId) => ({
+            sessionName: `s${sessionId}`,
+            isAdmin: true,
+        }),
+        readSessionPersonaTokens: async (_workspaceId, sessionId, family) =>
+            family === "skills" ? sessionPersonas.get(sessionId) : undefined,
+        listWorkspaceDemandedOptInAliases: async (workspaceId, family) => {
+            const demanded = new Set<string>();
+            for (const sid of knownSessions) {
+                for (const alias of await coord.enabledSessionAliases(family, workspaceId, sid)) {
+                    demanded.add(alias);
+                }
+            }
+            return demanded;
+        },
+        withWorkspaceGate: async (_ws, _owner, _gate, run) => run(),
+        atWorkspaceBoundary: async (_ws, run) => run(),
+        retainWorkspace: () => () => {},
+        preparationChanged: () => {},
+    });
+
+    coord.register({
+        family: "skills",
+        namespaceOwner: "test:skills-posture-matrix",
+        scopes: ["service", "workspace"],
+        selectionScopes: ["session"],
+        summary: "Skills 3-state posture matrix.",
+        definitionSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: { source: { type: "string" } },
+        },
+        available: async () => [
+            { alias: "host-active", origin: "host" as const, enabled: true, definition: { source: "/host/active" } },
+            { alias: "host-optin", origin: "host" as const, enabled: false, posture: "opt-in" as const, definition: { source: "/host/optin" } },
+            { alias: "host-disabled", origin: "host" as const, enabled: false, disabledBy: "host" as const, definition: { source: "/host/disabled" } },
+        ],
+        admit: async (input) => {
+            const rec = input as { alias: string; source?: string };
+            return { alias: rec.alias, definition: { source: rec.source ?? `/custom/${rec.alias}` } };
+        },
+        prepare: async ({ enabled }) => {
+            preparedCalls.push([...enabled.keys()].toSorted());
+            return {
+                documents: [],
+                outcomes: new Map([...enabled.keys()].map((alias) => [alias, { state: "active" as const }])),
+                snapshot: [...enabled.keys()],
+                publish: () => undefined,
+                commit: async () => {},
+                abort: async () => {},
+            };
+        },
+        teardown: async () => {},
+    });
+
+    // Add a service-scoped opt-in skill before activating workspace 1
+    const addedSvcOptIn = (await actions.get("service.skills.add")!.handler(
+        { alias: "svc-optin", source: "/svc/optin", posture: "opt-in" },
+        { scope: "daemon", isAdmin: true },
+    )) as { definition?: { state: string; posture?: string; origin: string } };
+    assert.equal(addedSvcOptIn.definition?.state, "disabled");
+    assert.equal(addedSvcOptIn.definition?.posture, "opt-in");
+    assert.equal(addedSvcOptIn.definition?.origin, "service");
+
+    await provider.activate({ workspaceId: 1, retain: () => () => {} });
+    // Lazy preparation: only host-active is in A_W initially; host-optin & svc-optin are NOT prepared until demanded!
+    assert.deepEqual(preparedCalls.at(-1), ["host-active"]);
+
+    // Workspace list --posture opt-in returns exactly the two opt-in definitions
+    const optInList = (await actions.get("workspace.skills.list")!.handler(
+        { posture: "opt-in" },
+        { scope: "workspace", workspaceId: 1 },
+    )) as { total: number; definitions: Array<{ alias: string; state: string; posture?: string }> };
+    assert.deepEqual(
+        optInList.definitions.map((d) => `${d.alias}:${d.state}:${d.posture ?? "-"}`),
+        ["host-optin:disabled:opt-in", "svc-optin:disabled:opt-in"],
+    );
+
+    // Session 10 has no persona/overrides -> only host-active is selected
+    assert.deepEqual([...(await coord.enabledSessionAliases("skills", 1, 10))], ["host-active"]);
+
+    // Session 11 persona selects `["*", "!host-active"]` -> selects host-optin + svc-optin (never host-disabled!) and suppresses host-active
+    sessionPersonas.set(11, ["*", "!host-active"]);
+    const s11Selected = await coord.enabledSessionAliases("skills", 1, 11);
+    assert.deepEqual([...s11Selected].toSorted(), ["host-optin", "svc-optin"]);
+    // Refreshing workspace 1 lazily prepares A_W ∪ D_W = ["host-active", "host-optin", "svc-optin"]
+    await coord.refresh("skills", { workspaceId: 1 }, { ifChanged: true });
+    assert.deepEqual(preparedCalls.at(-1), ["host-active", "host-optin", "svc-optin"]);
+
+    // Session 10 remains isolated (`host-active` only)
+    const s10List = (await actions.get("session.skills.list")!.handler(
+        {},
+        { scope: "session", workspaceId: 1, sessionId: 10, isAdmin: true },
+    )) as { definitions: Array<{ alias: string; state: string; posture?: string; origin: string }> };
+    assert.deepEqual(
+        s10List.definitions.map((d) => `${d.alias}:${d.origin}:${d.state}:${d.posture ?? "-"}`),
+        [
+            "host-active:host:active:-",
+            "host-disabled:host:disabled:-",
+            "host-optin:host:disabled:opt-in",
+            "svc-optin:service:disabled:opt-in",
+        ],
+    );
+
+    // Session 10 explicitly enables svc-optin and disables host-active -> origin stays defining tier, remove resets override cleanly
+    await actions.get("session.skills.enable")!.handler(
+        { alias: "svc-optin" },
+        { scope: "session", workspaceId: 1, sessionId: 10, isAdmin: true },
+    );
+    await actions.get("session.skills.disable")!.handler(
+        { alias: "host-active" },
+        { scope: "session", workspaceId: 1, sessionId: 10, isAdmin: true },
+    );
+    assert.deepEqual([...(await coord.enabledSessionAliases("skills", 1, 10))], ["svc-optin"]);
+
+    // Host-disabled remains non-selectable at session scope (`409 alias-disabled-above`)
+    await assert.rejects(
+        () =>
+            Promise.resolve(
+                actions.get("session.skills.enable")!.handler(
+                    { alias: "host-disabled" },
+                    { scope: "session", workspaceId: 1, sessionId: 10, isAdmin: true },
+                ),
+            ),
+        (err: unknown) => err instanceof OperationFailureError && err.result.status === 409,
+    );
+
+    // `session.skills.remove` deletes the session override and restores the defining `service` origin & `opt-in` posture
+    const resetRes = (await actions.get("session.skills.remove")!.handler(
+        { alias: "svc-optin" },
+        { scope: "session", workspaceId: 1, sessionId: 10, isAdmin: true },
+    )) as { removed?: boolean; definition?: { origin: string; state: string; posture?: string } };
+    assert.equal(resetRes.removed, true);
+    assert.equal(resetRes.definition?.origin, "service");
+    assert.equal(resetRes.definition?.state, "disabled");
+    assert.equal(resetRes.definition?.posture, "opt-in");
+    assert.deepEqual([...(await coord.enabledSessionAliases("skills", 1, 10))], []);
+});
 });

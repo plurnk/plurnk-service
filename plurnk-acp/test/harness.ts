@@ -1350,11 +1350,11 @@ export const createHarness = async (options?: {
                 families: ["env", "mcp", "members", "personas", "schedule", "skills"],
                 familyScopes: {
                     env: ["service", "workspace", "session"],
-                    mcp: ["service", "workspace"],
+                    mcp: ["service", "workspace", "session"],
                     members: ["workspace"],
                     personas: ["service", "workspace"],
                     schedule: ["service", "workspace"],
-                    skills: ["service", "workspace"],
+                    skills: ["service", "workspace", "session"],
                 },
             };
             const evaluated = evaluatePrincipalCapabilities(args?.scopes, {

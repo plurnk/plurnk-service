@@ -113,9 +113,16 @@ export const scheduleLimitProblem = (
         },
     ));
 
-export const serviceDefinitions = (env: NodeJS.ProcessEnv): ReadonlyMap<string, { readonly definition: ScheduleDefinition; readonly enabled: boolean; readonly provenance: FunctionalityProvenance }> => {
+export interface ConfiguredScheduleEntry {
+    readonly definition: ScheduleDefinition;
+    readonly enabled: boolean;
+    readonly posture?: "opt-in";
+    readonly provenance: FunctionalityProvenance;
+}
+
+export const serviceDefinitions = (env: NodeJS.ProcessEnv): ReadonlyMap<string, ConfiguredScheduleEntry> => {
     const environment = new ResourceEnvironment(PREFIX, { controls: CONTROLS, settings: [] }, env);
-    const definitions = new Map<string, { definition: ScheduleDefinition; enabled: boolean; provenance: FunctionalityProvenance }>();
+    const definitions = new Map<string, ConfiguredScheduleEntry>();
     for (const [alias, { key, value }] of environment.definitions) {
         let definition: ScheduleDefinition;
         try {
@@ -128,7 +135,13 @@ export const serviceDefinitions = (env: NodeJS.ProcessEnv): ReadonlyMap<string, 
                 { cause },
             );
         }
-        definitions.set(alias, { definition, enabled: environment.enabled(alias), provenance: { kind: "environment", source: key } });
+        const posture = environment.posture(alias);
+        definitions.set(alias, {
+            definition,
+            enabled: posture === "active",
+            ...(posture === "opt-in" ? { posture: "opt-in" as const } : {}),
+            provenance: { kind: "environment", source: key },
+        });
     }
     return definitions;
 };
@@ -143,13 +156,14 @@ export const validateConfiguration = (env: NodeJS.ProcessEnv = process.env, nowM
     }
     previewOccurrences(env);
     schedulePolicy(env);
-    return new Map([...serviceDefinitions(env)].map(([alias, { definition, enabled, provenance }]) => {
+    return new Map([...serviceDefinitions(env)].map(([alias, { definition, enabled, posture, provenance }]) => {
+        const optIn = posture === "opt-in" ? { posture: "opt-in" as const } : {};
         if (isUntimedRule(definition.rule)) {
-            return [alias, { definition, enabled, provenance }];
+            return [alias, { definition, enabled, ...optIn, provenance }];
         }
         try {
             const parsed = normalizeRule(definition.rule, zone, nowMs);
-            return [alias, { definition: { ...definition, rule: parsed.text }, enabled, provenance }];
+            return [alias, { definition: { ...definition, rule: parsed.text }, enabled, ...optIn, provenance }];
         } catch (cause) {
             const key = `PLURNK_SCHEDULE_${alias.replaceAll("-", "_")}`;
             throw new ConfigurationError(key, `${key}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { parseSkill, skillName } from "@plurnk/plurnk-agent-skills";
-import { Knob, isPublicUrl, isRegularFile as isFile } from "@plurnk/plurnk-meta";
+import { Knob, isPublicUrl, isRegularFile as isFile, matchesHostPatterns } from "@plurnk/plurnk-meta";
 import { actionError, messageOf } from "./problems.ts";
 
 export { isFile };
@@ -100,6 +100,41 @@ export interface OpenedSource {
     close(): Promise<void>;
 }
 
+export interface GitEgressPolicy {
+    readonly publicOnly?: boolean;
+    readonly httpsOnly?: boolean;
+    readonly hosts?: readonly string[] | null;
+}
+
+const gitRemoteToUrl = (remote: string): URL | null => {
+    if (/^(?:https|ssh):\/\//iu.test(remote)) {
+        try {
+            const parsed = new URL(remote);
+            return parsed.hostname.length > 0 ? parsed : null;
+        } catch {
+            return null;
+        }
+    }
+    const scp = /^([\w.~-]+@[\w.-]+):(?!\/\/)(\S+)$/u.exec(remote);
+    if (scp !== null) {
+        try {
+            const parsed = new URL(`ssh://${scp[1]}/${scp[2]}`);
+            return parsed.hostname.length > 0 ? parsed : null;
+        } catch {
+            return null;
+        }
+    }
+    return null;
+};
+
+const isolatedGitProtocol = (policy: GitEgressPolicy): "https" | "https:ssh" | null => {
+    const enforcePublic = policy.publicOnly === true;
+    const enforceHttps = policy.httpsOnly === true;
+    const hasHosts = policy.hosts !== undefined && policy.hosts !== null;
+    if (!enforcePublic && !enforceHttps && !hasHosts) return null;
+    return enforcePublic || enforceHttps ? "https" : "https:ssh";
+};
+
 // The reason a tool gave: its last stderr line, or that it outran its deadline.
 const reason = (cause: unknown): string => {
     const failure = isRecord(cause) ? cause : {};
@@ -124,22 +159,33 @@ export default class SkillSource {
         command: string,
         args: readonly string[],
         signal?: AbortSignal,
-        options: { readonly isolatedGit?: boolean } = {},
+        options: { readonly isolatedGitProtocol?: "https" | "https:ssh" | null } = {},
     ): Promise<string> {
         signal?.throwIfAborted();
         const rawEnv = this.#operatorEnvironment();
-        const childEnv: NodeJS.ProcessEnv = options.isolatedGit === true
+        const allowProtocol = options.isolatedGitProtocol ?? null;
+        const childEnv: NodeJS.ProcessEnv = allowProtocol !== null
             ? {
                 ...Object.fromEntries(
                     ISOLATED_GIT_ENV_KEYS
                         .filter((key) => rawEnv[key] !== undefined)
                         .map((key) => [key, rawEnv[key]]),
                 ),
+                ...(allowProtocol === "https:ssh"
+                    ? {
+                        ...(rawEnv.SSH_AUTH_SOCK === undefined ? {} : { SSH_AUTH_SOCK: rawEnv.SSH_AUTH_SOCK }),
+                        ...(rawEnv.GIT_SSH_COMMAND !== undefined
+                            ? { GIT_SSH_COMMAND: rawEnv.GIT_SSH_COMMAND }
+                            : rawEnv.GIT_SSH !== undefined
+                                ? { GIT_SSH: rawEnv.GIT_SSH }
+                                : { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }),
+                    }
+                    : {}),
                 GIT_CONFIG_NOSYSTEM: "1",
                 GIT_CONFIG_GLOBAL: "/dev/null",
                 GIT_TERMINAL_PROMPT: "0",
                 GIT_ASKPASS: "/bin/false",
-                GIT_ALLOW_PROTOCOL: "https",
+                GIT_ALLOW_PROTOCOL: allowProtocol,
             }
             : {
                 ...rawEnv,
@@ -177,6 +223,34 @@ export default class SkillSource {
                 `Git skill source '${remote}' is not a public https:// URL admitted by operator policy.`,
                 { source: remote, retryable: false },
             );
+        }
+    }
+
+    // {§skills-sources} — enforce PUBLIC_ONLY, HTTPS_ONLY, and HOSTS on non-operator Git skill remotes.
+    static async assertGitEgressPolicy(remote: string, policy: GitEgressPolicy): Promise<void> {
+        const enforcePublic = policy.publicOnly === true;
+        const enforceHttps = policy.httpsOnly === true;
+        const hosts = policy.hosts ?? null;
+        if (!enforcePublic && !enforceHttps && hosts === null) return;
+        const parsed = gitRemoteToUrl(remote);
+        if (enforceHttps && !enforcePublic && (parsed === null || parsed.protocol !== "https:")) {
+            throw actionError(
+                "skill-url-forbidden",
+                403,
+                `Git skill source '${remote}' uses a non-https:// remote forbidden by operator policy.`,
+                { source: remote, retryable: false },
+            );
+        }
+        if (hosts !== null && (parsed === null || !matchesHostPatterns(parsed.href, hosts))) {
+            throw actionError(
+                "skill-host-forbidden",
+                403,
+                `Git skill source '${remote}' targets a host outside the operator's skill host policy.`,
+                { source: remote, retryable: false },
+            );
+        }
+        if (enforcePublic) {
+            await SkillSource.assertPublicGitUrl(remote);
         }
     }
 
@@ -224,6 +298,21 @@ export default class SkillSource {
         return null;
     }
 
+    // Lexical candidate identity for a Git or archive source without touching disk or network,
+    // allowing retained shared snapshots to resolve even after a local archive input is deleted.
+    static fetchedCandidate(
+        source: string,
+        context: { readonly projectRoot: string | null; readonly home: string },
+    ): Exclude<LocatedSource, { readonly kind: "mcp" | "folder" | "skill-file" }> | null {
+        if (SkillSource.mcp(source) !== null) return null;
+        const remote = SkillSource.remote(source);
+        if (remote !== null) return remote;
+        const expanded = source === "~" || source.startsWith("~/") ? join(context.home, source.slice(1)) : source;
+        if (!isAbsolute(expanded) && context.projectRoot === null) return null;
+        const location = resolve(context.projectRoot ?? "/", expanded);
+        return ARCHIVE.test(location) ? { kind: "archive", location } : null;
+    }
+
     // Reads a source's form without fetching it. A relative path is the project's.
     static async locate(source: string, context: { readonly projectRoot: string | null; readonly home: string }): Promise<LocatedSource> {
         const mcp = SkillSource.mcp(source);
@@ -251,10 +340,12 @@ export default class SkillSource {
     }
 
     // The commit a git remote's branch or tag names now; its default branch when no ref is given.
-    async resolveCommit(remote: string, ref?: string, options: { readonly publicOnly?: boolean } = {}): Promise<string> {
-        const isolatedGit = options.publicOnly === true;
-        if (isolatedGit) await SkillSource.assertPublicGitUrl(remote);
-        const gitGuardArgs = isolatedGit ? ["-c", "http.followRedirects=false", "-c", "credential.helper="] : [];
+    async resolveCommit(remote: string, ref?: string, options: GitEgressPolicy = {}): Promise<string> {
+        const allowProtocol = isolatedGitProtocol(options);
+        if (allowProtocol !== null) await SkillSource.assertGitEgressPolicy(remote, options);
+        const gitGuardArgs = allowProtocol !== null
+            ? ["-c", "http.followRedirects=false", ...(options.publicOnly === true ? ["-c", "credential.helper="] : [])]
+            : [];
         let listing: string;
         try {
             // Exact refnames: a bare pattern tail-matches (`v1` finds `feature/v1`) and omits a tag's peeled commit.
@@ -263,7 +354,7 @@ export default class SkillSource {
                 ...(ref === undefined
                     ? ["ls-remote", "--", remote, "HEAD"]
                     : ["ls-remote", "--", remote, `refs/heads/${ref}`, `refs/tags/${ref}`, `refs/tags/${ref}^{}`]),
-            ], undefined, { isolatedGit });
+            ], undefined, { isolatedGitProtocol: allowProtocol });
         } catch (cause) {
             const detail = reason(cause);
             const deterministic = /(?:Repository not found|Authentication failed|Permission denied|not found|returned error: (?:400|401|403|404|410|422|451))\b/iu.test(detail);
@@ -287,7 +378,7 @@ export default class SkillSource {
     // Local trees stay in place; fetched sources own private staging released by close().
     async open(
         located: LocatedSource,
-        pin: { readonly ref?: string; readonly commit?: string; readonly signal?: AbortSignal; readonly publicOnly?: boolean } = {},
+        pin: GitEgressPolicy & { readonly ref?: string; readonly commit?: string; readonly signal?: AbortSignal } = {},
     ): Promise<OpenedSource> {
         const { signal } = pin;
         signal?.throwIfAborted();
@@ -295,8 +386,8 @@ export default class SkillSource {
             const root = located.kind === "folder" ? located.location : dirname(located.location);
             return { ...await SkillSource.#find(root, false), close: async () => {} };
         }
-        const isolatedGit = located.kind === "git" && pin.publicOnly === true;
-        if (isolatedGit) await SkillSource.assertPublicGitUrl(located.location);
+        const allowProtocol = located.kind === "git" ? isolatedGitProtocol(pin) : null;
+        if (allowProtocol !== null) await SkillSource.assertGitEgressPolicy(located.location, pin);
         const staging = await mkdtemp(join(tmpdir(), "plurnk-skill-source-"));
         const close = (): Promise<void> => rm(staging, { recursive: true, force: true });
         try {
@@ -305,7 +396,9 @@ export default class SkillSource {
             switch (located.kind) {
                 case "git": {
                     root = join(staging, "checkout");
-                    const gitGuardArgs = isolatedGit ? ["-c", "http.followRedirects=false", "-c", "credential.helper="] : [];
+                    const gitGuardArgs = allowProtocol !== null
+                        ? ["-c", "http.followRedirects=false", ...(pin.publicOnly === true ? ["-c", "credential.helper="] : [])]
+                        : [];
                     try {
                         // No hook runs on the checkout: an operator's global post-checkout would run fetched content.
                         await this.#tool("git", [
@@ -313,8 +406,8 @@ export default class SkillSource {
                             ...gitGuardArgs,
                             "clone", "--depth", "1", "--single-branch", "--no-recurse-submodules",
                             ...(pin.ref === undefined ? [] : ["--branch", pin.ref]), "--", located.location, root,
-                        ], signal, { isolatedGit });
-                        commit = (await this.#tool("git", ["-C", root, "rev-parse", "HEAD"], signal, { isolatedGit })).trim();
+                        ], signal, { isolatedGitProtocol: allowProtocol });
+                        commit = (await this.#tool("git", ["-C", root, "rev-parse", "HEAD"], signal, { isolatedGitProtocol: allowProtocol })).trim();
                     } catch (cause) {
                         signal?.throwIfAborted();
                         const at = pin.ref === undefined ? "" : ` at '${pin.ref}'`;

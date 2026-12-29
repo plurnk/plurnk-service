@@ -59,7 +59,7 @@ A module's setup seam is the intersection of the slices it uses; each framework 
 
 ## §functionality-adapter 3. Functionality Adapters
 
-An adapter owns protocol truth: it declares its `family`, `namespaceOwner`, `definitionSchema`, optional `scopes`, optional `workspaceGate`, contributed defaults, optional `discovery`, `admit`, optional `assertOperationAllowed`, `prepare`, teardown, and optional alias grammar (when not the shared lowercase-hyphen one). Shared shapes live in `plurnk-contracts`. `FunctionalityAdapter` is generic over prepared runtime, scheme facet, admitted definition, and committed snapshot.
+An adapter owns protocol truth: it declares its `family`, `namespaceOwner`, `definitionSchema`, optional `scopes`, optional selection-only `selectionScopes` (`['session']` for `session.<family>.{list,enable,disable,remove}` selection overrides), optional `workspaceGate`, contributed defaults (`FunctionalityServiceDefinition`, carrying `enabled` and optional `posture`: `'active' | 'opt-in' | 'disabled'`), optional `discovery`, `admit`, optional `assertOperationAllowed`, `prepare`, teardown, and optional alias grammar (when not the shared lowercase-hyphen one). Shared shapes live in `plurnk-contracts`. `FunctionalityAdapter` is generic over prepared runtime, scheme facet, admitted definition, and committed snapshot.
 
 | Aspect | Contract |
 | --- | --- |

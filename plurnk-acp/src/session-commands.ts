@@ -97,16 +97,25 @@ const AVAILABLE_COMMANDS: readonly AvailableCommand[] = Object.freeze([
 export const buildAvailableCommands = async (
     seam: ApplicationPort,
     workspaceId?: number,
-    options?: { readonly includeSkills?: boolean },
+    options?: { readonly includeSkills?: boolean; readonly sessionId?: number },
 ): Promise<AvailableCommand[]> => {
     const commands: AvailableCommand[] = [...AVAILABLE_COMMANDS];
     if (workspaceId === undefined) return commands;
     const registeredActions = seam.listModuleActions?.() ?? [];
 
-    if (options?.includeSkills === true && registeredActions.some((a) => a.name === "workspace.skills.list")) {
-        const listed = await seam
-            .invokeModuleAction("workspace.skills.list", {}, { scope: "workspace", workspaceId })
-            .catch(() => null);
+    const sessionId = options?.sessionId;
+    const useSessionSkills =
+        sessionId !== undefined && registeredActions.some((a) => a.name === "session.skills.list");
+    const canListSkills = useSessionSkills || registeredActions.some((a) => a.name === "workspace.skills.list");
+    if (options?.includeSkills === true && canListSkills) {
+        const listed = await (sessionId !== undefined && useSessionSkills
+            ? seam.invokeModuleAction(
+                  "session.skills.list",
+                  {},
+                  { scope: "session", workspaceId, sessionId },
+              )
+            : seam.invokeModuleAction("workspace.skills.list", {}, { scope: "workspace", workspaceId })
+        ).catch(() => null);
         if (isRecord(listed) && Array.isArray(listed.definitions)) {
             for (const item of listed.definitions) {
                 if (!isRecord(item) || typeof item.alias !== "string" || item.alias.length === 0) continue;
@@ -141,10 +150,18 @@ export const buildAvailableCommands = async (
         }
     }
 
-    if (registeredActions.some((a) => a.name === "workspace.mcp.list")) {
-        const listed = await seam
-            .invokeModuleAction("workspace.mcp.list", {}, { scope: "workspace", workspaceId })
-            .catch(() => null);
+    const useSessionMcp =
+        sessionId !== undefined && registeredActions.some((a) => a.name === "session.mcp.list");
+    const canListMcp = useSessionMcp || registeredActions.some((a) => a.name === "workspace.mcp.list");
+    if (canListMcp) {
+        const listed = await (sessionId !== undefined && useSessionMcp
+            ? seam.invokeModuleAction(
+                  "session.mcp.list",
+                  {},
+                  { scope: "session", workspaceId, sessionId },
+              )
+            : seam.invokeModuleAction("workspace.mcp.list", {}, { scope: "workspace", workspaceId })
+        ).catch(() => null);
         if (isRecord(listed) && Array.isArray(listed.definitions)) {
             for (const item of listed.definitions) {
                 if (!isRecord(item) || typeof item.alias !== "string" || item.alias.length === 0) continue;
@@ -237,13 +254,17 @@ export const resolveSkillReference = async (
     seam: ApplicationPort,
     workspaceId: number,
     rawName: string,
+    sessionId?: number,
 ): Promise<{ readonly alias: string; readonly name: string; readonly target: string } | null> => {
     if (rawName.length === 0 || /\s/u.test(rawName)) return null;
     const registeredActions = seam.listModuleActions?.() ?? [];
-    if (!registeredActions.some((a) => a.name === "workspace.skills.list")) return null;
-    const listed = await seam
-        .invokeModuleAction("workspace.skills.list", {}, { scope: "workspace", workspaceId })
-        .catch(() => null);
+    const useSessionSkills =
+        sessionId !== undefined && registeredActions.some((a) => a.name === "session.skills.list");
+    if (!useSessionSkills && !registeredActions.some((a) => a.name === "workspace.skills.list")) return null;
+    const listed = await (useSessionSkills
+        ? seam.invokeModuleAction("session.skills.list", {}, { scope: "session", workspaceId, sessionId })
+        : seam.invokeModuleAction("workspace.skills.list", {}, { scope: "workspace", workspaceId })
+    ).catch(() => null);
     if (!isRecord(listed) || !Array.isArray(listed.definitions)) return null;
     for (const item of listed.definitions) {
         if (!isRecord(item) || typeof item.alias !== "string" || item.alias.length === 0) continue;
@@ -268,6 +289,7 @@ export const resolvePromptCommand = async (
     rawName: string,
     rawInput: unknown,
     projectRoot?: string | null,
+    sessionId?: number,
 ): Promise<ResolvedPromptCommand | null> => {
     const name = rawName.trim().replace(/^\/+/u, "");
     if (name.length === 0) return null;
@@ -288,7 +310,11 @@ export const resolvePromptCommand = async (
     if (AVAILABLE_COMMANDS.some((c) => c.name === lower)) {
         return { kind: "builtin", cmd: lower, rest: inputText };
     }
-    const commands = await buildAvailableCommands(seam, workspaceId);
+    const commands = await buildAvailableCommands(
+        seam,
+        workspaceId,
+        sessionId === undefined ? undefined : { sessionId },
+    );
     const matched = commands.find((c) => c.type === "command" && c.name === name);
     if (matched === undefined || !isRecord(matched._meta) || !isRecord(matched._meta.plurnk)) {
         return null;

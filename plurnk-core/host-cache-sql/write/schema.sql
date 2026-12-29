@@ -8,14 +8,16 @@ CREATE TABLE IF NOT EXISTS meta (
 
 CREATE TABLE IF NOT EXISTS resources (
     id              INTEGER NOT NULL PRIMARY KEY,
-    pathname        TEXT    NOT NULL UNIQUE,
+    authority       TEXT    NOT NULL,
+    pathname        TEXT    NOT NULL,
     mimetype        TEXT    NOT NULL,
     source_mimetype TEXT    NOT NULL,
     content         TEXT    NOT NULL,
     weight          INTEGER NOT NULL,
     lines           INTEGER NOT NULL,
     summary         TEXT,
-    deep_hash       TEXT    NOT NULL
+    deep_hash       TEXT    NOT NULL,
+    UNIQUE (authority, pathname)
 ) STRICT;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS derivation_fts USING fts5(
@@ -50,6 +52,7 @@ CREATE TABLE IF NOT EXISTS symbol_refs (
     end_column  INTEGER
 ) STRICT;
 
+CREATE INDEX IF NOT EXISTS host_resources_authority ON resources (authority);
 CREATE INDEX IF NOT EXISTS host_symbol_refs_name ON symbol_refs (name);
 CREATE INDEX IF NOT EXISTS host_symbol_refs_resource ON symbol_refs (resource_id);
 
@@ -67,8 +70,8 @@ INSERT INTO meta (key, value) VALUES ($key, $value)
 ON CONFLICT (key) DO UPDATE SET value = excluded.value;
 
 -- PREP: host_put_resource
-INSERT INTO resources (pathname, mimetype, source_mimetype, content, weight, lines, summary, deep_hash)
-VALUES ($pathname, $mimetype, $source_mimetype, $content, $weight, $lines, $summary, $deep_hash)
+INSERT INTO resources (authority, pathname, mimetype, source_mimetype, content, weight, lines, summary, deep_hash)
+VALUES ($authority, $pathname, $mimetype, $source_mimetype, $content, $weight, $lines, $summary, $deep_hash)
 RETURNING id;
 
 -- PREP: host_index_fts

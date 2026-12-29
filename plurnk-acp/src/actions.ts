@@ -14,6 +14,7 @@ import {
     isAllowedFilesOnlyAcpAction,
     isDefaultExteriorActor,
     isRecord,
+    isWorkspaceActorOnlyPrincipal,
     isWorkspaceFullAuthority,
     parseExteriorActor,
     scimUserToActorProfile,
@@ -27,6 +28,7 @@ import type { ActorDirectory } from "./actors.ts";
 import { buildAvailableCommands } from "./session-commands.ts";
 import {
     OWNER_ADDRESS,
+    assertPeerSessionCeiling,
     formatSessionId,
     resolveCallerIdentity,
     toRequestError,
@@ -589,11 +591,26 @@ export const handlePlurnkAction = async (
         const hasParticipant = hasWorkspaceParticipantAccess(evaluatedCaps.capabilities, wsTarget);
         const hasScheduleParticipantAccess =
             kind.startsWith("workspace.schedule.") && hasParticipant;
+        const hasSessionScopedModuleAccess =
+            registered.scope === "session" &&
+            target.hasSession &&
+            hasParticipant &&
+            !isWorkspaceActorOnlyPrincipal(evaluatedCaps.capabilities, wsTarget);
+        if (hasSessionScopedModuleAccess && !rawIsAdmin) {
+            assertPeerSessionCeiling(
+                seam,
+                verifiedScopes,
+                wsTarget,
+                target.sessionCapabilityScope,
+                target.sessionName,
+            );
+        }
         if (
             !rawIsAdmin &&
             !hasPersonalOAuthAccess &&
             !hasScheduleCapabilityAccess &&
-            !hasScheduleParticipantAccess
+            !hasScheduleParticipantAccess &&
+            !hasSessionScopedModuleAccess
         ) {
             const requiredScopes =
                 rawScheduleAccess === "read" && isScheduleWriteCapabilityAction
@@ -738,7 +755,9 @@ export const handlePlurnkAction = async (
         if (
             (kind.startsWith("workspace.skills.") ||
                 kind.startsWith("workspace.mcp.") ||
-                kind.startsWith("workspace.personas.")) &&
+                kind.startsWith("workspace.personas.") ||
+                kind.startsWith("session.skills.") ||
+                kind.startsWith("session.mcp.")) &&
             !kind.endsWith(".list") &&
             !kind.endsWith(".discover") &&
             !kind.endsWith(".complete")
@@ -746,13 +765,14 @@ export const handlePlurnkAction = async (
             if (callbacks?.onWorkspaceCommandsChanged !== undefined) {
                 await callbacks.onWorkspaceCommandsChanged(target.workspaceId, prevCommandsGen);
             } else {
-                const availableCommands = await buildAvailableCommands(seam, target.workspaceId, {
-                    includeSkills: peer.supportsSkillCommands === true,
-                });
                 const visited = new Set<string>();
                 for (const s of peer.sessions.values()) {
                     if (s.workspaceId !== target.workspaceId || visited.has(s.acpSessionId)) continue;
                     visited.add(s.acpSessionId);
+                    const availableCommands = await buildAvailableCommands(seam, target.workspaceId, {
+                        includeSkills: peer.supportsSkillCommands === true,
+                        sessionId: s.sessionId,
+                    });
                     notifyPeerSession(peer, s.acpSessionId, {
                         sessionUpdate: "available_commands_update",
                         availableCommands,
