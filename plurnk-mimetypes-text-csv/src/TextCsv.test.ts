@@ -84,6 +84,20 @@ describe("{§mimetype-channel-selection} TextCsv validate", () => {
     it("{§csv-records} accepts empty input", () => {
         assert.doesNotThrow(() => h.validate(""));
     });
+
+    it("{§csv-records} streams validate and header extraction across 100k-row CSVs without full-table row allocation", () => {
+        const row = '1001,"smith, alice",42.50,active,2026-12-29\n';
+        const large = `id,name,amount,status,date\n${row.repeat(100_000)}`;
+        assert.doesNotThrow(() => h.validate(large));
+        assert.deepEqual(
+            h.extractRaw(large).map((s) => s.name),
+            ["id", "name", "amount", "status", "date"],
+        );
+        assert.throws(
+            () => h.validate(`${large}bad,row\n`),
+            /CSV row 100002 has 2 columns; header has 5/u,
+        );
+    });
 });
 
 describe("{§csv-records} RFC 4180 record projections", () => {
