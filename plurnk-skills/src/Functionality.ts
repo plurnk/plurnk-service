@@ -2,8 +2,8 @@
 // family. Configuration roots are inputs; live references and fetched sources
 // belong to workspace definitions, never to an installation scope.
 import { createHash } from "node:crypto";
-import { readdir, readFile, realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { SkillDirectory, type ProvidedSkillsSeam, type SkillTree } from "@plurnk/plurnk-agent-skills";
 import {
@@ -27,6 +27,7 @@ import {
     type FunctionalityPreparation,
     type FunctionalityPrepared,
     type FunctionalityPreparedDefinition,
+    type FunctionalityScope,
     type FunctionalityServiceDefinition,
     type WorkspaceCapabilityIdentity,
     isRecord,
@@ -38,6 +39,7 @@ import {
     ResourceEnvironment,
     isLexicallyWithinDirectory,
     isWithinDirectory,
+    parseHostPatterns,
     prepareFunctionalityDefinitions,
     resolveFunctionalityPaths,
     unavailableFunctionalityAliases,
@@ -49,14 +51,16 @@ import type {
     WorkspacePaths,
 } from "@plurnk/plurnk-modules";
 import LazyMcpSkillTree from "./LazyMcpSkillTree.ts";
-import SkillSource, { isFile, isInsidePath } from "./SkillSource.ts";
+import SkillSource, { isFile, isInsidePath, type GitEgressPolicy, type LocatedSource } from "./SkillSource.ts";
 import { SkillsActionError, actionError, messageOf } from "./problems.ts";
 
 const SKILLS_FAMILY = "skills";
 const SKILLS_OWNER = "@plurnk/plurnk-skills";
 const DEFINITION = { $ref: "https://schemas.plurnk.xyz/v0/SkillDefinition.json" } as const satisfies JsonSchema;
-export type SourceSeam = Pick<ModuleSetupSeam, "workspacePaths" | "servicePaths" | "workspaceStateDirectory" | "operatorEnvironment" | "invokeModuleAction">
-    & ProvidedSkillsSeam;
+export type SourceSeam = Pick<
+    ModuleSetupSeam,
+    "workspacePaths" | "servicePaths" | "workspaceStateDirectory" | "serviceStateDirectory" | "operatorEnvironment" | "invokeModuleAction"
+> & ProvidedSkillsSeam;
 
 interface Installed {
     readonly name: string;
@@ -85,13 +89,29 @@ interface Snapshot {
     readonly unavailable: readonly string[];
 }
 
+interface SharedMaterializedMeta {
+    readonly commit: string | null;
+    readonly skills: readonly string[];
+    readonly ambiguous: Readonly<Record<string, number>>;
+    readonly invalid: ReadonlyArray<{ readonly name: string; readonly reason: string }>;
+}
+
+export interface HostLocalSkillTree {
+    readonly tree: SkillDirectory;
+    readonly canonicalPath: string;
+}
+
 const environment = (env: NodeJS.ProcessEnv = process.env): ResourceEnvironment => new ResourceEnvironment(
     "PLURNK_SKILLS_",
-    { controls: ["FETCH_TIMEOUT_MS", "WORKSPACE_SOURCES", "PUBLIC_ONLY"], settings: [], aliasPattern: SKILL_NAME },
+    {
+        controls: ["FETCH_TIMEOUT_MS", "WORKSPACE_SOURCES", "PUBLIC_ONLY", "HTTPS_ONLY", "HOSTS"],
+        settings: [],
+        aliasPattern: SKILL_NAME,
+    },
     env,
 );
 
-// {§skills-module} — source kinds admitted for non-operator (workspace) skill additions and discovery.
+// {§skills-module} — source kinds admitted for non-operator (workspace/service) skill additions and discovery.
 export const workspaceSources = (env: NodeJS.ProcessEnv = process.env): readonly SkillWorkspaceSource[] => {
     const raw = Knob.list("PLURNK_SKILLS_WORKSPACE_SOURCES", env);
     const seen = new Set<SkillWorkspaceSource>();
@@ -108,14 +128,28 @@ export const workspaceSources = (env: NodeJS.ProcessEnv = process.env): readonly
     return [...seen];
 };
 
-// {§skills-module} — public HTTPS-only git URLs and credential-free git fetches for workspace sources.
+// {§skills-module} — public HTTPS-only git URLs and credential-free git fetches for non-operator sources.
 export const publicOnly = (env: NodeJS.ProcessEnv = process.env): boolean =>
     Knob.flag("PLURNK_SKILLS_PUBLIC_ONLY", env);
 
-export const skillsPolicy = (env: NodeJS.ProcessEnv = process.env): ApplicationSkillsPolicy => ({
-    workspaceSources: workspaceSources(env),
-    publicOnly: publicOnly(env),
-});
+export const httpsOnly = (env: NodeJS.ProcessEnv = process.env): boolean =>
+    env.PLURNK_SKILLS_HTTPS_ONLY === undefined || env.PLURNK_SKILLS_HTTPS_ONLY === ""
+        ? false
+        : Knob.flag("PLURNK_SKILLS_HTTPS_ONLY", env);
+
+export const skillsHosts = (env: NodeJS.ProcessEnv = process.env): readonly string[] | null =>
+    parseHostPatterns(env.PLURNK_SKILLS_HOSTS, "PLURNK_SKILLS_HOSTS");
+
+export const skillsPolicy = (env: NodeJS.ProcessEnv = process.env): ApplicationSkillsPolicy => {
+    const requireHttps = httpsOnly(env);
+    const hosts = skillsHosts(env);
+    return {
+        workspaceSources: workspaceSources(env),
+        publicOnly: publicOnly(env),
+        ...(requireHttps ? { httpsOnly: true } : {}),
+        ...(hosts === null ? {} : { hosts }),
+    };
+};
 
 export const serviceSkills = (env: NodeJS.ProcessEnv = process.env): ReadonlyMap<string, SkillDefinition> => {
     const definitions = new Map<string, SkillDefinition>();
@@ -140,6 +174,54 @@ export const serviceSkills = (env: NodeJS.ProcessEnv = process.env): ReadonlyMap
     return definitions;
 };
 
+// {§skills-module} {§host-resource-cache} — load active and opt-in host-configured local skill trees
+// (folders and SKILL.md files; excluding disabled, Git, MCP, and archive sources) for host.db pre-warming.
+export const loadHostLocalSkillTrees = async (
+    env: NodeJS.ProcessEnv = process.env,
+    options: { readonly strict?: boolean } = {},
+): Promise<ReadonlyMap<string, HostLocalSkillTree>> => {
+    const settings = environment(env);
+    const configured = serviceSkills(env);
+    const home = env.HOME ?? "";
+    const localReader = new SkillSource(() => ({}), () => env);
+    const trees = new Map<string, HostLocalSkillTree>();
+    for (const [alias, definition] of configured) {
+        const posture = settings.posture(alias);
+        if (posture === "disabled" || definition.source === undefined) continue;
+        if (SkillSource.classify(definition.source) !== "local") continue;
+        const expanded = definition.source === "~" || definition.source.startsWith("~/")
+            ? join(home, definition.source.slice(1))
+            : definition.source;
+        if (!isAbsolute(expanded)) continue;
+        try {
+            const located = await SkillSource.locate(definition.source, { projectRoot: null, home });
+            if (located.kind !== "folder" && located.kind !== "skill-file") continue;
+            const opened = await localReader.open(located);
+            try {
+                const matches = opened.skills.filter(({ name }) => name === alias);
+                if (matches.length !== 1) {
+                    if (options.strict === true) {
+                        throw actionError("skill-not-found", 404, `'${definition.source}' carries no unique Agent Skill named '${alias}'.`, {
+                            name: alias,
+                            source: definition.source,
+                            retryable: false,
+                        });
+                    }
+                    continue;
+                }
+                await SkillSource.assertInward(matches[0].dir);
+                const tree = await SkillDirectory.load(matches[0].dir);
+                trees.set(alias, { tree, canonicalPath: tree.directory });
+            } finally {
+                await opened.close();
+            }
+        } catch (cause) {
+            if (options.strict === true) throw cause;
+        }
+    }
+    return trees;
+};
+
 export default class SkillsFunctionality implements FunctionalityAdapter<never, never, SkillDefinition, Snapshot> {
     readonly family = SKILLS_FAMILY;
     readonly aliasPattern = SKILL_NAME;
@@ -148,6 +230,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
     readonly definitionSchema: JsonSchema = DEFINITION;
     readonly example = { alias: "example-skill", source: "https://git.example/acme/skills.git" };
     readonly scopes = ["service", "workspace"] as const;
+    readonly selectionScopes = ["session"] as const;
     readonly docsDir = resolve(import.meta.dirname, "..");
     readonly discovery: FunctionalityDiscovery = {
         inputs: ["source", "query"],
@@ -162,6 +245,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
     readonly #exemptDefinitions = new Map<number, ReadonlyMap<string, SkillDefinition>>();
     readonly #declaredPins = new Map<number, ReadonlyMap<string, string>>();
     readonly #declaredPinSources = new Map<number, ReadonlyMap<string, string>>();
+    readonly #sharedInFlight = new Map<string, Promise<SharedMaterializedMeta>>();
     #handle: FunctionalityFamilyHandle | null = null;
 
     constructor(seam: SourceSeam, options: { readonly env?: NodeJS.ProcessEnv } = {}) {
@@ -179,15 +263,19 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         Knob.integer("PLURNK_SKILLS_FETCH_TIMEOUT_MS", 1, env);
         workspaceSources(env);
         publicOnly(env);
+        httpsOnly(env);
+        skillsHosts(env);
         serviceSkills(env);
     }
+
+    static readonly loadHostLocalSkillTrees = loadHostLocalSkillTrees;
 
     // {§skills-module} {§operator-config-workspace-settings} — operator-enforced workspace skill policy.
     policy(): ApplicationSkillsPolicy {
         try {
             return skillsPolicy(this.#effectiveEnv());
         } catch {
-            return { workspaceSources: [], publicOnly: true };
+            return { workspaceSources: [], publicOnly: true, httpsOnly: true, hosts: [] };
         }
     }
 
@@ -254,7 +342,8 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
     async #assertWorkspaceSourcePolicy(
         source: string,
         paths: WorkspacePaths,
-    ): Promise<{ readonly kind: SkillWorkspaceSource; readonly publicOnly: boolean }> {
+        scope?: FunctionalityScope,
+    ): Promise<{ readonly kind: SkillWorkspaceSource; readonly egress: GitEgressPolicy }> {
         let policy: ApplicationSkillsPolicy;
         try {
             policy = skillsPolicy(this.#effectiveEnv());
@@ -281,8 +370,13 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                 },
             );
         }
-        if (kind === "git" && policy.publicOnly) {
-            await SkillSource.assertPublicGitUrl(source);
+        const egress: GitEgressPolicy = {
+            publicOnly: policy.publicOnly,
+            httpsOnly: policy.httpsOnly === true,
+            hosts: policy.hosts ?? null,
+        };
+        if (kind === "git") {
+            await SkillSource.assertGitEgressPolicy(source, egress);
         }
         if (kind === "local") {
             const confinement = paths.projectRootConfinement ?? "unrestricted";
@@ -295,6 +389,14 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                 );
             }
             if (confinement === "confined") {
+                if (scope === "service") {
+                    throw actionError(
+                        "skill-source-forbidden",
+                        403,
+                        "Local filesystem skill sources are unavailable at service scope under confined project-root policy.",
+                        { kind, retryable: false },
+                    );
+                }
                 if (paths.projectRoot === null) {
                     throw actionError(
                         "skill-source-forbidden",
@@ -328,9 +430,21 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                         { kind, retryable: false },
                     );
                 }
+            } else if (
+                scope === "service"
+                && source !== "~"
+                && !source.startsWith("~/")
+                && !isAbsolute(source)
+            ) {
+                throw actionError(
+                    "source-invalid",
+                    400,
+                    `Relative skill source '${source}' requires a workspace project root.`,
+                    { source, retryable: false },
+                );
             }
         }
-        return { kind, publicOnly: policy.publicOnly };
+        return { kind, egress };
     }
 
     #assertConfinedLocalLocated(located: { readonly kind: string }, paths: WorkspacePaths): void {
@@ -409,9 +523,12 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         hash.update(JSON.stringify([...serviceSkills(env)]));
         hash.update(JSON.stringify(await this.#readDeclaredMcpSkills(workspaceId)));
         hash.update(JSON.stringify([...(this.#declaredPins.get(workspaceId) ?? [])]));
-        hash.update(JSON.stringify({ projectRootConfinement: paths.projectRootConfinement ?? "unrestricted" }));
+        hash.update(JSON.stringify({
+            projectRootConfinement: paths.projectRootConfinement ?? "unrestricted",
+            policy: this.policy(),
+        }));
         for (const [alias, definition] of definitions) {
-            hash.update(JSON.stringify([alias, definition, settings.enabled(alias)]));
+            hash.update(JSON.stringify([alias, definition, settings.posture(alias)]));
             if (definition.source === undefined) continue;
             try {
                 const exempt = exemptAliases.has(alias);
@@ -470,20 +587,29 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         const exempt = new Map<string, SkillDefinition>();
         for (const name of (await this.#seam.readProvidedSkills()).keys()) {
             const def: SkillDefinition = {};
-            definitions.set(name, { alias: name, definition: def, enabled: settings.enabled(name) });
+            const posture = settings.posture(name);
+            definitions.set(name, { alias: name, definition: def, enabled: posture === "active", posture });
             exempt.set(name, structuredClone(def));
         }
         for (const { name, dir, file } of installedSkills.values()) {
             const def: SkillDefinition = { source: dir };
+            const posture = settings.posture(name);
             definitions.set(name, {
-                alias: name, definition: def, enabled: settings.enabled(name),
+                alias: name,
+                definition: def,
+                enabled: posture === "active",
+                posture,
                 provenance: { kind: "file", source: file },
             });
             exempt.set(name, structuredClone(def));
         }
         for (const [name, definition] of serviceSkills(env)) {
+            const posture = settings.posture(name);
             definitions.set(name, {
-                alias: name, definition, enabled: settings.enabled(name),
+                alias: name,
+                definition,
+                enabled: posture === "active",
+                posture,
                 provenance: { kind: "environment", source: settings.definitions.get(name)!.key },
             });
             exempt.set(name, structuredClone(definition));
@@ -494,11 +620,13 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
             for (const item of await this.#readDeclaredMcpSkills(identity.workspaceId)) {
                 if (definitions.has(item.alias)) continue;
                 const def: SkillDefinition = { source: item.source };
+                const posture = settings.posture(item.alias);
                 definitions.set(item.alias, {
                     alias: item.alias,
                     origin: item.origin,
                     definition: def,
-                    enabled: settings.enabled(item.alias),
+                    enabled: posture === "active",
+                    posture,
                     provenance: item.provenance,
                     ...(item.sha256 === undefined ? {} : { context: { sha256: item.sha256 } }),
                 });
@@ -588,7 +716,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                     (c.alias?.toLowerCase().includes(term) ?? false)
                     || (c.summary?.toLowerCase().includes(term) ?? false));
         const paths = await this.#pathsFor(identity);
-        const { publicOnly: enforcePublicOnly } = await this.#assertWorkspaceSourcePolicy(source, paths);
+        const { egress } = await this.#assertWorkspaceSourcePolicy(source, paths, identity.scope);
         const located = await SkillSource.locate(source, paths);
         this.#assertConfinedLocalLocated(located, paths);
         if (located.kind === "mcp") {
@@ -625,7 +753,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                 };
             }));
         }
-        const opened = await this.#source.open(located, { publicOnly: enforcePublicOnly });
+        const opened = await this.#source.open(located, egress);
         try {
             const confinement = paths.projectRootConfinement ?? "unrestricted";
             const candidates: FunctionalityCandidate[] = [];
@@ -690,7 +818,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
             });
         }
         const paths = await this.#pathsFor(identity);
-        const { publicOnly: enforcePublicOnly } = await this.#assertWorkspaceSourcePolicy(definition.source, paths);
+        const { egress } = await this.#assertWorkspaceSourcePolicy(definition.source, paths, identity.scope);
         const located = await SkillSource.locate(definition.source, paths);
         this.#assertConfinedLocalLocated(located, paths);
         if (located.kind === "mcp") {
@@ -730,7 +858,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
             if (definition.ref !== undefined) throw actionError("definition-invalid", 400, "A ref names a branch or tag of a git source.", { alias, retryable: false });
             return { alias, definition: { ...definition, source: located.location } };
         }
-        return { alias, definition: { ...definition, commit: await this.#source.resolveCommit(located.location, definition.ref, { publicOnly: enforcePublicOnly }) } };
+        return { alias, definition: { ...definition, commit: await this.#source.resolveCommit(located.location, definition.ref, egress) } };
     }
 
     async #fetchMcpSkillAsset(
@@ -763,7 +891,171 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         };
     }
 
-    // {§skills-sources} — complete source identity owns a reusable materialization within one workspace.
+    async #readSharedMeta(metaPath: string, expectedCommit: string | undefined): Promise<SharedMaterializedMeta | null> {
+        if (!(await isFile(metaPath))) return null;
+        try {
+            const parsed: unknown = JSON.parse(await readFile(metaPath, "utf8"));
+            if (!isRecord(parsed) || !Array.isArray(parsed.skills)) return null;
+            const commit = typeof parsed.commit === "string" ? parsed.commit : null;
+            if (expectedCommit !== undefined && commit !== expectedCommit) return null;
+            const skills = parsed.skills.filter((s): s is string => typeof s === "string");
+            const ambiguous: Record<string, number> = {};
+            if (isRecord(parsed.ambiguous)) {
+                for (const [k, v] of Object.entries(parsed.ambiguous)) {
+                    if (typeof v === "number") ambiguous[k] = v;
+                }
+            }
+            const invalid = Array.isArray(parsed.invalid)
+                ? parsed.invalid.filter(
+                    (item): item is { readonly name: string; readonly reason: string } =>
+                        isRecord(item) && typeof item.name === "string" && typeof item.reason === "string",
+                )
+                : [];
+            return { commit, skills, ambiguous, invalid };
+        } catch {
+            return null;
+        }
+    }
+
+    async #loadSharedFetchedSource(
+        alias: string,
+        definition: SkillDefinition,
+        located: Exclude<LocatedSource, { readonly kind: "mcp" | "folder" | "skill-file" }>,
+        serviceBase: string,
+        egress: GitEgressPolicy,
+        signal: AbortSignal,
+    ): Promise<SkillTree> {
+        const key = createHash("sha256")
+            .update(JSON.stringify({ kind: located.kind, location: located.location, ref: definition.ref ?? null }))
+            .digest("hex");
+        const sharedRoot = join(serviceBase, key);
+        const metaPath = join(sharedRoot, "meta.json");
+        const flightKey = `${sharedRoot}\0${definition.commit ?? ""}`;
+
+        const raceWithAbort = async <T>(promise: Promise<T>): Promise<T> => {
+            signal.throwIfAborted();
+            return await new Promise<T>((resolvePromise, rejectPromise) => {
+                const onAbort = () => rejectPromise(signal.reason);
+                signal.addEventListener("abort", onAbort, { once: true });
+                promise.then(
+                    (val) => {
+                        signal.removeEventListener("abort", onAbort);
+                        resolvePromise(val);
+                    },
+                    (err) => {
+                        signal.removeEventListener("abort", onAbort);
+                        rejectPromise(err);
+                    },
+                );
+            });
+        };
+
+        let meta = await this.#readSharedMeta(metaPath, definition.commit);
+        if (meta === null) {
+            let inflight = this.#sharedInFlight.get(flightKey);
+            if (inflight === undefined) {
+                inflight = (async (): Promise<SharedMaterializedMeta> => {
+                    const rechecked = await this.#readSharedMeta(metaPath, definition.commit);
+                    if (rechecked !== null) return rechecked;
+                    await mkdir(serviceBase, { recursive: true });
+                    const opened = await this.#source.open(located, {
+                        ...egress,
+                        ...(definition.ref === undefined ? {} : { ref: definition.ref }),
+                        ...(definition.commit === undefined ? {} : { commit: definition.commit }),
+                    });
+                    await using cleanup = new AsyncDisposableStack();
+                    cleanup.defer(() => opened.close());
+
+                    const staging = await mkdtemp(join(serviceBase, ".plurnk-shared-"));
+                    let retiredOld: string | null = null;
+                    try {
+                        const counts = new Map<string, number>();
+                        for (const s of opened.skills) {
+                            counts.set(s.name, (counts.get(s.name) ?? 0) + 1);
+                        }
+                        const uniqueSkills: string[] = [];
+                        const ambiguous: Record<string, number> = {};
+                        const skillsDir = join(staging, "skills");
+                        await mkdir(skillsDir, { recursive: true });
+                        for (const s of opened.skills) {
+                            const count = counts.get(s.name) ?? 0;
+                            if (count > 1) {
+                                ambiguous[s.name] = count;
+                                continue;
+                            }
+                            await SkillSource.install(s, skillsDir);
+                            uniqueSkills.push(s.name);
+                        }
+                        const invalid = opened.invalid.map((item) => ({
+                            name: basename(item.dir),
+                            reason: item.reason,
+                        }));
+                        const nextMeta: SharedMaterializedMeta = {
+                            commit: opened.commit ?? definition.commit ?? null,
+                            skills: uniqueSkills,
+                            ambiguous,
+                            invalid,
+                        };
+                        await writeFile(join(staging, "meta.json"), JSON.stringify(nextMeta), "utf8");
+                        if (await isFile(metaPath)) {
+                            const raced = await this.#readSharedMeta(metaPath, definition.commit);
+                            if (raced !== null) return raced;
+                            retiredOld = `${sharedRoot}.old-${process.pid}-${Date.now()}`;
+                            await rename(sharedRoot, retiredOld).catch(() => { retiredOld = null; });
+                        }
+                        try {
+                            await rename(staging, sharedRoot);
+                        } catch (cause) {
+                            const raced = await this.#readSharedMeta(metaPath, definition.commit);
+                            if (raced !== null) return raced;
+                            throw cause;
+                        }
+                        return nextMeta;
+                    } finally {
+                        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+                        if (retiredOld !== null) {
+                            await rm(retiredOld, { recursive: true, force: true }).catch(() => undefined);
+                        }
+                    }
+                })();
+                this.#sharedInFlight.set(flightKey, inflight);
+                void inflight.finally(() => {
+                    if (this.#sharedInFlight.get(flightKey) === inflight) {
+                        this.#sharedInFlight.delete(flightKey);
+                    }
+                }).catch(() => undefined);
+            }
+            meta = await raceWithAbort(inflight);
+        }
+
+        const ambCount = meta.ambiguous[alias];
+        if (ambCount !== undefined && ambCount > 1) {
+            throw actionError("skill-ambiguous", 409, `'${definition.source}' carries ${ambCount} skills named '${alias}'.`, {
+                name: alias,
+                source: definition.source,
+                retryable: false,
+            });
+        }
+        if (!meta.skills.includes(alias)) {
+            const broken = meta.invalid.find((item) => item.name === alias);
+            if (broken !== undefined) {
+                throw actionError("skill-invalid", 422, `Agent Skill '${alias}' in '${definition.source}' is not a valid standard skill: ${broken.reason}`, {
+                    name: alias,
+                    source: definition.source,
+                    retryable: false,
+                });
+            }
+            throw actionError("skill-not-found", 404, `'${definition.source}' carries no Agent Skill named '${alias}'.`, {
+                name: alias,
+                source: definition.source,
+                retryable: false,
+            });
+        }
+        return await this.#loadDirectory(alias, join(sharedRoot, "skills", alias));
+    }
+
+    // {§skills-sources} — complete source identity owns a reusable materialization (shared across workspaces
+    // under serviceStateDirectory for host/service Git and archive definitions; per-workspace otherwise).
     async #loadSource(
         alias: string,
         definition: SkillDefinition,
@@ -771,11 +1063,18 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         paths: WorkspacePaths,
         signal: AbortSignal,
         exempt: boolean,
+        origin?: FunctionalityOrigin,
     ): Promise<SkillTree> {
         signal.throwIfAborted();
-        let enforcePublicOnly = false;
+        let egress: GitEgressPolicy = {};
         if (!exempt) {
-            enforcePublicOnly = (await this.#assertWorkspaceSourcePolicy(definition.source!, paths)).publicOnly;
+            egress = (
+                await this.#assertWorkspaceSourcePolicy(
+                    definition.source!,
+                    paths,
+                    origin === "service" ? "service" : "workspace",
+                )
+            ).egress;
         }
         const stateBase = await this.#seam.workspaceStateDirectory(workspaceId, SKILLS_OWNER);
         const cacheRootFor = (commit: string | null): string =>
@@ -951,6 +1250,15 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
             }
             return await this.#loadDirectory(alias, dir);
         }
+        const isSharedTier = origin === "host" || origin === "service" || (origin === undefined && exempt);
+        if (isSharedTier && typeof this.#seam.serviceStateDirectory === "function") {
+            const located = await SkillSource.locate(definition.source!, paths);
+            if (!exempt) this.#assertConfinedLocalLocated(located, paths);
+            if (located.kind === "git" || located.kind === "archive") {
+                const serviceBase = await this.#seam.serviceStateDirectory(SKILLS_OWNER);
+                return await this.#loadSharedFetchedSource(alias, definition, located, serviceBase, egress, signal);
+            }
+        }
         const root = cacheRootFor(definition.commit ?? null);
         const cached = join(root, alias);
         const hasCached = await isFile(join(cached, "SKILL.md"));
@@ -959,9 +1267,9 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         if (!exempt) this.#assertConfinedLocalLocated(located, paths);
         const opened = await this.#source.open(located, {
             signal,
+            ...egress,
             ...(definition.ref === undefined ? {} : { ref: definition.ref }),
             ...(definition.commit === undefined ? {} : { commit: definition.commit }),
-            ...(enforcePublicOnly ? { publicOnly: true } : {}),
         });
         // {§functionality-adapter} Disposal preserves both cancellation and a cleanup failure.
         await using cleanup = new AsyncDisposableStack();
@@ -1040,6 +1348,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
             preparation.signal.throwIfAborted();
             preparation.progress([alias]);
             try {
+                const entryOrigin = preparation.enabled.get(alias)?.origin;
                 const tree = definition.source === undefined ? provided.get(alias)
                     : await this.#loadSource(
                         alias,
@@ -1048,6 +1357,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                         paths,
                         preparation.signal,
                         exemptAliases.has(alias),
+                        entryOrigin,
                     );
                 if (tree === undefined) throw actionError("skill-missing", 404, `Agent Skill '${alias}' is not provided by this service.`, { name: alias, retryable: false });
                 trees.set(new URL(`skill://${alias}/`).hostname, tree);

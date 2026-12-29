@@ -255,7 +255,8 @@ export const serviceDefinitions = (environ: NodeJS.ProcessEnv = process.env): Ar
         } catch (cause) {
             throw new ConfigurationError(key, `${key} must be an MCP server definition.`, { cause });
         }
-        return { alias, definition, enabled: resources.enabled(alias), provenance: { kind: "environment", source: key } };
+        const posture = resources.posture(alias);
+        return { alias, definition, enabled: posture === "active", posture, provenance: { kind: "environment", source: key } };
     });
 };
 
@@ -344,7 +345,8 @@ export const configuredDefinitions = async (
                 }
                 throw configError;
             }
-            selected.set(alias, { alias, definition, enabled: resources.enabled(alias.replaceAll("_", "-")), provenance: { kind: "file", source: file, reference } });
+            const posture = resources.posture(alias.replaceAll("_", "-"));
+            selected.set(alias, { alias, definition, enabled: posture === "active", posture, provenance: { kind: "file", source: file, reference } });
         }
     };
     for (const directory of directories) {

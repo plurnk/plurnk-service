@@ -1415,6 +1415,7 @@ describe("@plurnk/plurnk-personas", () => {
                     },
                 },
                 enabled: true,
+                posture: "active",
                 provenance: {
                     kind: "directory",
                     source: await realpath(join(project, ".agents", "personas", "gookie")),
@@ -1602,5 +1603,174 @@ describe("@plurnk/plurnk-personas", () => {
             await functionality.coldOutcomes(new Map(), { workspaceId: 3 }),
             new Map(),
         );
+    });
+
+    test("{§persona-discovery} skills and mcp selectors parse arrays and comma lists, enforce alias rules, and opt-in posture resolves cleanly in cold read", async (t) => {
+        const root = await mkdtemp(join(tmpdir(), "plurnk-personas-selectors-"));
+        t.after(() => rm(root, { recursive: true, force: true }));
+        const home = join(root, "home");
+        const project = join(root, "project");
+        const xdgPlurnk = join(root, "xdg-plurnk");
+        await mkdir(join(xdgPlurnk, "personas"), { recursive: true });
+        await mkdir(home, { recursive: true });
+        await mkdir(project, { recursive: true });
+
+        await writeFile(
+            join(xdgPlurnk, "personas", "cataloged.md"),
+            [
+                "---",
+                "name: cataloged",
+                "description: Opt-in catalog persona",
+                'skills: "plurnk, *, !legacy-skill, plurnk-book, plurnk"',
+                'mcp: ["forge", "!danger_srv", "forge", "*"]',
+                "---",
+                "Use curated skills and tools.",
+            ].join("\n"),
+        );
+        await writeFile(
+            join(xdgPlurnk, "personas", "locked.md"),
+            "---\nname: locked\ndescription: Host-disabled persona\n---\nLocked.\n",
+        );
+
+        let serviceState: unknown = null;
+        let workspaceState: unknown = null;
+        const seam: PersonaSourceSeam = {
+            workspacePaths: async () => ({
+                home,
+                projectRoot: project,
+                configurationRoots: [{ scope: "plurnk", directory: xdgPlurnk }],
+            }),
+            readServiceModuleState: async () => serviceState,
+            readWorkspaceModuleState: async () => workspaceState,
+        };
+        const functionality = new PersonasFunctionality(seam, {
+            env: {
+                PLURNK_PERSONAS_ENABLED: "opt-in",
+                PLURNK_PERSONAS_locked_ENABLED: "0",
+                PLURNK_PERSONAS_env_active: JSON.stringify({
+                    description: "Env active persona",
+                    body: "Active by explicit env override.",
+                    skills: ["code-review", "code-review"],
+                    mcp: "gitea, !slack",
+                }),
+                PLURNK_PERSONAS_env_active_ENABLED: "1",
+            },
+        });
+
+        const available = await functionality.available({ workspaceId: 1 });
+        const byAlias = new Map(available.map((item) => [item.alias, item]));
+        assert.equal(byAlias.get("cataloged")?.enabled, false);
+        assert.equal(byAlias.get("cataloged")?.posture, "opt-in");
+        assert.deepEqual(byAlias.get("cataloged")?.definition, {
+            source: join(xdgPlurnk, "personas", "cataloged.md"),
+            skills: ["plurnk", "*", "!legacy-skill", "plurnk-book"],
+            mcp: ["forge", "!danger_srv", "*"],
+        });
+        assert.equal(byAlias.get("locked")?.enabled, false);
+        assert.equal(byAlias.get("locked")?.posture, "disabled");
+        assert.equal(byAlias.get("env-active")?.enabled, true);
+        assert.equal(byAlias.get("env-active")?.posture, "active");
+        assert.deepEqual(byAlias.get("env-active")?.definition, {
+            description: "Env active persona",
+            body: "Active by explicit env override.",
+            skills: ["code-review"],
+            mcp: ["gitea", "!slack"],
+        });
+
+        // Cold workspace without overrides: only active persona loads; opt-in and disabled stay inactive.
+        assert.deepEqual((await functionality.read(1)).map((p) => p.name), ["env-active"]);
+
+        // Workspace opt-in enables `cataloged` (`posture: "opt-in"`), while `locked` (`posture: "disabled"`) stays clamped by host!
+        workspaceState = {
+            version: 1,
+            definitions: {
+                cataloged: { origin: "host", enabled: true },
+                locked: { origin: "host", enabled: true },
+            },
+        };
+        functionality.clear(1);
+        const optedIn = await functionality.read(1);
+        assert.deepEqual(optedIn.map((p) => p.name), ["cataloged", "env-active"]);
+        const catalogedProj = optedIn.find((p) => p.name === "cataloged");
+        assert.deepEqual(catalogedProj?.skills, ["plurnk", "*", "!legacy-skill", "plurnk-book"]);
+        assert.deepEqual(catalogedProj?.mcp, ["forge", "!danger_srv", "*"]);
+
+        // Service explicit disable clamps `cataloged` (`disabledBy: "service"`), while service opt-in definition can be enabled by workspace.
+        serviceState = {
+            version: 1,
+            definitions: {
+                cataloged: { origin: "host", enabled: false },
+                "svc-optin": {
+                    origin: "service",
+                    enabled: false,
+                    posture: "opt-in",
+                    definition: { description: "Service library persona", body: "Opt-in from service.", skills: [], mcp: [] },
+                },
+            },
+        };
+        workspaceState = {
+            version: 1,
+            definitions: {
+                cataloged: { origin: "host", enabled: true },
+                "svc-optin": { origin: "service", enabled: true },
+            },
+        };
+        functionality.clear(1);
+        const afterService = await functionality.read(1);
+        assert.deepEqual(afterService.map((p) => p.name), ["env-active", "svc-optin"]);
+        assert.deepEqual(afterService.find((p) => p.name === "svc-optin")?.skills, []);
+        assert.deepEqual(afterService.find((p) => p.name === "svc-optin")?.mcp, []);
+
+        // Round-trip edit body & detail projection
+        const edited = PersonasFunctionality.parseEditBody(
+            "coach",
+            [
+                "---",
+                "description: Math coach",
+                'skills: [homework, "!distraction"]',
+                "mcp: calc, !web",
+                "---",
+                "Coach step by step.",
+            ].join("\n"),
+        );
+        assert.deepEqual(edited, {
+            description: "Math coach",
+            body: "Coach step by step.",
+            skills: ["homework", "!distraction"],
+            mcp: ["calc", "!web"],
+        });
+        const outcomes = await functionality.coldOutcomes(
+            new Map([["coach", { definition: edited, origin: "workspace" as const }]]),
+            { workspaceId: 1 },
+        );
+        const coachOutcome = outcomes.get("coach");
+        assert.equal(coachOutcome?.state, "active");
+        if (coachOutcome?.state === "active") {
+            const detail = coachOutcome.detail as Record<string, unknown>;
+            assert.deepEqual(detail.skills, ["homework", "!distraction"]);
+            assert.deepEqual(detail.mcp, ["calc", "!web"]);
+        }
+
+        // Reject "!plurnk" on skills, "plurnk" / "!plurnk" on mcp, and malformed selectors with 400 persona-invalid.
+        for (const badInput of [
+            { alias: "bad", description: "D", body: "B", skills: ["!plurnk"] },
+            { alias: "bad", description: "D", body: "B", skills: "!plurnk" },
+            { alias: "bad", description: "D", body: "B", skills: ["UPPERCASE"] },
+            { alias: "bad", description: "D", body: "B", skills: [""] },
+            { alias: "bad", description: "D", body: "B", skills: 42 },
+            { alias: "bad", description: "D", body: "B", mcp: ["plurnk"] },
+            { alias: "bad", description: "D", body: "B", mcp: ["!plurnk"] },
+            { alias: "bad", description: "D", body: "B", mcp: ["UpperCase"] },
+            { alias: "bad", description: "D", body: "B", mcp: ["9leading-digit"] },
+            { alias: "bad", description: "D", body: "B", mcp: ["!"] },
+        ]) {
+            await assert.rejects(
+                () => functionality.admit(badInput, { workspaceId: 1 }),
+                (err: unknown) =>
+                    err instanceof PersonasActionError
+                    && err.problem.status === 400
+                    && err.problem.type.endsWith("/persona-invalid"),
+            );
+        }
     });
 });

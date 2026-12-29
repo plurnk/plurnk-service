@@ -18,6 +18,8 @@ const floor = {
     PLURNK_SKILLS_FETCH_TIMEOUT_MS: "120000",
     PLURNK_SKILLS_WORKSPACE_SOURCES: "mcp,git,local",
     PLURNK_SKILLS_PUBLIC_ONLY: "0",
+    PLURNK_SKILLS_HTTPS_ONLY: "0",
+    PLURNK_SKILLS_HOSTS: "",
 };
 
 const skillMd = (name: string, description = `Use ${name}.`): string =>
@@ -311,6 +313,8 @@ test("{§skills-module} {§module-contract} invalid confinement knobs are contai
     for (const [override, key] of [
         [{ PLURNK_SKILLS_WORKSPACE_SOURCES: "archive" }, "PLURNK_SKILLS_WORKSPACE_SOURCES"],
         [{ PLURNK_SKILLS_PUBLIC_ONLY: "maybe" }, "PLURNK_SKILLS_PUBLIC_ONLY"],
+        [{ PLURNK_SKILLS_HTTPS_ONLY: "maybe" }, "PLURNK_SKILLS_HTTPS_ONLY"],
+        [{ PLURNK_SKILLS_HOSTS: "not-json" }, "PLURNK_SKILLS_HOSTS"],
     ] as const) {
         const env = { ...floor, ...override };
         const mod = Module.init({ env });
@@ -321,7 +325,12 @@ test("{§skills-module} {§module-contract} invalid confinement knobs are contai
             workspaceStateDirectory: async () => "/tmp",
             operatorEnvironment: () => ({}),
         }, { env });
-        assert.deepEqual(family.policy(), { workspaceSources: [], publicOnly: true });
+        assert.deepEqual(family.policy(), {
+            workspaceSources: [],
+            publicOnly: true,
+            httpsOnly: true,
+            hosts: [],
+        });
         await rejectsProblem(() => family.discover({ source: "forge:///skills" }, { workspaceId: 1 }), "configuration-invalid", 503);
         await rejectsProblem(() => family.admit({ alias: "a", source: "forge:///skills/a" }, { workspaceId: 1 }), "configuration-invalid", 503);
     }
@@ -424,4 +433,214 @@ test("{§skills-module} {§skills-sources} {§operator-config-workspace-settings
         await rejectsProblem(() => restricted.discover({ source: join(project, "my-skills") }, { workspaceId: 2 }), "skill-source-forbidden", 403);
         await rejectsProblem(() => restricted.admit({ alias: "local-ok", source: join(project, "my-skills", "local-ok") }, { workspaceId: 2 }), "skill-source-forbidden", 403);
     }
+
+    // 5. Service-scope confinement messages: 403 under confined, 400 on relative path under unrestricted.
+    const svcConfined = new SkillsFunctionality({
+        workspacePaths: async () => ({ home: root, projectRoot: project, projectRootConfinement: "confined", configurationRoots: [] }),
+        servicePaths: () => ({ home: root, projectRoot: null, projectRootConfinement: "confined", configurationRoots: [] }),
+        readProvidedSkills: async () => new Map(),
+        workspaceStateDirectory: async () => stateDir,
+        operatorEnvironment: () => ({}),
+    }, { env: floor });
+    await assert.rejects(
+        () => svcConfined.admit({ alias: "local-ok", source: join(project, "my-skills", "local-ok") }, { scope: "service" }),
+        (err: unknown) =>
+            err instanceof SkillsActionError
+            && err.problem.status === 403
+            && err.problem.detail === "Local filesystem skill sources are unavailable at service scope under confined project-root policy.",
+    );
+
+    const svcUnrestricted = new SkillsFunctionality({
+        workspacePaths: async () => ({ home: root, projectRoot: project, projectRootConfinement: "unrestricted", configurationRoots: [] }),
+        servicePaths: () => ({ home: root, projectRoot: null, projectRootConfinement: "unrestricted", configurationRoots: [] }),
+        readProvidedSkills: async () => new Map(),
+        workspaceStateDirectory: async () => stateDir,
+        operatorEnvironment: () => ({}),
+    }, { env: floor });
+    await assert.rejects(
+        () => svcUnrestricted.admit({ alias: "local-ok", source: "relative/skill" }, { scope: "service" }),
+        (err: unknown) =>
+            err instanceof SkillsActionError
+            && err.problem.status === 400
+            && err.problem.detail === "Relative skill source 'relative/skill' requires a workspace project root.",
+    );
+});
+
+test("{§skills-module} {§skills-sources} PLURNK_SKILLS_HTTPS_ONLY and PLURNK_SKILLS_HOSTS enforce git egress symmetry, share service materializations once, and loadHostLocalSkillTrees resolves active and opt-in local trees", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-skills-egress-shared-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const binDir = join(root, "bin");
+    const logFile = join(root, "git-shared.ndjson");
+    const serviceStateDir = join(root, "service-state");
+    const wsStateBase = join(root, "ws-state");
+    await mkdir(binDir, { recursive: true });
+
+    const fakeGit = join(binDir, "git");
+    await writeFile(fakeGit, `#!${process.execPath}
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({
+    args,
+    allowProtocol: process.env.GIT_ALLOW_PROTOCOL ?? null,
+    globalConfig: process.env.GIT_CONFIG_GLOBAL ?? null,
+}) + "\\n");
+if (args.includes("ls-remote")) {
+    process.stdout.write("${"2".repeat(40)}\\tHEAD\\n${"2".repeat(40)}\\trefs/heads/main\\n");
+} else if (args.includes("clone")) {
+    await new Promise((r) => setTimeout(r, 25));
+    const dest = args.at(-1);
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "SKILL.md"), "---\\nname: shared-book\\ndescription: Shared service skill.\\n---\\nChapters.\\n");
+} else if (args.includes("rev-parse")) {
+    process.stdout.write("${"2".repeat(40)}\\n");
+}
+`);
+    await chmod(fakeGit, 0o700);
+
+    const activeLocalDir = join(root, "active-local");
+    const optInLocalDir = join(root, "optin-local");
+    const disabledLocalDir = join(root, "disabled-local");
+    for (const [dir, name] of [
+        [activeLocalDir, "active-local"],
+        [optInLocalDir, "optin-local"],
+        [disabledLocalDir, "disabled-local"],
+    ] as const) {
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, "SKILL.md"), skillMd(name));
+    }
+
+    const env = {
+        ...floor,
+        HOME: root,
+        PLURNK_SKILLS_HTTPS_ONLY: "1",
+        PLURNK_SKILLS_HOSTS: '["github.com", "*.internal.corp"]',
+        PLURNK_SKILLS_active_local: JSON.stringify({ source: activeLocalDir }),
+        PLURNK_SKILLS_optin_local: JSON.stringify({ source: optInLocalDir }),
+        PLURNK_SKILLS_optin_local_ENABLED: "opt-in",
+        PLURNK_SKILLS_disabled_local: JSON.stringify({ source: disabledLocalDir }),
+        PLURNK_SKILLS_disabled_local_ENABLED: "0",
+        PLURNK_SKILLS_git_book: JSON.stringify({ source: "https://github.com/acme/book.git" }),
+        PLURNK_SKILLS_git_book_ENABLED: "opt-in",
+    };
+
+    const { loadHostLocalSkillTrees } = await import("./index.ts");
+    const hostTrees = await loadHostLocalSkillTrees(env);
+    assert.deepEqual([...hostTrees.keys()], ["active-local", "optin-local"]);
+    assert.match(await hostTrees.get("optin-local")!.tree.fingerprint(), /^[0-9a-f]{64}$/u);
+
+    const family = new SkillsFunctionality({
+        workspacePaths: async (wsId) => ({ home: root, projectRoot: null, workspaceName: `ws-${wsId}`, configurationRoots: [] }),
+        servicePaths: () => ({ home: root, projectRoot: null, configurationRoots: [] }),
+        readProvidedSkills: async () => new Map(),
+        workspaceStateDirectory: async (wsId) => join(wsStateBase, String(wsId)),
+        serviceStateDirectory: async () => serviceStateDir,
+        operatorEnvironment: () => ({ PATH: `${binDir}:${process.env.PATH ?? ""}` }),
+    }, { env });
+
+    assert.deepEqual(family.policy(), {
+        workspaceSources: ["mcp", "git", "local"],
+        publicOnly: false,
+        httpsOnly: true,
+        hosts: ["github.com", "*.internal.corp"],
+    });
+
+    const avail = await family.available({ workspaceId: 1 });
+    assert.equal(avail.find((d) => d.alias === "optin-local")?.posture, "opt-in");
+    assert.equal(avail.find((d) => d.alias === "optin-local")?.enabled, false);
+    assert.equal(avail.find((d) => d.alias === "disabled-local")?.posture, "disabled");
+    assert.equal(avail.find((d) => d.alias === "active-local")?.posture, "active");
+
+    // HTTPS_ONLY blocks ssh:// & git@; HOSTS blocks unlisted https:// hosts even on private/internal names.
+    await rejectsProblem(
+        () => family.admit({ alias: "shared-book", source: "ssh://git@github.com/acme/book.git" }, { workspaceId: 1 }),
+        "skill-url-forbidden",
+        403,
+    );
+    await rejectsProblem(
+        () => family.admit({ alias: "shared-book", source: "git@github.com:acme/book.git" }, { workspaceId: 1 }),
+        "skill-url-forbidden",
+        403,
+    );
+    await rejectsProblem(
+        () => family.admit({ alias: "shared-book", source: "https://gitlab.com/acme/book.git" }, { workspaceId: 1 }),
+        "skill-host-forbidden",
+        403,
+    );
+
+    // Allowed internal host under HTTPS_ONLY=1 (with PUBLIC_ONLY=0) admits and clones ONCE across 3 concurrent workspaces!
+    const svcAdmitted = await family.admit(
+        { alias: "shared-book", source: "https://git.internal.corp/acme/book.git", ref: "main" },
+        { scope: "service" },
+    );
+    const [p1, p2, p3] = await Promise.all(
+        [1, 2, 3].map((workspaceId) =>
+            family.prepare({
+                signal: new AbortController().signal,
+                workspaceId,
+                enabled: new Map([["shared-book", { definition: svcAdmitted.definition, origin: "service" as const }]]),
+                previous: null,
+                failure: "reject",
+                admissions: [],
+                progress: () => {},
+                retain: () => () => {},
+            }),
+        ),
+    );
+    for (const prep of [p1, p2, p3]) {
+        assert.equal(prep.outcomes.get("shared-book")?.state, "active");
+    }
+    const calls = (await readFile(logFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { args: string[]; allowProtocol: string | null; globalConfig: string | null });
+    const clones = calls.filter((c) => c.args.includes("clone"));
+    assert.equal(clones.length, 1, "concurrent workspaces preparing the same service git skill clone exactly once");
+    assert.equal(clones[0]?.allowProtocol, "https");
+    assert.equal(clones[0]?.globalConfig, "/dev/null");
+    assert.ok(clones[0]?.args.includes("http.followRedirects=false"));
+
+    // Subsequent workspace preparation after completion hits on-disk serviceStateDirectory with zero additional git calls.
+    const p4 = await family.prepare({
+        signal: new AbortController().signal,
+        workspaceId: 4,
+        enabled: new Map([["shared-book", { definition: svcAdmitted.definition, origin: "service" as const }]]),
+        previous: null,
+        failure: "reject",
+        admissions: [],
+        progress: () => {},
+        retain: () => () => {},
+    });
+    assert.equal(p4.outcomes.get("shared-book")?.state, "active");
+    const callsAfter = (await readFile(logFile, "utf8")).trim().split("\n");
+    assert.equal(callsAfter.length, calls.length);
+
+    // HOSTS-only (without HTTPS_ONLY or PUBLIC_ONLY) permits ssh/SCP to allowed hosts with GIT_ALLOW_PROTOCOL="https:ssh".
+    const sshHostsOnly = new SkillsFunctionality({
+        workspacePaths: async () => ({ home: root, projectRoot: null, configurationRoots: [] }),
+        readProvidedSkills: async () => new Map(),
+        workspaceStateDirectory: async () => join(wsStateBase, "ssh"),
+        operatorEnvironment: () => ({ PATH: `${binDir}:${process.env.PATH ?? ""}` }),
+    }, {
+        env: {
+            ...floor,
+            PLURNK_SKILLS_HOSTS: '["git.internal.corp"]',
+        },
+    });
+    await rejectsProblem(
+        () => sshHostsOnly.admit({ alias: "shared-book", source: "git@evil.example:acme/book.git" }, { workspaceId: 1 }),
+        "skill-host-forbidden",
+        403,
+    );
+    const sshAdmitted = await sshHostsOnly.admit(
+        { alias: "shared-book", source: "git@git.internal.corp:acme/book.git" },
+        { workspaceId: 1 },
+    );
+    assert.equal(sshAdmitted.definition.commit, "2".repeat(40));
+    const lastCall = JSON.parse((await readFile(logFile, "utf8")).trim().split("\n").at(-1)!) as {
+        allowProtocol: string | null;
+        globalConfig: string | null;
+    };
+    assert.equal(lastCall.allowProtocol, "https:ssh");
+    assert.equal(lastCall.globalConfig, "/dev/null");
 });

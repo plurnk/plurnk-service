@@ -46,10 +46,11 @@ test("{§mcp-configuration} whole definitions and independent controls use the s
     const definition = { type: "stdio", command: "node", args: ["server.mjs"] };
     const env = { ...floor, PLURNK_MCP_code_search: JSON.stringify(definition), PLURNK_MCP_code_search_ENABLED: "0" };
     const provenance = { kind: "environment", source: "PLURNK_MCP_code_search" };
-    assert.deepEqual(serviceDefinitions(env), [{ alias: "code-search", definition, enabled: false, provenance }]);
-    assert.deepEqual(serviceDefinitions({ ...env, PLURNK_MCP_code_search_ENABLED: "1" }), [{ alias: "code-search", definition, enabled: true, provenance }]);
+    assert.deepEqual(serviceDefinitions(env), [{ alias: "code-search", definition, enabled: false, posture: "disabled", provenance }]);
+    assert.deepEqual(serviceDefinitions({ ...env, PLURNK_MCP_code_search_ENABLED: "1" }), [{ alias: "code-search", definition, enabled: true, posture: "active", provenance }]);
+    assert.deepEqual(serviceDefinitions({ ...env, PLURNK_MCP_code_search_ENABLED: "opt-in" }), [{ alias: "code-search", definition, enabled: false, posture: "opt-in", provenance }]);
     const replacement = { type: "streamable-http", url: "https://example.com/mcp" };
-    assert.deepEqual(serviceDefinitions({ ...env, PLURNK_MCP_code_search: JSON.stringify(replacement) }), [{ alias: "code-search", definition: replacement, enabled: false, provenance }]);
+    assert.deepEqual(serviceDefinitions({ ...env, PLURNK_MCP_code_search: JSON.stringify(replacement) }), [{ alias: "code-search", definition: replacement, enabled: false, posture: "disabled", provenance }]);
     assert.deepEqual(serviceDefinitions(floor), []);
 });
 
@@ -65,13 +66,13 @@ test("{§mcp-configuration} files compose whole entries beneath environment defi
     const env = { ...floor, PLURNK_MCP_ENABLED: "0", PLURNK_MCP_tool_ENABLED: "1", PLURNK_MCP_tool_TOOLS: '["inspect"]' };
     const definitions = await configuredDefinitions(directories, env);
     assert.deepEqual(definitions, [
-        { alias: "other", enabled: false, definition: { type: "stdio", command: "other" }, provenance: { kind: "file", source: join(directories[2], "mcp.json"), reference: "/mcpServers/other" } },
-        { alias: "tool", enabled: true, definition: { type: "streamable-http", url: "http://project.internal/mcp" }, provenance: { kind: "file", source: join(directories[0], "mcp.json"), reference: "/mcpServers/tool" } },
+        { alias: "other", enabled: false, posture: "disabled", definition: { type: "stdio", command: "other" }, provenance: { kind: "file", source: join(directories[2], "mcp.json"), reference: "/mcpServers/other" } },
+        { alias: "tool", enabled: true, posture: "active", definition: { type: "streamable-http", url: "http://project.internal/mcp" }, provenance: { kind: "file", source: join(directories[0], "mcp.json"), reference: "/mcpServers/tool" } },
     ]);
     assert.deepEqual(serverSettings("tool", env), { tools: ["inspect"] });
     const override = { type: "stdio", command: "environment" };
     assert.deepEqual((await configuredDefinitions(directories, { ...env, PLURNK_MCP_tool: JSON.stringify(override) })).find(({ alias }) => alias === "tool"), {
-        alias: "tool", enabled: true, definition: override, provenance: { kind: "environment", source: "PLURNK_MCP_tool" },
+        alias: "tool", enabled: true, posture: "active", definition: override, provenance: { kind: "environment", source: "PLURNK_MCP_tool" },
     });
     await rm(join(directories[0], "mcp.json"));
     assert.deepEqual((await configuredDefinitions(directories, env))[1].definition, { type: "stdio", command: "plurnk" });
@@ -131,24 +132,28 @@ test("{§mcp-configuration} mcp.d/*.json drop-ins resolve lexically beneath each
         {
             alias: "alpha",
             enabled: true,
+            posture: "active",
             definition: { type: "stdio", command: "from-10-base" },
             provenance: { kind: "file", source: join(plurnkDir, "mcp.d", "10-base.json"), reference: "/mcpServers/alpha" },
         },
         {
             alias: "beta",
             enabled: true,
+            posture: "active",
             definition: { type: "stdio", command: "from-20-override" },
             provenance: { kind: "file", source: join(plurnkDir, "mcp.d", "20-override.json"), reference: "/mcpServers/beta" },
         },
         {
             alias: "delta",
             enabled: true,
+            posture: "active",
             definition: { type: "stdio", command: "from-global-only" },
             provenance: { kind: "file", source: join(globalDir, "mcp.json"), reference: "/mcpServers/delta" },
         },
         {
             alias: "gamma",
             enabled: true,
+            posture: "active",
             definition: { type: "stdio", command: "from-plurnk-mcp-json" },
             provenance: { kind: "file", source: join(plurnkDir, "mcp.json"), reference: "/mcpServers/gamma" },
         },
@@ -184,6 +189,7 @@ test("{§mcp-configuration} invalid selected entries identify their file and poi
     assert.deepEqual(await configuredDefinitions([root], floor), [{
         alias: "tool",
         enabled: true,
+        posture: "active",
         definition: { type: "stdio", command: "node" },
         provenance: { kind: "file", source: file, reference: "/mcpServers/tool" },
     }], "matching redundant name property is accepted and stripped");
@@ -252,7 +258,7 @@ test("{§mcp-configuration} invalid definitions and controls fail even when no s
     assert.throws(() => serviceDefinitions({ ...floor, PLURNK_MCP_forge: '{"type":"stdio"}', PLURNK_MCP_forge_ENABLED: "0" }), /PLURNK_MCP_forge must be an MCP server definition/u);
     assert.throws(() => serviceDefinitions({ ...floor, PLURNK_MCP_forge: '{"name":"other","type":"stdio","command":"node"}' }), /PLURNK_MCP_forge must be an MCP server definition/u);
     assert.throws(() => serviceDefinitions({}), /PLURNK_MCP_ENABLED is missing from the assembled environment floor/u);
-    assert.throws(() => serviceDefinitions({ ...floor, PLURNK_MCP_future_ENABLED: "yes" }), /PLURNK_MCP_future_ENABLED must be 0 or 1/u);
+    assert.throws(() => serviceDefinitions({ ...floor, PLURNK_MCP_future_ENABLED: "yes" }), /PLURNK_MCP_future_ENABLED must be one of 0, 1, opt-in/u);
 });
 
 test("{§mcp-configuration} controls precede declarations without making resources; every value is validated", () => {
@@ -266,14 +272,14 @@ test("{§mcp-configuration} controls precede declarations without making resourc
     assert.throws(() => serviceDefinitions({ ...env, PLURNK_MCP_future_TOOLS: '"a"' }), /PLURNK_MCP_future_TOOLS must be a JSON array of strings/u);
     assert.throws(() => serviceDefinitions({ ...env, PLURNK_MCP_future_UNSUPPORTED: "anything" }), /PLURNK_MCP_future_UNSUPPORTED names unsupported resource setting/u);
     const definition = { type: "stdio", command: "node" };
-    assert.deepEqual(serviceDefinitions({ ...env, PLURNK_MCP_future: JSON.stringify(definition) }), [{ alias: "future", definition, enabled: false, provenance: { kind: "environment", source: "PLURNK_MCP_future" } }]);
+    assert.deepEqual(serviceDefinitions({ ...env, PLURNK_MCP_future: JSON.stringify(definition) }), [{ alias: "future", definition, enabled: false, posture: "disabled", provenance: { kind: "environment", source: "PLURNK_MCP_future" } }]);
 });
 
 test("{§mcp-configuration} explicit HTTP endpoints and registries need not be loopback addresses", () => {
     for (const url of ["http://mcp.internal/mcp", "http://192.0.2.1:8080/mcp", "https://example.com/mcp"]) {
         const definition = { type: "streamable-http", url };
         assert.deepEqual(serviceDefinitions({ ...floor, PLURNK_MCP_remote: JSON.stringify(definition) }), [
-            { alias: "remote", definition, enabled: true, provenance: { kind: "environment", source: "PLURNK_MCP_remote" } },
+            { alias: "remote", definition, enabled: true, posture: "active", provenance: { kind: "environment", source: "PLURNK_MCP_remote" } },
         ]);
         assert.deepEqual(registrySettings({ ...floor, PLURNK_MCP_REGISTRY_URL: url, PLURNK_MCP_REGISTRY_LIMIT: "10" }), { url, limit: 10, auth: null });
     }
@@ -606,4 +612,58 @@ test("{§mcp-configuration} {§mcp-declarative-skills} {§mcp-server-definition}
             `expected ConfigurationError for PLURNK_MCP_docs_SKILLS=${invalid}`,
         );
     }
+});
+
+test("{§mcp-configuration} {§mcp-module} {§mcp-open-work} mcp adapter declares session selectionScopes, propagates opt-in posture, and forces plurnkWorkspace mismatches to disabled", async () => {
+    const { default: Module } = await import("./Module.ts");
+    const env = {
+        ...floor,
+        PLURNK_MCP_REGISTRY_URL: "",
+        PLURNK_MCP_REGISTRY_LIMIT: "20",
+        PLURNK_MCP_ENABLED: "opt-in",
+        PLURNK_MCP_cataloged: JSON.stringify({ type: "stdio", command: "node" }),
+        PLURNK_MCP_pinned: JSON.stringify({ type: "stdio", command: "node", plurnkWorkspace: "ops" }),
+    };
+    const mod = Module.init({ env });
+    let capturedAdapter: Parameters<Parameters<typeof mod.setup>[0]["registerFunctionalityAdapter"]>[0] | undefined;
+    await mod.setup({
+        workspacePaths: async (wsId) => ({
+            home: "/tmp",
+            projectRoot: null,
+            workspaceName: wsId === 1 ? "ops" : "other",
+            configurationRoots: [],
+        }),
+        operatorEnvironment: (src) => src ?? {},
+        readWorkspaceEnvironment: async () => (ambient) => ambient ?? {},
+        workspaceStateDirectory: async () => "/tmp",
+        registerModuleAction: () => {},
+        registerFunctionalityAdapter: (adapter) => {
+            capturedAdapter = adapter;
+            return {
+                invoke: async () => ({ status: 200, body: {} }),
+                refresh: async () => {},
+            };
+        },
+    });
+    assert.ok(capturedAdapter !== undefined);
+    assert.deepEqual(capturedAdapter.selectionScopes, ["session"]);
+    assert.deepEqual(capturedAdapter.policy?.(), {
+        workspaceTransports: ["stdio", "streamable-http"],
+        publicOnly: false,
+    });
+
+    const opsAvail = await capturedAdapter.available({ workspaceId: 1 });
+    assert.equal(opsAvail.find((d) => d.alias === "cataloged")?.posture, "opt-in");
+    assert.equal(opsAvail.find((d) => d.alias === "cataloged")?.enabled, false);
+    assert.equal(opsAvail.find((d) => d.alias === "pinned")?.posture, "opt-in");
+    assert.equal(opsAvail.find((d) => d.alias === "pinned")?.enabled, false);
+
+    const otherAvail = await capturedAdapter.available({ workspaceId: 2 });
+    assert.equal(otherAvail.find((d) => d.alias === "cataloged")?.posture, "opt-in");
+    assert.equal(
+        otherAvail.find((d) => d.alias === "pinned")?.posture,
+        "disabled",
+        "plurnkWorkspace mismatch forces posture to 'disabled' even when configured as opt-in",
+    );
+    assert.equal(otherAvail.find((d) => d.alias === "pinned")?.enabled, false);
 });

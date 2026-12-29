@@ -45,9 +45,10 @@ test("{§skills-module} public seams connect ordinary family publication to orig
     const { family, source, seam } = await setup(module, new Map([["guide", tree]]));
     assert.equal(family.namespaceOwner, "@plurnk/plurnk-skills");
     assert.equal(family.family, "skills");
+    assert.deepEqual(family.selectionScopes, ["session"]);
     const identity = { workspaceId: 1 };
     const available = await family.available(identity);
-    assert.deepEqual(available, [{ alias: "guide", definition: {}, enabled: true }]);
+    assert.deepEqual(available, [{ alias: "guide", definition: {}, enabled: true, posture: "active" }]);
     const prepared = await family.prepare({
         signal: new AbortController().signal,
         ...identity, enabled: new Map([["guide", { definition: {} }]]), previous: null,

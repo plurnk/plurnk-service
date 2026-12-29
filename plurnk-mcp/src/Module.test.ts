@@ -212,8 +212,8 @@ test("{§mcp-configuration} configured servers are inspectable without installat
             "workspace.mcp.skills",
         ]);
         assert.deepEqual(await h.adapter().available(h.identity(1)), [
-            { alias: "echo", definition: echo, enabled: true, provenance: { kind: "environment", source: "PLURNK_MCP_echo" } },
-            { alias: "remote", definition: remote, enabled: false, provenance: { kind: "environment", source: "PLURNK_MCP_remote" } },
+            { alias: "echo", definition: echo, enabled: true, posture: "active", provenance: { kind: "environment", source: "PLURNK_MCP_echo" } },
+            { alias: "remote", definition: remote, enabled: false, posture: "disabled", provenance: { kind: "environment", source: "PLURNK_MCP_remote" } },
         ]);
         assert.equal(h.snapshots.size, 0, "inspection does not prepare a connection");
     } finally { await h.module.stop(); }

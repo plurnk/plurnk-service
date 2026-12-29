@@ -199,6 +199,52 @@ describe("@plurnk/plurnk-personas project-root confinement", () => {
             { workspaceId: 2 },
         );
         assert.equal(inline.alias, "helper");
+
+        // 5. Service scope under confined mode reports service-specific 403 message, and relative path under unrestricted reports 400.
+        const serviceConfined = await makeFixture(t, { confinement: "confined" });
+        const serviceSeamConfined: PersonaSourceSeam = {
+            ...serviceConfined.seam,
+            servicePaths: () => ({
+                home: join(serviceConfined.root, "home"),
+                projectRoot: null,
+                projectRootConfinement: "confined",
+                configurationRoots: [],
+            }),
+        };
+        const serviceFuncConfined = new PersonasFunctionality(serviceSeamConfined, {
+            env: { PLURNK_PERSONAS_ENABLED: "1" },
+        });
+        await assert.rejects(
+            () => serviceFuncConfined.admit({ alias: "svc", source: inProjectFile }, { scope: "service" }),
+            (err: unknown) =>
+                err instanceof PersonasActionError
+                && err.problem.status === 403
+                && err.problem.detail === "Local filesystem persona sources are unavailable at service scope under confined project-root policy.",
+        );
+        await assert.rejects(
+            () => serviceFuncConfined.discover({ source: inProjectFile }, { scope: "service" }),
+            (err: unknown) =>
+                err instanceof PersonasActionError
+                && err.problem.status === 403
+                && err.problem.detail === "Local filesystem persona sources are unavailable at service scope under confined project-root policy.",
+        );
+
+        const serviceUnrestricted = new PersonasFunctionality({
+            ...serviceConfined.seam,
+            servicePaths: () => ({
+                home: join(serviceConfined.root, "home"),
+                projectRoot: null,
+                projectRootConfinement: "unrestricted",
+                configurationRoots: [],
+            }),
+        }, { env: { PLURNK_PERSONAS_ENABLED: "1" } });
+        await assert.rejects(
+            () => serviceUnrestricted.admit({ alias: "svc", source: "relative/persona.md" }, { scope: "service" }),
+            (err: unknown) =>
+                err instanceof PersonasActionError
+                && err.problem.status === 400
+                && err.problem.detail === "Relative persona source 'relative/persona.md' requires a workspace project root.",
+        );
     });
 
     test("{§persona-discovery} none mode refuses all non-exempt local workspace persona sources before disk I/O while allowing inline and operator personas", async (t) => {

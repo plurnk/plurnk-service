@@ -341,6 +341,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             family: FAMILY,
             namespaceOwner: OWNER,
             scopes: ["service", "workspace"],
+            selectionScopes: ["session"],
             summary: "List or manage MCP servers.",
             aliasPattern: SERVER_NAME,
             definitionSchema: MCP_DEFINITION,
@@ -594,7 +595,7 @@ export default class Module implements DaemonModule<SetupSeam> {
         this.#operatorDefinitions.set(workspaceId, operatorDefinitions);
         return definitions.map((entry) => {
             if (operatorDefinitions.has(entry.alias) && !matchesWorkspaceBinding(entry.alias, entry.definition, this.#env, workspaceName)) {
-                return { ...entry, enabled: false };
+                return { ...entry, enabled: false, posture: "disabled" as const };
             }
             return entry;
         });

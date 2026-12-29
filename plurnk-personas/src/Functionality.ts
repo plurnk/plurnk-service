@@ -22,6 +22,7 @@ import {
     type FunctionalityPreparation,
     type FunctionalityPrepared,
     type FunctionalityPreparedDefinition,
+    type FunctionalityScope,
     type FunctionalityServiceDefinition,
     type JsonSchema,
     type Notice,
@@ -88,7 +89,10 @@ const isInsidePath = (parent: string, child: string): boolean => {
 
 const buildSourceDefinition = (
     source: string,
-    projection: Pick<ApplicationPersonaProjection, "title" | "model" | "effort" | "outputSchema" | "scopes" | "visibility" | "metadata">,
+    projection: Pick<
+        ApplicationPersonaProjection,
+        "title" | "model" | "effort" | "outputSchema" | "scopes" | "skills" | "mcp" | "visibility" | "metadata"
+    >,
     outputSchema = projection.outputSchema,
 ): PersonaSourceDefinition => ({
     source,
@@ -97,6 +101,8 @@ const buildSourceDefinition = (
     ...(projection.effort === undefined ? {} : { effort: projection.effort }),
     ...(outputSchema === undefined ? {} : { outputSchema }),
     ...(projection.scopes === undefined ? {} : { scopes: projection.scopes }),
+    ...(projection.skills === undefined ? {} : { skills: projection.skills }),
+    ...(projection.mcp === undefined ? {} : { mcp: projection.mcp }),
     ...(projection.visibility === undefined ? {} : { visibility: projection.visibility }),
     ...(projection.metadata === undefined ? {} : { metadata: projection.metadata }),
 });
@@ -133,6 +139,7 @@ export interface PersonaSnapshot {
 interface PersistedPersonaEntry {
     readonly origin: "host" | "service" | "workspace";
     readonly enabled: boolean;
+    readonly posture?: "opt-in";
     readonly definition?: PersonaDefinition;
 }
 
@@ -155,10 +162,14 @@ const parsePersistedPersonaState = (
         ) {
             throw new Error(`Persisted persona state for '${alias}' has invalid disabledBy.`);
         }
+        if (value.posture !== undefined && value.posture !== "opt-in") {
+            throw new Error(`Persisted persona state for '${alias}' has invalid posture.`);
+        }
         if (value.origin === scope) {
             out[alias] = {
                 origin: scope,
                 enabled: value.enabled,
+                ...(value.posture === "opt-in" ? { posture: "opt-in" as const } : {}),
                 definition: parsePersonaDefinitionObject(value.definition),
             };
         } else if (value.origin === "host" || (scope === "workspace" && value.origin === "service")) {
@@ -233,6 +244,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
         rawSource: string,
         paths: WorkspacePaths,
         alias?: string,
+        scope?: FunctionalityScope,
     ): Promise<string> {
         const confinement = paths.projectRootConfinement ?? "unrestricted";
         const trimmed = rawSource.trim();
@@ -252,6 +264,16 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
             });
         }
         if (confinement === "confined") {
+            if (scope === "service") {
+                throw refusePersona(
+                    "persona-source-forbidden",
+                    403,
+                    "Local filesystem persona sources are unavailable at service scope under confined project-root policy.",
+                    {
+                        ...(alias === undefined ? {} : { alias }),
+                    },
+                );
+            }
             if (paths.projectRoot === null) {
                 throw refusePersona(
                     "persona-source-forbidden",
@@ -568,6 +590,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
         paths: WorkspacePaths,
         scanned?: ReadonlyMap<string, DiscoveredPersona>,
         enforceContainment = false,
+        scope?: FunctionalityScope,
     ): Promise<{ readonly projection: ApplicationPersonaProjection; readonly tree: SkillTree }> {
         if (isInlineDefinition(definition)) {
             const markdown = formatPersonaMarkdown(alias, definition);
@@ -581,7 +604,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
         const confinement = paths.projectRootConfinement ?? "unrestricted";
         let resolvedPath: string;
         if (enforceContainment) {
-            resolvedPath = await this.#resolveContainedLocalSource(rawSource, paths, alias);
+            resolvedPath = await this.#resolveContainedLocalSource(rawSource, paths, alias, scope);
         } else {
             if (!isAbsolute(rawSource) && paths.projectRoot === null) {
                 throw refusePersona(
@@ -602,6 +625,8 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
             && (definition.effort === undefined || definition.effort === preScanned.projection.effort)
             && (definition.outputSchema === undefined || isDeepStrictEqual(definition.outputSchema, preScanned.projection.outputSchema))
             && (definition.scopes === undefined || isDeepStrictEqual(definition.scopes, preScanned.projection.scopes))
+            && (definition.skills === undefined || isDeepStrictEqual(definition.skills, preScanned.projection.skills))
+            && (definition.mcp === undefined || isDeepStrictEqual(definition.mcp, preScanned.projection.mcp))
             && (definition.visibility === undefined || definition.visibility === preScanned.projection.visibility)
             && (definition.metadata === undefined || isDeepStrictEqual(definition.metadata, preScanned.projection.metadata))
         ) {
@@ -667,6 +692,8 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     effort: definition.effort,
                     outputSchema: definition.outputSchema,
                     scopes: definition.scopes,
+                    skills: definition.skills,
+                    mcp: definition.mcp,
                     visibility: definition.visibility,
                     metadata: definition.metadata,
                 },
@@ -714,6 +741,8 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     effort: definition.effort,
                     outputSchema: definition.outputSchema,
                     scopes: definition.scopes,
+                    skills: definition.skills,
+                    mcp: definition.mcp,
                     visibility: definition.visibility,
                     metadata: definition.metadata,
                 },
@@ -743,7 +772,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
         const env = personasEnvironment(effective);
         hash.update(JSON.stringify(servicePersonas(effective)));
         for (const [alias, definition] of definitions) {
-            hash.update(JSON.stringify([alias, definition, env.enabled(alias)]));
+            hash.update(JSON.stringify([alias, definition, env.posture(alias)]));
             if (!isInlineDefinition(definition)) {
                 const enforceContainment = !exemptAliases.has(alias);
                 try {
@@ -755,6 +784,8 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                         loaded.projection.effort ?? null,
                         loaded.projection.outputSchema ?? null,
                         loaded.projection.scopes ?? null,
+                        loaded.projection.skills ?? null,
+                        loaded.projection.mcp ?? null,
                         loaded.projection.visibility ?? null,
                         loaded.projection.metadata ?? null,
                     ]));
@@ -782,10 +813,12 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
             : await this.#scanRoots(identity.workspaceId);
         const definitions = new Map<string, FunctionalityServiceDefinition<PersonaDefinition>>();
         for (const [name, item] of scanned.discovered) {
+            const posture = settings.posture(name);
             definitions.set(name, {
                 alias: name,
                 definition: item.definition,
-                enabled: settings.enabled(name),
+                enabled: posture === "active",
+                posture,
                 provenance: item.provenance,
             });
         }
@@ -810,7 +843,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
         const confinement = paths.projectRootConfinement ?? "unrestricted";
         if (query.source !== undefined) {
             const rawSource = query.source.trim();
-            const resolvedPath = await this.#resolveContainedLocalSource(query.source, paths);
+            const resolvedPath = await this.#resolveContainedLocalSource(query.source, paths, undefined, identity.scope);
             let info;
             try {
                 info = await stat(resolvedPath);
@@ -1059,7 +1092,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
         }
         const paths = await this.#pathsFor(identity);
         try {
-            await this.#loadDefinition(alias, definition, paths, undefined, true);
+            await this.#loadDefinition(alias, definition, paths, undefined, true, identity.scope);
         } catch (cause) {
             if (cause instanceof PersonasActionError) throw cause;
             throw refusePersona(
@@ -1084,6 +1117,8 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
             ...(projection.effort === undefined ? {} : { effort: projection.effort }),
             ...(projection.outputSchema === undefined ? {} : { outputSchema: projection.outputSchema }),
             ...(projection.scopes === undefined ? {} : { scopes: projection.scopes }),
+            ...(projection.skills === undefined ? {} : { skills: projection.skills }),
+            ...(projection.mcp === undefined ? {} : { mcp: projection.mcp }),
             ...(projection.visibility === undefined ? {} : { visibility: projection.visibility }),
             ...(projection.metadata === undefined ? {} : { metadata: projection.metadata }),
         };
@@ -1272,37 +1307,101 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
         }
         const scanned = this.#scanned.get(workspaceId)!;
 
-        const serviceEffective = new Map<string, { readonly origin: FunctionalityOrigin; readonly enabled: boolean; readonly definition: PersonaDefinition }>();
+        type ColdTierEntry = {
+            readonly origin: FunctionalityOrigin;
+            readonly enabled: boolean;
+            readonly disabledBy?: "host" | "service";
+            readonly posture?: "opt-in";
+            readonly definition: PersonaDefinition;
+        };
+
+        const serviceEffective = new Map<string, ColdTierEntry>();
         for (const item of hostList) {
-            if (!item.enabled) {
-                serviceEffective.set(item.alias, { origin: "host", enabled: false, definition: item.definition });
+            const hostPosture = item.posture ?? (item.enabled ? "active" : "disabled");
+            if (hostPosture === "disabled") {
+                serviceEffective.set(item.alias, {
+                    origin: "host",
+                    enabled: false,
+                    disabledBy: "host",
+                    definition: item.definition,
+                });
                 continue;
             }
             const override = servicePersisted[item.alias];
-            const enabled = override?.origin === "host" ? override.enabled : true;
-            serviceEffective.set(item.alias, { origin: "host", enabled, definition: item.definition });
+            if (override?.origin === "host") {
+                serviceEffective.set(item.alias, {
+                    origin: "host",
+                    enabled: override.enabled,
+                    ...(override.enabled ? {} : { disabledBy: "service" as const }),
+                    definition: item.definition,
+                });
+            } else if (hostPosture === "opt-in") {
+                serviceEffective.set(item.alias, {
+                    origin: "host",
+                    enabled: false,
+                    posture: "opt-in",
+                    definition: item.definition,
+                });
+            } else {
+                serviceEffective.set(item.alias, {
+                    origin: "host",
+                    enabled: true,
+                    definition: item.definition,
+                });
+            }
         }
         for (const [alias, record] of Object.entries(servicePersisted)) {
             if (record.origin === "service" && record.definition !== undefined) {
-                if (serviceEffective.get(alias)?.enabled === false) continue;
-                serviceEffective.set(alias, { origin: "service", enabled: record.enabled, definition: record.definition });
+                if (serviceEffective.get(alias)?.disabledBy === "host") continue;
+                serviceEffective.set(alias, {
+                    origin: "service",
+                    enabled: record.enabled,
+                    ...(!record.enabled
+                        ? record.posture === "opt-in"
+                            ? { posture: "opt-in" as const }
+                            : { disabledBy: "service" as const }
+                        : {}),
+                    definition: record.definition,
+                });
             }
         }
 
-        const effective = new Map<string, { readonly origin: FunctionalityOrigin; readonly enabled: boolean; readonly definition: PersonaDefinition }>();
+        const effective = new Map<string, ColdTierEntry>();
         for (const [alias, item] of serviceEffective) {
-            if (!item.enabled) {
-                effective.set(alias, { origin: item.origin, enabled: false, definition: item.definition });
+            if (item.disabledBy !== undefined) {
+                effective.set(alias, item);
                 continue;
             }
             const override = persisted[alias];
-            const enabled = override !== undefined && override.origin !== "workspace" ? override.enabled : true;
-            effective.set(alias, { origin: item.origin, enabled, definition: item.definition });
+            if (override !== undefined && override.origin !== "workspace") {
+                effective.set(alias, {
+                    origin: item.origin,
+                    enabled: override.enabled,
+                    definition: item.definition,
+                });
+            } else if (!item.enabled) {
+                effective.set(alias, {
+                    origin: item.origin,
+                    enabled: false,
+                    ...(item.posture === "opt-in" ? { posture: "opt-in" as const } : {}),
+                    definition: item.definition,
+                });
+            } else {
+                effective.set(alias, {
+                    origin: item.origin,
+                    enabled: true,
+                    definition: item.definition,
+                });
+            }
         }
         for (const [alias, record] of Object.entries(persisted)) {
             if (record.origin === "workspace" && record.definition !== undefined) {
-                if (effective.get(alias)?.enabled === false) continue;
-                effective.set(alias, { origin: "workspace", enabled: record.enabled, definition: record.definition });
+                if (effective.get(alias)?.disabledBy !== undefined) continue;
+                effective.set(alias, {
+                    origin: "workspace",
+                    enabled: record.enabled,
+                    definition: record.definition,
+                });
             }
         }
 

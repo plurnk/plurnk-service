@@ -5,8 +5,10 @@ import type { ContainedConfiguration, DaemonModule, FunctionalitySeam } from "@p
 import { Results, type ResourceTreeRegistrationSeam, type ResourceTreeSource } from "@plurnk/plurnk-schemes";
 import { SkillsActionError } from "./problems.ts";
 import SkillsFunctionality, {
+    httpsOnly,
     publicOnly,
     serviceSkills,
+    skillsHosts,
     workspaceSources,
     type SourceSeam,
 } from "./Functionality.ts";
@@ -34,6 +36,8 @@ export default class Module implements DaemonModule<SetupSeam> {
             () => Knob.integer("PLURNK_SKILLS_FETCH_TIMEOUT_MS", 1, env),
             () => workspaceSources(env),
             () => publicOnly(env),
+            () => httpsOnly(env),
+            () => skillsHosts(env),
             () => serviceSkills(env),
         ]);
     }
