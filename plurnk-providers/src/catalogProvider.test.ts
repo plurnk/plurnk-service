@@ -2615,4 +2615,30 @@ test("{§provider-sdk-boundary} conversation cache write policy places bounded p
         assert.deepEqual(anthAssistant.content[2].cache_control, { type: "ephemeral" });
     });
 });
+
+test("{§model-fact-resolution} PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS tightens catalog maxOutputTokens and declares uncataloged static limits", () => {
+    const tightened = catalogProviderFromEnv("openai", {
+        ...env,
+        PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "16384",
+    }, "gpt-4.1-mini");
+    assert.equal(tightened?.maxOutputTokens, 16_384);
+    assert.equal(tightened?.outputBudget, 16_384);
+
+    const clampedToCatalog = catalogProviderFromEnv("openai", {
+        ...env,
+        PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "128000",
+    }, "gpt-4.1-mini");
+    assert.equal(clampedToCatalog?.maxOutputTokens, 32_768);
+
+    const staticUncataloged = catalogProviderFromEnv("hlb", {
+        ...env,
+        PLURNK_PROVIDERS_PROVIDER_HLB_ADAPTER: "openai-compatible",
+        PLURNK_PROVIDERS_PROVIDER_HLB_BASE_URL: "http://127.0.0.1:8787/v1",
+        PLURNK_PROVIDERS_CONTEXT_WINDOW: "1048576",
+        PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "131072",
+    }, "zai-org/GLM-5.3-Flash:zai-org");
+    assert.equal(staticUncataloged?.contextWindow, 1_048_576);
+    assert.equal(staticUncataloged?.maxOutputTokens, 131_072);
+    assert.equal(staticUncataloged?.outputBudget, 131_072);
+});
 }

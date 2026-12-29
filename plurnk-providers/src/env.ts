@@ -349,6 +349,35 @@ export function effectiveContextWindow(operatorCap: number | null, naturalWindow
             : Math.min(operatorCap, naturalWindow);
 }
 
+// {§model-fact-resolution} — physical output ceiling per response (positive safe integer).
+export const maxOutputTokensFromEnv = (env: NodeJS.ProcessEnv, label: string): number | null => {
+    const raw = env.PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS;
+    if (raw === undefined || raw === "") return null;
+    if (!/^\d+$/u.test(raw)) {
+        throw new Error(`${label} provider: PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS must be a positive safe integer (got "${raw}")`);
+    }
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+        throw new Error(`${label} provider: PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS must be a positive safe integer (got "${raw}")`);
+    }
+    return parsed;
+};
+
+// {§model-fact-resolution} — tightens known catalog limits or declares uncataloged physical output caps, bounded by contextWindow.
+export const effectiveMaxOutputTokens = (
+    operatorCap: number | null,
+    naturalMax: number | null,
+    contextWindow: number | null = null,
+): number | null => {
+    const raw =
+        operatorCap === null
+            ? naturalMax
+            : naturalMax === null
+                ? operatorCap
+                : Math.min(operatorCap, naturalMax);
+    return raw === null || contextWindow === null ? raw : Math.min(raw, contextWindow);
+};
+
 // {§provider-configuration} Generation has one total output budget. An
 // optional reasoning budget is a subset, never an additive second reserve.
 // Percentages are of the effective context window; absolutes remain useful for
@@ -544,6 +573,7 @@ export const PROVIDERS_KNOBS = Object.freeze([
     "PLURNK_PROVIDERS_REASONING_BUDGET",
     "PLURNK_PROVIDERS_EFFORT",
     "PLURNK_PROVIDERS_CONTEXT_WINDOW",
+    "PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS",
     "PLURNK_PROVIDERS_RETRY_ATTEMPTS",
     "PLURNK_PROVIDERS_ERROR_DETAIL_LIMIT",
     "PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS",
