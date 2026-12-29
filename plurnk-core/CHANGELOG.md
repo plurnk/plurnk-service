@@ -1,5 +1,39 @@
 # @plurnk/plurnk-service
 
+## 14.9.1
+
+### Patch Changes
+
+- 9756f1c: Treat completed non-terminal `status = 102` turns (`completed_at != null`) as
+  settled in `Atif.project` (`extra.partial: false`), omit `ops://` program text
+  echo from `AtifStep.message` on tool-call turns, resolve the default
+  `agent.version` dynamically from `@plurnk/plurnk-digest`'s `package.json`, and
+  advance `@plurnk/plurnk-mimetypes-grammar-kotlin` to `2.0.1` (`tree-sitter-kotlin`
+  `v1.2.0`) (#1834, #1835, #1836).
+- Updated dependencies [9756f1c]
+  - @plurnk/plurnk-digest@14.9.1
+  - @plurnk/plurnk-mimetypes@14.9.1
+  - @plurnk/plurnk-acp@14.9.1
+  - @plurnk/plurnk-agent-skills@14.9.1
+  - @plurnk/plurnk-auth@14.9.1
+  - @plurnk/plurnk-client-kit@14.9.1
+  - @plurnk/plurnk-contracts@14.9.1
+  - @plurnk/plurnk-execs@14.9.1
+  - @plurnk/plurnk-mcp@14.9.1
+  - @plurnk/plurnk-meta@14.9.1
+  - @plurnk/plurnk-mimetypes-application-json@14.9.1
+  - @plurnk/plurnk-mimetypes-text-diff@14.9.1
+  - @plurnk/plurnk-mimetypes-text-markdown@14.9.1
+  - @plurnk/plurnk-mimetypes-text-plain@14.9.1
+  - @plurnk/plurnk-models@14.9.1
+  - @plurnk/plurnk-modules@14.9.1
+  - @plurnk/plurnk-parser@14.9.1
+  - @plurnk/plurnk-personas@14.9.1
+  - @plurnk/plurnk-providers@14.9.1
+  - @plurnk/plurnk-schedule@14.9.1
+  - @plurnk/plurnk-schemes@14.9.1
+  - @plurnk/plurnk-skills@14.9.1
+
 ## 14.9.0
 
 ### Minor Changes

@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-mimetypes",
-    "version": "14.9.0",
+    "version": "14.9.1",
     "description": "Framework + detection service for the @plurnk/plurnk-mimetypes-* handler packages.",
     "keywords": [
         "plurnk",
@@ -94,7 +94,7 @@
         "@plurnk/plurnk-mimetypes-grammar-java": "2.0.0",
         "@plurnk/plurnk-mimetypes-grammar-javascript": "2.0.0",
         "@plurnk/plurnk-mimetypes-grammar-julia": "2.0.0",
-        "@plurnk/plurnk-mimetypes-grammar-kotlin": "2.0.0",
+        "@plurnk/plurnk-mimetypes-grammar-kotlin": "2.0.1",
         "@plurnk/plurnk-mimetypes-grammar-lua": "2.0.0",
         "@plurnk/plurnk-mimetypes-grammar-make": "2.0.0",
         "@plurnk/plurnk-mimetypes-grammar-ocaml": "2.0.0",

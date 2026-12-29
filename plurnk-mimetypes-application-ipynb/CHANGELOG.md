@@ -1,5 +1,9 @@
 # @plurnk/plurnk-mimetypes-application-ipynb
 
+## 14.9.1
+
+No changes in this release.
+
 ## 14.9.0
 
 ### Patch Changes
