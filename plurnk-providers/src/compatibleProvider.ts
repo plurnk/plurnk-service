@@ -10,8 +10,10 @@ import {
     declaredInputModalities,
     declaredReasoningEfforts,
     effectiveContextWindow,
+    effectiveMaxOutputTokens,
     dataCaptureFromEnv,
     generationEnvelopeFromEnv,
+    maxOutputTokensFromEnv,
     normalizeInputModalityToken,
     parseOptionalFloat,
     parseOptionalInt,
@@ -197,6 +199,7 @@ export const compatibleProviderFromEnv = async (
         fetchFn,
     );
     const contextWindow = effectiveContextWindow(contextWindowFromEnv(env, provider), probe.nCtx);
+    const maxOutputTokens = effectiveMaxOutputTokens(maxOutputTokensFromEnv(env, provider), null, contextWindow);
     const pinned = pinRaw === undefined || pinRaw === "" ? null : pinRaw === "1";
     const llamaServer = pinned ?? (adapter === "llama-server" ? true : probe.llamaServer);
     if (probe.failed && pinned === null && adapter !== "llama-server") {
@@ -236,7 +239,7 @@ export const compatibleProviderFromEnv = async (
             "PLURNK_PROMPT_COUNT_ESTIMATE",
         );
     }
-    const envelope = generationEnvelopeFromEnv(env, provider, contextWindow, null);
+    const envelope = generationEnvelopeFromEnv(env, provider, contextWindow, maxOutputTokens);
     const effort = effortFromEnv(env, provider, envelope.reasoningBudget);
     const supportedEfforts: readonly Effort[] = reasoningStyle === "template" ? templateEfforts(provider, env) : ["off", "adaptive"];
     if (!supportedEfforts.includes(effort.mode)) {
@@ -269,7 +272,7 @@ export const compatibleProviderFromEnv = async (
         contextWindow,
         inputModalities,
         maxInputTokens: null,
-        maxOutputTokens: null,
+        maxOutputTokens,
         outputBudget: envelope.outputBudget,
         outputFloor: envelope.outputFloor,
         reasoningBudget: effort.budget,

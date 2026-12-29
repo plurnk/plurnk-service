@@ -988,4 +988,58 @@ test("{§model-fact-resolution} {§provider-configuration} {§provider-interface
         /cannot combine "none" with input modalities/u,
     );
 });
+
+test("{§model-fact-resolution} {§provider-capacity-admission} PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS caps uncataloged output budgets and admits whole-window physical caps", async () => {
+    const defaults = parseEnv(await readFile(new URL("../.env.defaults", import.meta.url), "utf8"));
+    const baseEnv = {
+        ...defaults,
+        OPENAI_BASE_URL: "http://local.test/v1",
+        PLURNK_PROVIDERS_EFFORT: "off",
+        PLURNK_PROVIDERS_PROBE_ATTEMPTS: "1",
+        PLURNK_PROVIDERS_PROBE_DELAY_MS: "0",
+        PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
+    };
+    let sentBody: Record<string, unknown> | undefined;
+    mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        if (requestUrl(input).endsWith("/models")) {
+            return Response.json({ data: [{ id: "glm-custom", n_ctx: 1_048_576 }] });
+        }
+        sentBody = JSON.parse(requestBody(init)) as Record<string, unknown>;
+        return new Response([
+            `data: ${JSON.stringify({
+                id: "test-completion",
+                object: "chat.completion.chunk",
+                created: 1,
+                model: "glm-custom",
+                choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+            })}`,
+            "data: [DONE]",
+        ].join("\n\n"), { headers: { "content-type": "text/event-stream" } });
+    });
+
+    const capped = await compatibleProviderFromEnv(
+        { ...baseEnv, PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "131072" },
+        "glm-custom",
+    );
+    assert.equal(capped.contextWindow, 1_048_576);
+    assert.equal(capped.maxOutputTokens, 131_072);
+    assert.equal(capped.outputBudget, 131_072);
+    await capped.generate({
+        sessionId: "max-out-cap",
+        messages: [{ role: "user", content: "hello" }],
+    });
+    assert.equal(sentBody?.max_tokens, 131_072);
+
+    const wholeWindow = await compatibleProviderFromEnv(
+        {
+            ...baseEnv,
+            PLURNK_PROVIDERS_CONTEXT_WINDOW: "262144",
+            PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "262144",
+        },
+        "glm-custom",
+    );
+    assert.equal(wholeWindow.contextWindow, 262_144);
+    assert.equal(wholeWindow.maxOutputTokens, 262_144);
+    assert.equal(wholeWindow.outputBudget, Math.round(262_144 * 0.35));
+});
 }

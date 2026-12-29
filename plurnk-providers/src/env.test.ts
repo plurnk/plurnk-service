@@ -1,6 +1,6 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { scopeEnvToAlias, dataCaptureFromEnv, costOverrideFromEnv, cacheAffinityFromEnv, cacheWritePolicyFromEnv, generationEnvelopeFromEnv, resolveGenerationEnvelopeFromEnv, parseRequiredInt, parseOptionalInt, parseTimeoutMs, requireEnv, effortFromEnv, reasoningResponseStyleFromEnv, parseLaneBurstMs, parseLaneHandoffMs, lanePolicyFromEnv } from "./env.ts";
+import { scopeEnvToAlias, dataCaptureFromEnv, costOverrideFromEnv, cacheAffinityFromEnv, cacheWritePolicyFromEnv, generationEnvelopeFromEnv, resolveGenerationEnvelopeFromEnv, maxOutputTokensFromEnv, effectiveMaxOutputTokens, parseRequiredInt, parseOptionalInt, parseTimeoutMs, requireEnv, effortFromEnv, reasoningResponseStyleFromEnv, parseLaneBurstMs, parseLaneHandoffMs, lanePolicyFromEnv } from "./env.ts";
 import { withProviderDefaults } from "./defaults.ts";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -492,5 +492,40 @@ test("{§provider-capacity-admission} dedup is by (code, MESSAGE), not code — 
     emitWarningOnce("openai provider: estimate", "PLURNK_PROMPT_COUNT_ESTIMATE");
     emitWarningOnce("groq provider: estimate", "PLURNK_PROMPT_COUNT_ESTIMATE"); // same code, different provider
     assert.deepEqual(seen, ["openai provider: estimate", "groq provider: estimate"]);
+});
+
+test("{§model-fact-resolution} maxOutputTokensFromEnv and effectiveMaxOutputTokens parse, scope per alias, and clamp against catalog and contextWindow", () => {
+    assert.equal(maxOutputTokensFromEnv({}, "openai"), null);
+    assert.equal(maxOutputTokensFromEnv({ PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "" }, "openai"), null);
+    assert.equal(maxOutputTokensFromEnv({ PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "131072" }, "openai"), 131_072);
+    for (const bad of ["0", "-1", "1.5", "abc", "9007199254740992"]) {
+        assert.throws(
+            () => maxOutputTokensFromEnv({ PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: bad }, "openai"),
+            /PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS must be a positive safe integer/,
+        );
+    }
+    assert.equal(effectiveMaxOutputTokens(null, null), null);
+    assert.equal(effectiveMaxOutputTokens(131_072, null, 1_048_576), 131_072);
+    assert.equal(effectiveMaxOutputTokens(null, 64_000, 200_000), 64_000);
+    assert.equal(effectiveMaxOutputTokens(32_000, 64_000, 200_000), 32_000);
+    assert.equal(effectiveMaxOutputTokens(128_000, 64_000, 200_000), 64_000);
+    assert.equal(effectiveMaxOutputTokens(262_144, null, 131_072), 131_072);
+
+    const scopedFast = scopeEnvToAlias(
+        {
+            PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "131072",
+            PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS_fast: "65536",
+        },
+        "fast",
+    );
+    assert.equal(maxOutputTokensFromEnv(scopedFast, "openai"), 65_536);
+    const scopedOther = scopeEnvToAlias(
+        {
+            PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "131072",
+            PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS_fast: "65536",
+        },
+        "other",
+    );
+    assert.equal(maxOutputTokensFromEnv(scopedOther, "openai"), 131_072);
 });
 }

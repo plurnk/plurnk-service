@@ -13,8 +13,10 @@ import {
     declaredInputModalities,
     declaredReasoningEfforts,
     effectiveContextWindow,
+    effectiveMaxOutputTokens,
     dataCaptureFromEnv,
     generationEnvelopeFromEnv,
+    maxOutputTokensFromEnv,
     normalizeInputModalityToken,
     parseOptionalFloat,
     providerEgressPolicyFromEnv,
@@ -325,9 +327,11 @@ export const providerFromModelAdapter = ({
     );
 
     const maxInputTokens = info?.maxInputTokens ?? null;
-    const maxOutputTokens = info?.maxOutputTokens === undefined
-        ? null
-        : Math.min(info.maxOutputTokens, contextWindow);
+    const maxOutputTokens = effectiveMaxOutputTokens(
+        maxOutputTokensFromEnv(env, name),
+        info?.maxOutputTokens ?? null,
+        contextWindow,
+    );
     const envelope = generationEnvelopeFromEnv(
         env,
         name,
