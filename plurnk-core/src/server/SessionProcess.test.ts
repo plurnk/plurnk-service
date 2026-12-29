@@ -677,6 +677,72 @@ describe("SessionProcess state machine & supervision invariants", () => {
         });
     }
 
+    test("{§session-causal-admission} {§notifications}: cancelled parked root announces loop/terminated strictly after active descendant drain settles", async () => {
+        const childEntered = Promise.withResolvers<void>();
+        const releaseChild = Promise.withResolvers<void>();
+        let childTurnSettled = false;
+        const harness = createHarness({
+            runLoop: async ({ sessionId, loopId }) => {
+                if (sessionId === 10) {
+                    const row = harness.loops.get(loopId)!;
+                    row.status = 202;
+                    return { result: { status: 202 }, hitMaxTurns: false };
+                }
+                childEntered.resolve();
+                await releaseChild.promise;
+                childTurnSettled = true;
+                return { result: { status: 499 }, hitMaxTurns: false };
+            },
+        });
+        harness.drains.start();
+        harness.ensureSession(10, 1, null);
+        harness.ensureSession(11, 1, 10);
+
+        await harness.drains.inject({
+            workspaceId: 1,
+            sessionId: 10,
+            prompt: "delegate to child",
+            providerSpec: PROVIDER_SPEC,
+            effort: "adaptive",
+            systemPrompt: "sys",
+        });
+        await harness.drains.idle();
+        assert.equal(harness.loops.get(1)?.status, 202);
+
+        await harness.drains.inject({
+            workspaceId: 1,
+            sessionId: 11,
+            prompt: "child work",
+            providerSpec: PROVIDER_SPEC,
+            effort: "adaptive",
+            systemPrompt: "sys",
+        });
+        await childEntered.promise;
+
+        const cancelPromise = harness.drains.cancelSessionTree(10, "operator_cancelled");
+        await cancelPromise;
+        await new Promise<void>((r) => setImmediate(r));
+
+        const preReleaseRootTerminals = harness.events.filter(
+            (e) => e.method === "loop/terminated" && (e.params as { sessionId: number }).sessionId === 10,
+        );
+        assert.equal(
+            preReleaseRootTerminals.length,
+            0,
+            "parked root must not announce loop/terminated while cancelled descendant drain is still unwinding",
+        );
+
+        releaseChild.resolve();
+        await harness.drains.idle();
+        assert.equal(childTurnSettled, true);
+
+        const terminals = harness.events
+            .filter((e) => e.method === "loop/terminated")
+            .map((e) => (e.params as { sessionId: number; result: { status: number } }).sessionId);
+        assert.deepEqual(new Set(terminals), new Set([10, 11]));
+        assert.equal(terminals.at(-1), 10);
+    });
+
     test("{§session-loop-lifecycle} {§session-causal-admission}: 200 concurrent sessions across 10 workspaces with parks, streams, cancellations, and restarts settle with zero leaks or duplicate terminals", async () => {
         const SESSION_COUNT = 200;
         const WORKSPACE_COUNT = 10;
