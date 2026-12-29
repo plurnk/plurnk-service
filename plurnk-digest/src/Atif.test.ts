@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
@@ -1428,7 +1429,10 @@ test("{§atif-trajectory-export}: interrupted/unsettled runs set extra.partial=t
         turns: [],
     });
 
+    const digestPkg: unknown = createRequire(import.meta.url)("../package.json");
+    assert.ok(typeof digestPkg === "object" && digestPkg !== null && "version" in digestPkg);
     const partialTrace = Atif.project(partialEvidence);
+    assert.equal(partialTrace.agent.version, digestPkg.version);
     assert.equal(partialTrace.extra?.partial, true);
     assert.equal(partialTrace.steps.length, 1);
     assert.equal(partialTrace.steps[0]?.source, "user");
