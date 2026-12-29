@@ -810,14 +810,17 @@ test("{§share} {§http-host} {§atif-trajectory-export}: GET /share?format=atif
         responses: [
             mcpMockTurn([
                 'await plurnk.edit({"path":"workspace:///audit.txt","content":"PRE_CURATION_FORENSIC_PAYLOAD"});',
+                'await plurnk.note({"text":"Created audit.txt; next read it and delegate to subworker."});',
+            ].join("\n")),
+            mcpMockTurn([
                 'await plurnk.read({"path":"workspace:///audit.txt"});',
                 'await plurnk.work({"target":"session://subworker","prompt":"Confirm audit entry"});',
-                'await plurnk.note({"text":"Created audit.txt and delegated to subworker."});',
+                'await plurnk.note({"text":"Read audit.txt and delegated to subworker."});',
                 "await plurnk.wait({});",
             ].join("\n")),
             mcpMockTurn('await plurnk.done({"text":"Subworker confirmed audit entry."});'),
             mcpMockTurn([
-                'await plurnk.kill({"path":"log:///1/2/*/read"});',
+                'await plurnk.kill({"path":"log:///1/3/*/read"});',
                 'await plurnk.done({"text":"Completed ATIF verification."});',
             ].join("\n")),
         ],
@@ -913,9 +916,12 @@ test("{§share} {§http-host} {§atif-trajectory-export}: GET /share?format=atif
     assert.ok(curatedObs, "kill-curated READ payload must survive in ATIF ObservationResult.content");
     assert.equal(curatedObs.extra?.active_in_final_packet, false);
 
-    // Verify final agent message carries `Completed ATIF verification.`
+    // Verify final agent message carries `Completed ATIF verification.` and intermediate tool turns omit ops:// echo
     const agentMessages = trajectory.steps.filter((s) => s.source === "agent" && s.message.trim().length > 0);
-    assert.equal(agentMessages.at(-1)?.message, "Completed ATIF verification.");
+    assert.deepEqual(
+        agentMessages.map((s) => s.message),
+        ["Completed ATIF verification."],
+    );
 
     // Verify CLI `runShareCli` writes `<logsDir>/trajectory.json` from a live WAL database snapshot.
     const logsDir = join(root, "harbor-logs");

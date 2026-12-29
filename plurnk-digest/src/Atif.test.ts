@@ -521,7 +521,7 @@ test("{§atif-trajectory-export} {§digest-evidence-reader}: Atif.project preser
                     sequence: 2,
                     producer: "model",
                     kind: "inference",
-                    status: 202,
+                    status: 102,
                     timestamp: "2026-12-28T12:00:03.000Z",
                     completed_at: "2026-12-28T12:00:30.000Z",
                     has_packet: 1,
@@ -1300,6 +1300,24 @@ test("{§atif-trajectory-export} {§digest-evidence-reader}: Atif.project preser
             ],
         },
         {
+            packets: new Map([
+                [
+                    101,
+                    {
+                        assistant: {
+                            content: 'plurnk.read({"path":"calc.py"}) // inspect calc.py',
+                            reasoning: null,
+                        },
+                        assistantRaw: null,
+                        attributions: [],
+                        attachments: [],
+                        weight: 100,
+                        budget: 32768,
+                        slot: () => "",
+                        messages: () => [],
+                    },
+                ],
+            ]),
             reasonings: new Map([
                 [101, "Let's read calc.py, fork a helper for tests, check operator via bare, and run pytest."],
                 [102, "Everything passed; curate calc.py read and conclude."],
@@ -1334,6 +1352,7 @@ test("{§atif-trajectory-export} {§digest-evidence-reader}: Atif.project preser
     const agentStep1 = trajectory.steps[2];
     assert.ok(agentStep1);
     assert.equal(agentStep1.source, "agent");
+    assert.equal(agentStep1.message, "", "tool-call turn must not echo ops:// program text into step.message");
     assert.equal(
         agentStep1.reasoning_content,
         "Let's read calc.py, fork a helper for tests, check operator via bare, and run pytest.",

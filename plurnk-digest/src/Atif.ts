@@ -124,7 +124,7 @@ export class AtifSelectionError extends Error {
 }
 
 const OPEN_LOOP_STATUSES = new Set([100, 102, 202]);
-const OPEN_TURN_STATUSES = new Set([100, 102]);
+const OPEN_TURN_STATUSES = new Set([100]);
 
 const normalizeIsoTimestamp = (raw: string | null | undefined): string | undefined => {
     if (typeof raw !== "string") return undefined;
@@ -917,7 +917,7 @@ export default class Atif {
                             });
                         }
 
-                        const assistantProse = packet?.assistant?.content ?? "";
+                        const assistantProse = toolCalls.length === 0 ? (packet?.assistant?.content ?? "") : "";
                         const stepMessage =
                             replyMessages.length > 0
                                 ? replyMessages.join("\n\n")
