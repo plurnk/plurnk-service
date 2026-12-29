@@ -178,9 +178,9 @@ export const finalizeCandidate = async (
     const service = packages.find(({ name }) => name === "@plurnk/plurnk-service");
     const repoAssets = new Map();
     for (const item of packages) {
-        const module = item.repo === "plurnk-service" && item.name !== "@plurnk/plurnk-service";
-        const tagName = module ? `${item.name}@${item.version}` : `v${item.version}`;
-        const record = !module || service === undefined;
+        const workspaceModule = path.dirname(item.packageFile) !== "." && item.name !== "@plurnk/plurnk-service";
+        const tagName = workspaceModule ? `${item.name}@${item.version}` : `v${item.version}`;
+        const record = !(item.repo === "plurnk-service" && workspaceModule && service !== undefined);
         const notes = record ? await packageReleaseNotes(item, run) : undefined;
         let assets = [];
         if (record) {
