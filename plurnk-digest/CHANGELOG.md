@@ -1,5 +1,22 @@
 # @plurnk/plurnk-digest
 
+## 14.9.0
+
+### Minor Changes
+
+- 5774e11: Export Harbor ATIF-v1.7 trajectories via `Share.atif`,
+  `GET /share?format=atif`, and `plurnk-service share --format=atif` (#1830);
+  fall back to bounded polling when `HostResourceCache` watch hits `EMFILE`
+  (#1712); refresh `plurnk-models` catalog to `@opencode-ai/models` `0.0.180`;
+  and harden host-path hygiene while retiring hosted `ci.yml` (#1832).
+
+### Patch Changes
+
+- Updated dependencies [5774e11]
+  - @plurnk/plurnk-contracts@14.9.0
+  - @plurnk/plurnk-meta@14.9.0
+  - @plurnk/plurnk-providers@14.9.0
+
 ## 14.8.0
 
 ### Patch Changes
