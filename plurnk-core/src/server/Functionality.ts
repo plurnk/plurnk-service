@@ -52,9 +52,11 @@ import Results, { OperationFailureError } from "../sql/results.ts";
 import FunctionalityState, {
     STATE_VERSION,
     allScopesOf,
+    assertNotDisabledAbove,
     canonicalScopesOf,
     failure,
     scopesOf,
+    selectionScopesOf,
     supportsServiceScope,
     type EffectiveDefinition,
     type FamilyState,
@@ -90,6 +92,17 @@ export interface FunctionalityHost {
     // Session, replaced without runtimes and without workspace exclusivity.
     readSessionModuleState(sessionId: number, namespaceOwner: string): Promise<unknown>;
     replaceSessionModuleState(sessionId: number, namespaceOwner: string, state: unknown): Promise<void>;
+    readSessionPersonaTokens?(
+        workspaceId: number,
+        sessionId: number,
+        family: string,
+    ): Promise<readonly string[] | undefined>;
+    listWorkspaceDemandedOptInAliases?(
+        workspaceId: number,
+        family: string,
+        namespaceOwner: string,
+        workspaceOptInDefinitions: ReadonlyMap<string, EffectiveDefinition>,
+    ): Promise<ReadonlySet<string>>;
     withWorkspaceGate<T>(workspaceId: number, namespaceOwner: string, gate: WorkspaceCapabilityGate, run: () => Promise<T>, signal?: AbortSignal): Promise<T>;
     atWorkspaceBoundary<T>(workspaceId: number, run: () => Promise<T>): Promise<T>;
     retainWorkspace(workspaceId: number): () => void;
@@ -180,6 +193,7 @@ const OFFSET_CURSOR = /^offset:(\d+)$/u;
 
 const definitionHaystack = (item: FunctionalityDefinitionState): string => {
     const parts: string[] = [item.alias, item.origin, item.state];
+    if (item.posture !== undefined) parts.push(item.posture);
     if (item.disabledBy !== undefined) parts.push(item.disabledBy);
     if (item.inherited !== undefined) parts.push(item.inherited);
     if (item.provenance !== undefined) {
@@ -235,6 +249,7 @@ const filterAndPageList = (
     const term = query.query?.trim().toLowerCase() ?? "";
     const filtered = projections.filter((item) => {
         if (query.state !== undefined && item.state !== query.state) return false;
+        if (query.posture !== undefined && item.posture !== query.posture) return false;
         if (query.origin !== undefined && item.origin !== query.origin) return false;
         if (adapter.matchesListFilter !== undefined && !adapter.matchesListFilter(item, query)) return false;
         if (term.length > 0 && !definitionHaystack(item).includes(term)) return false;
@@ -361,6 +376,15 @@ export default class Functionality {
         if (scopes.length === 0) {
             throw new Error(`Functionality family '${family}' declares invalid scopes.`);
         }
+        const selectionScopes = selectionScopesOf(adapter);
+        if (
+            new Set(selectionScopes).size !== selectionScopes.length
+            || selectionScopes.some((scope) => scope !== "session" || scopes.includes(scope))
+            || (selectionScopes.length > 0 && !scopes.includes("workspace"))
+        ) {
+            throw new Error(`Functionality family '${family}' declares invalid selectionScopes.`);
+        }
+        const selectAndListScopes: readonly ("workspace" | "session")[] = [...scopes, ...selectionScopes];
         if (
             adapter.workspaceGate !== undefined
             && adapter.workspaceGate !== "exclusive"
@@ -388,11 +412,22 @@ export default class Functionality {
         const scopeProperties: Readonly<Record<string, JsonSchema>> = scopes.length > 1
             ? { scope: { enum: [...scopes], description: `Definition scope; model calls default to ${scopes[0]}.` } }
             : {};
-        const scopedInput = (schema: JsonSchema): JsonSchema => {
-            if (scopes.length === 1) return schema;
+        const selectScopeProperties: Readonly<Record<string, JsonSchema>> = selectAndListScopes.length > 1
+            ? { scope: { enum: [...selectAndListScopes], description: `Definition scope; model calls default to ${selectAndListScopes[0]}.` } }
+            : {};
+        const withScopeProps = (schema: JsonSchema, props: Readonly<Record<string, JsonSchema>>): JsonSchema => {
+            if (Object.keys(props).length === 0) return schema;
             const { $id: _id, ...source } = schema;
             if (!isRecord(source.properties)) throw new Error(`Functionality ${family} input has no property map.`);
-            return { ...source, properties: { ...source.properties, ...scopeProperties } };
+            return { ...source, properties: { ...source.properties, ...props } };
+        };
+        const scopedInput = (schema: JsonSchema): JsonSchema => withScopeProps(schema, scopeProperties);
+        const selectScopedInput = (schema: JsonSchema): JsonSchema => withScopeProps(schema, selectScopeProperties);
+        const withExtraObjectProps = (schema: JsonSchema, extra: Readonly<Record<string, JsonSchema>>): JsonSchema => {
+            if (Object.keys(extra).length === 0) return schema;
+            const { $id: _id, ...source } = schema;
+            if (!isRecord(source.properties)) return schema;
+            return { ...source, properties: { ...source.properties, ...extra } };
         };
         // {§functionality-replacement} — a family that names definitions by their content supplies the
         // inputs of add and of the select verbs itself, and serves no replace.
@@ -400,8 +435,22 @@ export default class Functionality {
         if (addressing !== undefined && [addressing.add, addressing.select].some((schema) => !isRecord(schema) || !isRecord(schema.properties))) {
             throw new Error(`Functionality family '${family}' declares addressing without object input schemas.`);
         }
-        const clientExtraProps = adapter.actionAddProperties ?? {};
+        const postureAddProps: Readonly<Record<string, JsonSchema>> = addressing === undefined && scopes.includes("workspace")
+            ? { posture: { enum: ["active", "opt-in"] } }
+            : {};
+        const postureDisableProps: Readonly<Record<string, JsonSchema>> = addressing === undefined && scopes.includes("workspace")
+            ? { posture: { enum: ["disabled", "opt-in"] } }
+            : {};
+        const servicePostureAddProps: Readonly<Record<string, JsonSchema>> = addressing === undefined
+            ? { posture: { enum: ["active", "opt-in"] } }
+            : {};
+        const servicePostureDisableProps: Readonly<Record<string, JsonSchema>> = addressing === undefined
+            ? { posture: { enum: ["disabled", "opt-in"] } }
+            : {};
+        const clientExtraProps = { ...adapter.actionAddProperties, ...postureAddProps };
+        const serviceClientExtraProps = { ...adapter.actionAddProperties, ...servicePostureAddProps };
         const hasClientExtraProps = Object.keys(clientExtraProps).length > 0;
+        const hasServiceClientExtraProps = Object.keys(serviceClientExtraProps).length > 0;
         const addInput: JsonSchema = addressing === undefined
             ? flatDefinitionInput(adapter.definitionSchema, scopeProperties)
             : scopedInput(addressing.add);
@@ -420,10 +469,11 @@ export default class Functionality {
                 additionalProperties: false,
                 properties: { ...listQuerySchema.properties, ...adapter.listProperties },
             });
-        const selectInput = scopedInput(addressing?.select ?? ALIAS_INPUT);
+        const baseSelectInput = addressing?.select ?? ALIAS_INPUT;
+        const selectInput = selectScopedInput(baseSelectInput);
         // {§functionality-replacement} A family without discovery has no discover verb.
         const schemas: Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>> = Object.freeze({
-            list: scopedInput(listInput),
+            list: selectScopedInput(listInput),
             ...(discovery === undefined ? {} : { discover: scopedInput(discoverInput(discovery)) }),
             add: addInput,
             ...(addressing === undefined ? { replace: addInput } : {}),
@@ -431,29 +481,32 @@ export default class Functionality {
             disable: selectInput,
             remove: selectInput,
         });
-        const actionSchemas: Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>> = hasClientExtraProps
+        const actionDisableInput = withExtraObjectProps(selectInput, postureDisableProps);
+        const actionSchemas: Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>> = hasClientExtraProps || Object.keys(postureDisableProps).length > 0
             ? Object.freeze({
                 ...schemas,
                 add: actionAddInput,
                 ...(addressing === undefined ? { replace: actionAddInput } : {}),
+                disable: actionDisableInput,
             })
             : schemas;
         const serviceAddInput: JsonSchema = addressing === undefined
-            ? flatDefinitionInput(adapter.definitionSchema, {}, clientExtraProps)
-            : hasClientExtraProps
+            ? flatDefinitionInput(adapter.definitionSchema, {}, serviceClientExtraProps)
+            : hasServiceClientExtraProps
                 ? {
                     ...addressing.add,
-                    properties: { ...(isRecord(addressing.add.properties) ? addressing.add.properties : {}), ...clientExtraProps },
+                    properties: { ...(isRecord(addressing.add.properties) ? addressing.add.properties : {}), ...serviceClientExtraProps },
                 }
                 : addressing.add;
-        const serviceSelectInput: JsonSchema = addressing?.select ?? ALIAS_INPUT;
+        const serviceSelectInput: JsonSchema = baseSelectInput;
+        const serviceDisableInput: JsonSchema = withExtraObjectProps(serviceSelectInput, servicePostureDisableProps);
         const serviceSchemas: Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>> = Object.freeze({
             list: listInput,
             ...(discovery === undefined ? {} : { discover: discoverInput(discovery) }),
             add: serviceAddInput,
             ...(addressing === undefined ? { replace: serviceAddInput } : {}),
             enable: serviceSelectInput,
-            disable: serviceSelectInput,
+            disable: serviceDisableInput,
             remove: serviceSelectInput,
         });
         // {§functionality-model-projection} — the taught `add` example must satisfy the schema it teaches.
@@ -517,6 +570,38 @@ export default class Functionality {
                         const identity: FunctionalityIdentity = context.scope === "session"
                             ? { workspaceId: context.workspaceId, sessionId: context.sessionId, scope, ...principal }
                             : { workspaceId: context.workspaceId, scope, ...principal };
+                        return (await this.invoke(family, verb, params, identity, "action")).body;
+                    },
+                });
+            }
+        }
+        for (const scope of selectionScopes) {
+            const selectionVerbs: readonly FunctionalityVerb[] = ["list", "enable", "disable", "remove"];
+            for (const verb of selectionVerbs) {
+                const inputSchema = schemas[verb];
+                if (inputSchema === undefined) continue;
+                this.#host.registerModuleAction({
+                    name: `${scope}.${family}.${verb}`,
+                    scope,
+                    residency: "none",
+                    inputSchema,
+                    outputSchema: verb === "list" ? LIST_RESULT : MUTATION_RESULT,
+                    handler: async (params, context) => {
+                        if (context.scope !== "session") throw new Error(`${scope}.${family}.${verb} requires a session-scoped context.`);
+                        const principal = {
+                            ...(context.subject === undefined ? {} : { subject: context.subject }),
+                            ...(context.actor === undefined ? {} : { actor: context.actor }),
+                            ...(context.scopes === undefined ? {} : { scopes: context.scopes }),
+                            ...(context.sessionName === undefined ? {} : { sessionName: context.sessionName }),
+                            ...(context.isAdmin === undefined ? {} : { isAdmin: context.isAdmin }),
+                            ...(context.scheduleAccess === undefined ? {} : { scheduleAccess: context.scheduleAccess }),
+                        };
+                        const identity: FunctionalityIdentity = {
+                            workspaceId: context.workspaceId,
+                            sessionId: context.sessionId,
+                            scope,
+                            ...principal,
+                        };
                         return (await this.invoke(family, verb, params, identity, "action")).body;
                     },
                 });
@@ -875,6 +960,20 @@ export default class Functionality {
             }
             return this.#serialize(`service:${family}`, () => this.#invokeForService(adapter, verb, input, signal));
         }
+        if (
+            isRecord(params)
+            && params.scope === "session"
+            && selectionScopesOf(adapter).includes("session")
+            && (verb === "add" || verb === "replace" || verb === "discover")
+        ) {
+            throw failure(
+                family,
+                "scope-unsupported",
+                400,
+                `Session scope on '${family}' supports list, enable, disable, and remove; ${verb} definitions in workspace scope.`,
+                { retryable: false },
+            );
+        }
         const familySchemas = caller === "action"
             ? this.#actionSchemas.get(family)!
             : this.#schemas.get(family)!;
@@ -893,10 +992,18 @@ export default class Functionality {
             });
         }
         const input = isRecord(params) ? params : {};
+        const allowedScopes: readonly ("workspace" | "session")[] =
+            verb === "list" || verb === "enable" || verb === "disable" || verb === "remove"
+                ? [...scopesOf(adapter), ...selectionScopesOf(adapter)]
+                : scopesOf(adapter);
         const requested = input.scope ?? identity.scope ?? scopesOf(adapter)[0];
-        const scope = scopesOf(adapter).find((candidate) => candidate === requested);
+        const scope = allowedScopes.find((candidate) => candidate === requested);
         if (scope === undefined || (identity.scope !== undefined && identity.scope !== scope)) {
             throw failure(family, "scope-mismatch", 400, `The ${family} operation's scope does not match its bound context.`, { retryable: false });
+        }
+        if (scope === "session" && input.posture !== undefined) {
+            const rawPosture = typeof input.posture === "string" ? input.posture : JSON.stringify(input.posture);
+            throw failure(family, "posture-unsupported", 400, `Posture '${rawPosture}' applies at service or workspace scope, not session scope.`, { retryable: false });
         }
         let boundIdentity: WorkspaceScopedIdentity = { ...identity, scope };
         if (
@@ -934,6 +1041,9 @@ export default class Functionality {
         // its siblings run.
         if (scope === "session") {
             const sessionId = Functionality.#sessionOf(adapter, boundIdentity);
+            if (!scopesOf(adapter).includes("session") && selectionScopesOf(adapter).includes("session")) {
+                return this.#invokeSelectionForSession(adapter, verb, input, boundIdentity, sessionId, caller, options, signal);
+            }
             return this.#trackAdmission(
                 boundIdentity.workspaceId,
                 this.#serialize(`${this.#key(boundIdentity.workspaceId, family)}:${sessionId}`, () => this.#invokeForSession(adapter, verb, input, boundIdentity, sessionId, caller, signal)),
@@ -1036,14 +1146,12 @@ export default class Functionality {
         });
     }
 
-    async #list(
+    async #projectDefinitions(
         adapter: HostFunctionalityAdapter,
         identity: WorkspaceScopedIdentity,
-        query: FunctionalityListQuery & Readonly<Record<string, unknown>> = {},
-    ): Promise<FunctionalityListResult> {
-        const family = this.#families.get(this.#key(identity.workspaceId, adapter.family));
-        const state = family?.state ?? await this.#loadState(adapter, identity.workspaceId);
-        const effective = await this.#effective(adapter, identity, state);
+        family: WorkspaceFamily | undefined,
+        effective: ReadonlyMap<string, EffectiveDefinition>,
+    ): Promise<FunctionalityDefinitionState[]> {
         // Fresh resolution supersedes a failed source read, not a failed preparation.
         if (family?.configurationFailure?.phase === "preparation") throw family.configurationFailure.error;
         const outcomes = family?.prepared?.outcomes;
@@ -1066,9 +1174,9 @@ export default class Functionality {
             }
         }
         const cold = adapter.coldOutcomes !== undefined && needsColdOutcomes
-            ? await adapter.coldOutcomes(FunctionalityState.enabled(effective), identity)
+            ? await adapter.coldOutcomes(FunctionalityState.enabled(effective), { ...identity, scope: "workspace" })
             : undefined;
-        const projections = visible.map((definition) => {
+        return visible.map((definition) => {
             const resident = residentOutcomes.get(definition.alias);
             if (resident !== undefined) {
                 return FunctionalityState.projection(definition, resident);
@@ -1080,6 +1188,17 @@ export default class Functionality {
                 ...(coldDetail === undefined ? {} : { detail: coldDetail }),
             });
         });
+    }
+
+    async #list(
+        adapter: HostFunctionalityAdapter,
+        identity: WorkspaceScopedIdentity,
+        query: FunctionalityListQuery & Readonly<Record<string, unknown>> = {},
+    ): Promise<FunctionalityListResult> {
+        const family = this.#families.get(this.#key(identity.workspaceId, adapter.family));
+        const state = family?.state ?? await this.#loadState(adapter, identity.workspaceId);
+        const effective = await this.#effective(adapter, identity, state);
+        const projections = await this.#projectDefinitions(adapter, identity, family, effective);
         return filterAndPageList(adapter, projections, query);
     }
 
@@ -1269,12 +1388,206 @@ export default class Functionality {
         return prepared;
     }
 
+    // {§functionality-coordinator} {§persona-discovery} — resolve effective session selection for a
+    // `selectionScopes: ["session"]` family (`skills`, `mcp`) over workspace state, bound persona tokens,
+    // and explicit `session_module_state` overrides.
+    async resolveSessionSelection(
+        family: string,
+        workspaceId: number,
+        sessionId: number,
+    ): Promise<Map<string, EffectiveDefinition>> {
+        const adapter = this.#adapter(family);
+        const resident = this.#families.get(this.#key(workspaceId, adapter.family));
+        const workspaceState = resident?.state ?? await this.#loadState(adapter, workspaceId);
+        const [workspaceEffective, personaTokens, sessionState] = await Promise.all([
+            this.#effective(adapter, { workspaceId, scope: "workspace" }, workspaceState),
+            this.#host.readSessionPersonaTokens?.(workspaceId, sessionId, adapter.family) ?? Promise.resolve(undefined),
+            this.#loadSessionState(adapter, sessionId),
+        ]);
+        return FunctionalityState.evaluateSessionSelection(workspaceEffective, personaTokens, sessionState);
+    }
+
+    async enabledSessionAliases(
+        family: string,
+        workspaceId: number,
+        sessionId: number,
+    ): Promise<ReadonlySet<string>> {
+        const effective = await this.resolveSessionSelection(family, workspaceId, sessionId);
+        const enabled = new Set<string>();
+        for (const [alias, definition] of effective) {
+            if (definition.enabled) enabled.add(alias);
+        }
+        return enabled;
+    }
+
+    async #invokeSelectionForSession(
+        adapter: HostFunctionalityAdapter,
+        verb: FunctionalityVerb,
+        input: Record<string, unknown>,
+        identity: WorkspaceScopedIdentity,
+        sessionId: number,
+        caller: FunctionalityCaller,
+        options: FunctionalityInvocationOptions,
+        signal: AbortSignal,
+    ): Promise<FunctionalityInvocation> {
+        const laneKey = `${this.#key(identity.workspaceId, adapter.family)}:${sessionId}`;
+        if (verb === "list") {
+            const { scope: _scope, ...listQuery } = input;
+            return this.#trackAdmission(
+                identity.workspaceId,
+                this.#serialize(laneKey, async () => {
+                    signal.throwIfAborted();
+                    const effective = await this.resolveSessionSelection(adapter.family, identity.workspaceId, sessionId);
+                    const resident = this.#families.get(this.#key(identity.workspaceId, adapter.family));
+                    const projections = await this.#projectDefinitions(adapter, identity, resident, effective);
+                    return { status: 200, body: filterAndPageList(adapter, projections, listQuery) };
+                }),
+            );
+        }
+        if (verb !== "enable" && verb !== "disable" && verb !== "remove") {
+            throw failure(
+                adapter.family,
+                "verb-unsupported-at-scope",
+                400,
+                `'${verb}' is not supported at session scope on '${adapter.family}'.`,
+                { retryable: false },
+            );
+        }
+        const effectiveCaller: FunctionalityCaller =
+            caller === "action" || identity.writer === "client" || identity.writer === "_plurnk"
+                ? "action"
+                : "operation";
+        const persisted = await this.#trackAdmission(
+            identity.workspaceId,
+            this.#serialize(laneKey, async () => {
+                signal.throwIfAborted();
+                const resident = this.#families.get(this.#key(identity.workspaceId, adapter.family));
+                const workspaceState = resident?.state ?? await this.#loadState(adapter, identity.workspaceId);
+                const [workspaceEffective, personaTokens, sessionState] = await Promise.all([
+                    this.#effective(adapter, { workspaceId: identity.workspaceId, scope: "workspace" }, workspaceState),
+                    this.#host.readSessionPersonaTokens?.(identity.workspaceId, sessionId, adapter.family) ?? Promise.resolve(undefined),
+                    this.#loadSessionState(adapter, sessionId),
+                ]);
+                const effective = FunctionalityState.evaluateSessionSelection(workspaceEffective, personaTokens, sessionState);
+                const alias = FunctionalityState.selected(adapter, input);
+                const current = effective.get(alias);
+                const workspaceDef = workspaceEffective.get(alias);
+                if (current === undefined || workspaceDef === undefined) {
+                    throw failure(adapter.family, "alias-unknown", 404, `'${alias}' is not available to this session.`, { alias, retryable: false });
+                }
+                assertNotDisabledAbove(adapter.family, alias, current, "this session", effectiveCaller);
+                if (effectiveCaller === "operation" && adapter.assertOperationAllowed !== undefined) {
+                    await adapter.assertOperationAllowed(verb, alias, current, identity);
+                }
+                if ((effectiveCaller === "action" || identity.isAdmin === false) && adapter.assertActionAllowed !== undefined) {
+                    await adapter.assertActionAllowed(verb, alias, current, identity);
+                }
+                const nextDefinitions: Record<string, FamilyState["definitions"][string]> = { ...sessionState.definitions };
+                let removed = false;
+                if (verb === "remove") {
+                    if (sessionState.definitions[alias] === undefined) {
+                        throw failure(
+                            adapter.family,
+                            "alias-workspace-owned",
+                            409,
+                            `'${alias}' has no session override in this session; remove it in workspace scope or disable it here.`,
+                            { alias, retryable: false },
+                        );
+                    }
+                    delete nextDefinitions[alias];
+                    removed = true;
+                } else {
+                    const nextEnabled = verb === "enable";
+                    const nextDisabledBy = !nextEnabled && effectiveCaller === "operation" ? { disabledBy: "model" as const } : {};
+                    nextDefinitions[alias] = {
+                        origin: workspaceDef.origin,
+                        enabled: nextEnabled,
+                        ...nextDisabledBy,
+                    };
+                }
+                const nextState: FamilyState = { version: STATE_VERSION, definitions: nextDefinitions };
+                signal.throwIfAborted();
+                await this.#host.replaceSessionModuleState(sessionId, adapter.namespaceOwner, FunctionalityState.persisted(nextState));
+                return {
+                    alias,
+                    removed,
+                    workspaceOptIn: !workspaceDef.enabled && workspaceDef.posture === "opt-in",
+                    wasResidentPrepared: resident?.enabled.has(alias) === true,
+                };
+            }),
+        );
+
+        const residentBefore = this.#families.get(this.#key(identity.workspaceId, adapter.family));
+        if (residentBefore !== undefined && persisted.workspaceOptIn) {
+            const doRefresh = () => this.refresh(adapter.family, { workspaceId: identity.workspaceId }, {
+                gate: caller === "operation" ? "wait" : "try",
+                ifChanged: true,
+            });
+            try {
+                if (caller === "operation" && usesExclusiveWorkspaceGate(adapter) && !persisted.wasResidentPrepared && verb === "enable") {
+                    await this.#host.atWorkspaceBoundary(identity.workspaceId, doRefresh);
+                } else {
+                    await doRefresh();
+                }
+            } catch (cause) {
+                if (!(cause instanceof OperationFailureError && cause.result.status === 409 && caller === "action")) {
+                    throw cause;
+                }
+            }
+        }
+
+        const effectiveAfter = await this.resolveSessionSelection(adapter.family, identity.workspaceId, sessionId);
+        const residentAfter = this.#families.get(this.#key(identity.workspaceId, adapter.family));
+        const projections = await this.#projectDefinitions(adapter, identity, residentAfter, effectiveAfter);
+        const matched = projections.find((item) => item.alias === persisted.alias);
+        const authorization = matched?.state === "authorization-required";
+        if (caller === "operation" && authorization) {
+            options?.onAuthorizationRequired?.([persisted.alias]);
+        }
+        const status = authorization ? 202 : 200;
+        const body = Validator.assertFunctionalityMutationResult({
+            status,
+            family: adapter.family,
+            alias: persisted.alias,
+            ...(matched === undefined ? {} : { definition: matched }),
+            ...(persisted.removed ? { removed: true } : {}),
+        });
+        this.#host.functionalityChanged?.(identity.workspaceId, sessionId, adapter.family);
+        return { status: body.status, body };
+    }
+
     // The enabled definitions a workspace publication of `state` prepares. A session-scoped family's
     // workspace publication carries only its manager: what is enabled is decided per Session, at each
-    // verb and each spawn ({§functionality-coordinator}).
+    // verb and each spawn ({§functionality-coordinator}). For a `selectionScopes: ["session"]` family
+    // (`skills`, `mcp`), workspace preparation unions workspace-active definitions (A_W) with opt-in
+    // definitions demanded by at least one unarchived model session in the workspace (D_W).
     async #publishable(adapter: HostFunctionalityAdapter, identity: WorkspaceCapabilityIdentity, state: FamilyState): Promise<Map<string, FunctionalityPreparedDefinition>> {
         if (!scopesOf(adapter).includes("workspace")) return new Map();
-        return FunctionalityState.enabled(await this.#effective(adapter, { ...identity, scope: "workspace" }, state));
+        const workspaceEffective = await this.#effective(adapter, { ...identity, scope: "workspace" }, state);
+        const enabled = FunctionalityState.enabled(workspaceEffective);
+        if (selectionScopesOf(adapter).includes("session") && this.#host.listWorkspaceDemandedOptInAliases !== undefined) {
+            const optInDefinitions = new Map<string, EffectiveDefinition>();
+            for (const [alias, definition] of workspaceEffective) {
+                if (!definition.enabled && definition.posture === "opt-in") {
+                    optInDefinitions.set(alias, definition);
+                }
+            }
+            if (optInDefinitions.size > 0) {
+                const demanded = await this.#host.listWorkspaceDemandedOptInAliases(
+                    identity.workspaceId,
+                    adapter.family,
+                    adapter.namespaceOwner,
+                    optInDefinitions,
+                );
+                for (const alias of demanded) {
+                    const definition = optInDefinitions.get(alias);
+                    if (definition !== undefined && !enabled.has(alias)) {
+                        enabled.set(alias, structuredClone(FunctionalityState.binding(definition)));
+                    }
+                }
+            }
+        }
+        return enabled;
     }
 
     // {§functionality-coordinator} — prepare, publish runtimes and state in one

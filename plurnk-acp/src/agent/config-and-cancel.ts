@@ -496,7 +496,7 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                             requestIdentity: currentRequestIdentity(),
                         },
                     ));
-                if (isWorkspaceScopedConfigId(ctx.params.configId)) {
+                if (isWorkspaceScopedConfigId(ctx.params.configId, seam)) {
                     assertPeerWorkspaceFullAuthority(
                         seam,
                         activeScopes,
@@ -512,7 +512,7 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                     ctx.params.value,
                     ctx.params.type,
                 );
-                const workspaceScoped = isWorkspaceScopedConfigId(ctx.params.configId);
+                const workspaceScoped = isWorkspaceScopedConfigId(ctx.params.configId, seam);
                 const commandsChanged = isCommandAffectingConfigId(ctx.params.configId);
                 const providerCatalog = await tryListProvidersAsync(seam, bound.workspaceId);
                 const modelInfo = await seam.readSessionModel({

@@ -220,7 +220,7 @@ test("{§client-interactive-commands} {§client-diagnostics} parseUsageArgs and 
 test("{§client-collection-browsing} parseModelsArgs and collection browsing helpers enforce sort, cost bounds, and pagination", () => {
     assert.equal(MODELS_SORT_VALUES.length, 4);
     assert.equal(MODELS_LIST_FLAGS.length, 7);
-    assert.equal(FAMILY_LIST_FLAGS.length, 5);
+    assert.equal(FAMILY_LIST_FLAGS.length, 6);
     assert.ok(LIST_STATES.includes("active"));
     assert.ok(LIST_ORIGINS.includes("workspace"));
     assert.ok(Array.isArray(FAMILY_DISCOVER_FLAGS_BY_FAMILY.mcp));

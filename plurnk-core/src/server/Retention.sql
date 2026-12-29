@@ -188,12 +188,12 @@ PRAGMA incremental_vacuum;
 
 -- PREP: retention_evict_host_cached_entries
 -- {§host-resource-cache} Evict legacy tenant rows for host-backed read-only projections
--- (`skill://plurnk/**`) during startup storage preparation so upgraded databases reclaim those
--- bytes immediately without requiring per-workspace FIND (#1712).
+-- (`skill://plurnk/**` and host-configured local `PLURNK_SKILLS_<alias>`) during startup storage
+-- preparation so upgraded databases reclaim those bytes immediately without per-workspace FIND (#1712, #1840).
 DELETE FROM entries
 WHERE workspace_id IN (SELECT id FROM workspaces)
   AND scheme = 'skill'
-  AND authority = 'plurnk';
+  AND authority IN (SELECT value FROM json_each($authorities));
 
 -- PREP: retention_evict_entry_derivations
 -- {§content-store} {§storage-quota} Clear reproducible entry-channel derivation pointers under quota pressure.

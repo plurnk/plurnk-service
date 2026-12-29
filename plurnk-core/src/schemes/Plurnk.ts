@@ -131,7 +131,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
             folderScopes: true,
             textEditScopes: true,
         };
-        if (name === "plurnk") {
+        if (name === "plurnk" || name === "mcp") {
             this.resolveCoreRepresentation = (target, ctx) => this.#resolveCoreRepresentation(target, ctx);
         }
     }
@@ -378,10 +378,11 @@ export default class Plurnk extends CoreSchemeAdapterBase {
         target: ParsedPath | null,
         ctx: CoreSchemeCallContext,
     ): Promise<CoreRepresentationResolution> {
+        const schemeName = this.#manifest.name;
         if (target === null) {
             return {
                 result: Results.failure(
-                    "scheme:plurnk",
+                    `scheme:${schemeName}`,
                     "read-target-required",
                     400,
                     "read requires a target path.",
@@ -394,10 +395,10 @@ export default class Plurnk extends CoreSchemeAdapterBase {
         if (authority === null) {
             return {
                 result: Results.failure(
-                    "scheme:plurnk",
-                    "plurnk-target-required",
+                    `scheme:${schemeName}`,
+                    `${schemeName}-target-required`,
                     400,
-                    "read requires a plurnk:/// target.",
+                    `read requires a ${schemeName}:/// target.`,
                     { content: null, mimetype: null, channel: null },
                     { retryable: false },
                 ),
@@ -406,21 +407,21 @@ export default class Plurnk extends CoreSchemeAdapterBase {
         if (authority !== "") {
             return {
                 result: Results.failure(
-                    "scheme:plurnk",
-                    "plurnk-authority-unsupported",
+                    `scheme:${schemeName}`,
+                    `${schemeName}-authority-unsupported`,
                     400,
-                    "A plurnk:/// address takes no authority.",
+                    `A ${schemeName}:/// address takes no authority.`,
                     { content: null, mimetype: null, channel: null },
-                    { recovery: "Use plurnk:///<path>.", retryable: false },
+                    { recovery: `Use ${schemeName}:///<path>.`, retryable: false },
                 ),
             };
         }
         const core = this.coreContext(ctx);
         const pathname = Plurnk.#entryPath(target);
-        if (Plurnk.#isSessionJsonPath(pathname)) {
+        if (schemeName === "plurnk" && Plurnk.#isSessionJsonPath(pathname)) {
             return this.#resolveSessionJson(pathname, core);
         }
-        if (pathname.startsWith("/messages/")) {
+        if (schemeName === "plurnk" && pathname.startsWith("/messages/")) {
             const found = await Plurnk.readMessageAttachmentBytes(core.db, core.workspaceId, pathname);
             const path = EntryManifest.toPath("plurnk", "", pathname, null);
             if (found === null) {
@@ -451,20 +452,20 @@ export default class Plurnk extends CoreSchemeAdapterBase {
                 },
             };
         }
-        const path = EntryManifest.toPath("plurnk", "", pathname, null);
-        const visible = core.referenceVisibility !== undefined ? await core.referenceVisibility("plurnk") : undefined;
+        const path = EntryManifest.toPath(schemeName, "", pathname, null);
+        const visible = core.referenceVisibility !== undefined ? await core.referenceVisibility(schemeName) : undefined;
         const stored = visible !== undefined && !visible(pathname)
             ? { status: 404, entry: null }
-            : await EntryCrud.readEntry({ authority: "", pathname }, core, "plurnk");
+            : await EntryCrud.readEntry({ authority: "", pathname }, core, schemeName);
         if (stored.entry === null) {
             return {
                 result: Results.failure(
-                    "scheme:plurnk",
+                    `scheme:${schemeName}`,
                     "entry-not-found",
                     404,
-                    missDetail("plurnk", path),
+                    missDetail(schemeName, path),
                     { content: null, mimetype: null, channel: null },
-                    missExtensions("plurnk", path),
+                    missExtensions(schemeName, path),
                 ),
             };
         }

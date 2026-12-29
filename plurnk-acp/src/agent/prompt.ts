@@ -279,7 +279,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                         promptSegments.push({ kind: "text", value: block.text });
                     }
                 } else if (ContentBlock.isSkill(block)) {
-                    const skillRef = await resolveSkillReference(seam, bound.workspaceId, block.name);
+                    const skillRef = await resolveSkillReference(seam, bound.workspaceId, block.name, bound.sessionId);
                     if (skillRef === null) {
                         throw RequestError.invalidParams({
                             detail: `Unknown or unavailable skill '${block.name}'.`,
@@ -300,6 +300,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                         cmdName,
                         cmdInput,
                         bound.projectRoot,
+                        bound.sessionId,
                     );
                     if (forbidOperatorCommands && (resolved?.kind === "builtin" || resolved?.kind === "learn")) {
                         const problem = Problems.create(
@@ -405,7 +406,14 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                 const spaceIdx = trimmedPart.indexOf(" ");
                 const rawCmd = spaceIdx === -1 ? trimmedPart.slice(1) : trimmedPart.slice(1, spaceIdx);
                 const rest = spaceIdx === -1 ? "" : trimmedPart.slice(spaceIdx + 1).trim();
-                const resolved = await resolvePromptCommand(seam, bound.workspaceId, rawCmd, rest, bound.projectRoot);
+                const resolved = await resolvePromptCommand(
+                    seam,
+                    bound.workspaceId,
+                    rawCmd,
+                    rest,
+                    bound.projectRoot,
+                    bound.sessionId,
+                );
                 if (resolved?.kind === "learn") {
                     if (!resolved.expansion.ok) {
                         throw RequestError.invalidParams({ detail: resolved.expansion.error });

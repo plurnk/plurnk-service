@@ -806,6 +806,8 @@ test("{§client-family-commands} personas add/replace parses --title and --metad
                     description: "Study buddy",
                     visibility: "actor",
                     metadata: { emoji: "🐹" },
+                    skills: ["*", "!danger"],
+                    mcp: ["rewards"],
                 },
                 provenance: { source: "/personas/gookie" },
             },
@@ -813,6 +815,137 @@ test("{§client-family-commands} personas add/replace parses --title and --metad
     });
     assert.equal(
         formatted,
-        'gookie  active  Study buddy  title="Gookie Hamster"  visibility=actor  metadata  source=/personas/gookie\n',
+        'gookie  active  Study buddy  title="Gookie Hamster"  visibility=actor  skills=*,!danger  mcp=rewards  metadata  source=/personas/gookie\n',
+    );
+});
+
+test("{§client-family-commands} {§client-collection-browsing} session-scoped skills/mcp selection, opt-in posture verbs/filters, and personas --skills/--mcp tokens (#1840)", () => {
+    for (const family of ["skills", "mcp"] as const) {
+        assert.deepEqual(ClientKit.parseFamilyCommand(family, ["--scope", "session", "list"]), {
+            scopePrefix: "session",
+            sub: "list",
+            rest: [],
+            actionName: `session.${family}.list`,
+            params: {},
+        });
+        assert.deepEqual(ClientKit.parseFamilyCommand(family, ["--scope", "session", "enable", "audit-kit"]), {
+            scopePrefix: "session",
+            sub: "enable",
+            rest: ["audit-kit"],
+            actionName: `session.${family}.enable`,
+            params: { alias: "audit-kit" },
+        });
+        assert.deepEqual(ClientKit.parseFamilyCommand(family, ["--scope", "session", "disable", "audit-kit"]), {
+            scopePrefix: "session",
+            sub: "disable",
+            rest: ["audit-kit"],
+            actionName: `session.${family}.disable`,
+            params: { alias: "audit-kit" },
+        });
+        assert.deepEqual(ClientKit.parseFamilyCommand(family, ["--scope", "session", "remove", "audit-kit"]), {
+            scopePrefix: "session",
+            sub: "remove",
+            rest: ["audit-kit"],
+            actionName: `session.${family}.remove`,
+            params: { alias: "audit-kit" },
+        });
+        for (const forbidden of ["add", "replace", "opt-in", "discover"]) {
+            assert.throws(
+                () => ClientKit.parseFamilyCommand(family, ["--scope", "session", forbidden, "audit-kit"]),
+                /supports list, enable, disable, and remove/u,
+            );
+        }
+    }
+
+    assert.deepEqual(ClientKit.parseFamilyCommand("skills", ["opt-in", "audit-kit"]), {
+        scopePrefix: "workspace",
+        sub: "disable",
+        rest: ["audit-kit"],
+        actionName: "workspace.skills.disable",
+        params: { alias: "audit-kit", posture: "opt-in" },
+    });
+    assert.deepEqual(ClientKit.parseFamilyCommand("mcp", ["disable", "--opt-in", "github"]), {
+        scopePrefix: "workspace",
+        sub: "disable",
+        rest: ["--opt-in", "github"],
+        actionName: "workspace.mcp.disable",
+        params: { alias: "github", posture: "opt-in" },
+    });
+    assert.deepEqual(ClientKit.parseFamilyCommand("schedule", ["opt-in", "nightly"]), {
+        scopePrefix: "workspace",
+        sub: "disable",
+        rest: ["nightly"],
+        actionName: "workspace.schedule.disable",
+        params: { alias: "nightly", posture: "opt-in" },
+    });
+    assert.deepEqual(ClientKit.parseFamilyCommand("skills", ["add", "--opt-in", "audit-kit", "./skills/audit-kit"]), {
+        scopePrefix: "workspace",
+        sub: "add",
+        rest: ["--opt-in", "audit-kit", "./skills/audit-kit"],
+        actionName: "workspace.skills.add",
+        params: { alias: "audit-kit", source: "./skills/audit-kit", posture: "opt-in" },
+    });
+    assert.deepEqual(ClientKit.parseFamilyCommand("mcp", ["list", "--posture", "opt-in"]), {
+        scopePrefix: "workspace",
+        sub: "list",
+        rest: ["--posture", "opt-in"],
+        actionName: "workspace.mcp.list",
+        params: { posture: "opt-in" },
+    });
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("skills", ["add", "--opt-in", "--active", "a", "./a"]),
+        /Cannot combine --opt-in and --active/u,
+    );
+
+    const personaAdded = ClientKit.parseFamilyCommand("personas", [
+        "add",
+        "--opt-in",
+        "auditor",
+        "./personas/auditor",
+        "--skills",
+        "*,!danger",
+        "--mcp=gitea,rewards",
+    ]);
+    assert.deepEqual(personaAdded.params, {
+        alias: "auditor",
+        source: "./personas/auditor",
+        posture: "opt-in",
+        skills: ["*", "!danger"],
+        mcp: ["gitea", "rewards"],
+    });
+    const personaCleared = ClientKit.parseFamilyCommand("personas", [
+        "replace",
+        "auditor",
+        "./personas/auditor",
+        "--skills=none",
+        "--mcp",
+        "none",
+    ]);
+    assert.deepEqual(personaCleared.params, {
+        alias: "auditor",
+        source: "./personas/auditor",
+    });
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("personas", ["add", "auditor", "./p", "--skills", "none"]),
+        /--skills none is only valid on `personas replace`/u,
+    );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("personas", ["add", "auditor", "./p", "--mcp", "!*"]),
+        /Invalid --mcp selector/u,
+    );
+
+    assert.equal(
+        ClientKit.formatFamilyRows("skills", {
+            definitions: [
+                {
+                    alias: "audit-kit",
+                    state: "disabled",
+                    posture: "opt-in",
+                    origin: "host",
+                    definition: { source: "/opt/skills/audit-kit" },
+                },
+            ],
+        }),
+        "audit-kit  opt-in  /opt/skills/audit-kit\n",
     );
 });

@@ -8,6 +8,7 @@ import {
     isRecord,
     type ApplicationDaemonPolicy,
     type ApplicationMcpPolicy,
+    type ApplicationProvidersPolicy,
     type ApplicationSchedulePolicy,
     type ApplicationSkillsPolicy,
     type ClientDisplayCapabilities,
@@ -18,7 +19,11 @@ import {
 } from "@plurnk/plurnk-contracts";
 import Meta, { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
-import { validateAttributionHeadersFromEnv, validateProviderDeclarationsFromEnv } from "@plurnk/plurnk-providers";
+import {
+    providerEgressPolicyFromEnv,
+    validateAttributionHeadersFromEnv,
+    validateProviderDeclarationsFromEnv,
+} from "@plurnk/plurnk-providers";
 import { validateConfiguration as validateSchedule } from "@plurnk/plurnk-schedule";
 import ConfigPolicy from "../config/ConfigPolicy.ts";
 import type { Db } from "../sql/Db.ts";
@@ -101,6 +106,7 @@ export const validateDaemonConfiguration = (): void => {
     NotificationsEndpoint.heartbeatMs();
     NotificationsEndpoint.bufferSize();
     validateIdleConfiguration();
+    providerEgressPolicyFromEnv(process.env, "daemon");
     validateAttributionHeadersFromEnv(process.env);
     validateProviderCredentials(process.env);
 };
@@ -140,6 +146,7 @@ export const captureReloadableConfiguration = (
         agentRootScopes();
         serviceMembers();
     });
+    configuration.captureSync("provider-egress", () => providerEgressPolicyFromEnv(process.env, "daemon"));
     configuration.captureSync("provider-attribution", () => validateAttributionHeadersFromEnv(process.env));
     configuration.captureSync("provider-credentials", () => validateProviderCredentials(process.env));
 };
@@ -163,6 +170,7 @@ export const captureStartupConfiguration = async (
         NotificationsEndpoint.excerptChars();
     });
     await configuration.capture("idle-hibernation", () => validateIdleConfiguration());
+    await configuration.capture("provider-egress", () => providerEgressPolicyFromEnv(process.env, "daemon"));
     await configuration.capture("provider-attribution", () => validateAttributionHeadersFromEnv(process.env));
     await configuration.capture("storage", () => StorageAccounting.validateConfiguration());
     await configuration.capture("workspace-files", () => WorkspaceFiles.validateConfiguration());
@@ -205,6 +213,18 @@ export const computeDaemonPolicy = (
     } catch (cause) {
         if (!(cause instanceof ConfigurationError)) throw cause;
     }
+    let providers: ApplicationProvidersPolicy | undefined;
+    try {
+        const egress = providerEgressPolicyFromEnv(process.env, "daemon");
+        providers = {
+            publicOnly: egress.publicOnly,
+            httpsOnly: egress.httpsOnly,
+            ...(egress.hosts !== undefined ? { hosts: [...egress.hosts] } : {}),
+        };
+    } catch (cause) {
+        if (!(cause instanceof ConfigurationError)) throw cause;
+        providers = { publicOnly: true, httpsOnly: true, hosts: [] };
+    }
     const rawMcp = functionality.policy("mcp");
     let mcp: ApplicationMcpPolicy | undefined;
     if (
@@ -217,7 +237,7 @@ export const computeDaemonPolicy = (
         mcp = {
             workspaceTransports: [...rawMcp.workspaceTransports],
             publicOnly: rawMcp.publicOnly,
-            ...(rawMcp.httpsOnly === true ? { httpsOnly: true } : {}),
+            ...(typeof rawMcp.httpsOnly === "boolean" ? { httpsOnly: rawMcp.httpsOnly } : {}),
             ...(Array.isArray(rawMcp.hosts) && rawMcp.hosts.every((h): h is string => typeof h === "string")
                 ? { hosts: [...rawMcp.hosts] }
                 : {}),
@@ -235,6 +255,10 @@ export const computeDaemonPolicy = (
         skills = {
             workspaceSources: [...rawSkills.workspaceSources],
             publicOnly: rawSkills.publicOnly,
+            ...(typeof rawSkills.httpsOnly === "boolean" ? { httpsOnly: rawSkills.httpsOnly } : {}),
+            ...(Array.isArray(rawSkills.hosts) && rawSkills.hosts.every((h): h is string => typeof h === "string")
+                ? { hosts: [...rawSkills.hosts] }
+                : {}),
         };
     }
     const rawSchedule = functionality.policy("schedule");
@@ -256,6 +280,7 @@ export const computeDaemonPolicy = (
         families: functionality.families(),
         familyScopes: functionality.familyScopes(),
         config: configService.policy(),
+        ...(providers === undefined ? {} : { providers }),
         ...(mcp === undefined ? {} : { mcp }),
         ...(skills === undefined ? {} : { skills }),
         ...(schedule === undefined ? {} : { schedule }),

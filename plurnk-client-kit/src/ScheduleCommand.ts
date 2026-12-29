@@ -57,6 +57,8 @@ export const SCHEDULE_ADD_FLAGS: readonly { readonly value: string; readonly des
     { value: "--persona", description: "Optional persona for auto-created session" },
     { value: "--catchup", description: "Fire missed window once on daemon wake" },
     { value: "--no-catchup", description: "Skip missed occurrences after downtime" },
+    { value: "--opt-in", description: "Define in opt-in posture without arming automatically" },
+    { value: "--active", description: "Define in active posture" },
 ]);
 
 class FamilyCommandUsageError extends Error {
@@ -352,17 +354,27 @@ export const parseScheduleFamilyArgs = (
         };
     }
 
-    if (sub === "enable" || sub === "disable" || sub === "remove") {
-        const alias = (rest[0] ?? "").trim();
+    if (sub === "enable" || sub === "disable" || sub === "opt-in" || sub === "remove") {
+        let optInFlag = sub === "opt-in";
+        const pos: string[] = [];
+        for (const tok of rest) {
+            if (tok === "--opt-in" && sub === "disable") {
+                optInFlag = true;
+            } else {
+                pos.push(tok);
+            }
+        }
+        const alias = (pos[0] ?? "").trim();
         if (alias.length === 0) {
             throw usageError("Missing schedule alias", `usage: /schedule ${sub} <alias>`);
         }
+        const effectiveVerb = sub === "opt-in" ? "disable" : sub;
         return {
             scopePrefix,
-            sub,
+            sub: effectiveVerb,
             rest,
-            actionName: `${scopePrefix}.schedule.${sub}`,
-            params: { alias },
+            actionName: `${scopePrefix}.schedule.${effectiveVerb}`,
+            params: optInFlag ? { alias, posture: "opt-in" } : { alias },
         };
     }
 
@@ -418,6 +430,7 @@ export const parseScheduleFamilyArgs = (
         let assigneeFlag: string | undefined;
         let stickyFlag: boolean | undefined;
         let ephemeralFlag: boolean | undefined;
+        let postureFlag: "active" | "opt-in" | undefined;
         const onValues: string[] = [];
         const steps: Array<{ server: string; tool: string; arguments?: Record<string, unknown>; aside?: string }> = [];
         const posArgs: string[] = [];
@@ -535,6 +548,12 @@ export const parseScheduleFamilyArgs = (
                 ephemeralFlag = true;
             } else if (tok === "--no-ephemeral") {
                 ephemeralFlag = false;
+            } else if (tok === "--opt-in" || tok === "--active") {
+                const nextPosture = tok === "--opt-in" ? "opt-in" : "active";
+                if (postureFlag !== undefined && postureFlag !== nextPosture) {
+                    throw usageError("Conflicting posture flags", "Cannot combine --opt-in and --active.");
+                }
+                postureFlag = nextPosture;
             } else if (tok === "--on") {
                 onValues.push(requireFlagValue("--on", rest[i + 1]));
                 i += 1;
@@ -567,6 +586,7 @@ export const parseScheduleFamilyArgs = (
             ...(assigneeFlag !== undefined && assigneeFlag.trim().length > 0 ? { assignee: normalizeActorOrSessionUri(assigneeFlag) } : {}),
             ...(stickyFlag !== undefined ? { sticky: stickyFlag } : {}),
             ...(ephemeralFlag !== undefined ? { ephemeral: ephemeralFlag } : {}),
+            ...(postureFlag !== undefined ? { posture: postureFlag } : {}),
             ...(onValues.length > 0 ? { on: parseOnValue(onValues) } : {}),
         };
 
@@ -598,8 +618,9 @@ export const parseScheduleFamilyArgs = (
             };
         }
 
+        const isDeclarativeField = (k: string): boolean => k !== "on" && k !== "ephemeral" && k !== "posture";
         const hasDeclarativeTask =
-            Object.keys(declarativeExtras).some((k) => k !== "on" && k !== "ephemeral")
+            Object.keys(declarativeExtras).some(isDeclarativeField)
             && targetFlag === undefined
             && promptFlag === undefined
             && posArgs.length <= 2;
@@ -729,6 +750,7 @@ export const formatScheduleRows = (result: Readonly<Record<string, unknown>>): s
         }
         const alias = typeof rawItem.alias === "string" ? rawItem.alias : "";
         const state = typeof rawItem.state === "string" ? rawItem.state : "active";
+        const displayState = state === "disabled" && rawItem.posture === "opt-in" ? "opt-in" : state;
         const def = isRecord(rawItem.definition) ? rawItem.definition : {};
         const detail = isRecord(rawItem.detail) ? rawItem.detail : {};
         const isMacro = Array.isArray(def.run) || detail.kind === "run";
@@ -756,7 +778,7 @@ export const formatScheduleRows = (result: Readonly<Record<string, unknown>>): s
         const problemNote = probHead.length > 0 ? `— ${probHead}${distinctDiag}` : "";
         const prov = isRecord(rawItem.provenance) ? rawItem.provenance : {};
         const source = typeof prov.source === "string" && prov.source.length > 0 ? `source=${prov.source}` : "";
-        const parts = [alias, state, kindLabel, statusLabel, ruleSummary, actionSummary, problemNote, source]
+        const parts = [alias, displayState, kindLabel, statusLabel, ruleSummary, actionSummary, problemNote, source]
             .filter((p) => p.length > 0);
         lines.push(parts.join("  "));
     }
@@ -770,6 +792,7 @@ export const formatScheduleRows = (result: Readonly<Record<string, unknown>>): s
 export const formatScheduleInspect = (entry: Readonly<Record<string, unknown>>): string => {
     const alias = typeof entry.alias === "string" ? entry.alias : "";
     const state = typeof entry.state === "string" ? entry.state : "active";
+    const displayState = state === "disabled" && entry.posture === "opt-in" ? "opt-in" : state;
     const origin = typeof entry.origin === "string" ? entry.origin : "workspace";
     const def = isRecord(entry.definition) ? entry.definition : {};
     const detail = isRecord(entry.detail) ? entry.detail : {};
@@ -783,7 +806,7 @@ export const formatScheduleInspect = (entry: Readonly<Record<string, unknown>>):
     const lines: string[] = [
         `alias:     ${alias}`,
         `kind:      ${isMacro ? "macro (run)" : isPrompt ? "prompt" : "task"}`,
-        `state:     ${state} (status=${status}, origin=${origin})`,
+        `state:     ${displayState} (status=${status}, origin=${origin})`,
         `rule:      ${rule.replace(/\r?\n/gu, " / ")}${ruleText}`,
     ];
     if (typeof def.title === "string" && def.title.length > 0) {

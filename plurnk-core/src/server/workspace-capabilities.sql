@@ -89,6 +89,17 @@ DELETE FROM session_module_state
 WHERE session_id = $session_id
   AND namespace_owner = $namespace_owner;
 
+-- PREP: workspace_active_session_selections
+SELECT s.id AS session_id,
+       s.persona AS persona,
+       sms.state AS module_state
+FROM sessions s
+LEFT JOIN session_module_state sms
+  ON sms.session_id = s.id AND sms.namespace_owner = $namespace_owner
+WHERE s.workspace_id = $workspace_id
+  AND s.origin = 'model'
+  AND s.archived_at IS NULL;
+
 -- INIT: sessions_inherit_module_state
 -- {§functionality-coordinator} — a Session created with a parent (work and fork alike) starts with a copy
 -- of the parent's session-scoped state, taken at creation: the child owns its copy, and neither

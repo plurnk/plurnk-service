@@ -44,7 +44,7 @@ import DataStatementRunner from "./DataStatementRunner.ts";
 import ResourceBindings from "../schemes/ResourceBindings.ts";
 import type EditSequence from "../schemes/EditSequence.ts";
 import EntryRepresentation from "../schemes/EntryRepresentation.ts";
-import DispatchAdmission, { type StorageAdmissionCheck } from "./DispatchAdmission.ts";
+import DispatchAdmission, { type SessionFamilySelectionResolver, type StorageAdmissionCheck } from "./DispatchAdmission.ts";
 import TurnSourceWriter from "../packet/TurnSourceWriter.ts";
 import { detectWaitDeadlock, pendingCompletionEvidence, respondToMessage } from "../session/MessageResponseAndPending.ts";
 import { normalizeModelStatements } from "./StatementNormalization.ts";
@@ -196,7 +196,7 @@ export default class Dispatcher {
     readonly #beforeWorkspaceOperation: ((workspaceId: number) => Promise<(() => void) | void>) | undefined;
     readonly #afterWorkspaceExec: ((workspaceId: number) => Promise<void>) | undefined;
 
-    constructor({ db, lifecycle, schemes, mimetypes, weigh, notices, proposals, interactions, executors, loopSignal, settleDerivations, notify, liveSubscriptions, entryAddresses, checkStorageAdmission, noteStorageDeletion, beforeWorkspaceOperation, afterWorkspaceExec }: {
+    constructor({ db, lifecycle, schemes, mimetypes, weigh, notices, proposals, interactions, executors, loopSignal, settleDerivations, notify, liveSubscriptions, entryAddresses, checkStorageAdmission, noteStorageDeletion, beforeWorkspaceOperation, afterWorkspaceExec, resolveSessionFamilySelection }: {
         db: Db;
         lifecycle: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -215,6 +215,7 @@ export default class Dispatcher {
         noteStorageDeletion?: (args: { readonly workspaceId: number }) => Promise<void>;
         beforeWorkspaceOperation?: (workspaceId: number) => Promise<(() => void) | void>;
         afterWorkspaceExec?: (workspaceId: number) => Promise<void>;
+        resolveSessionFamilySelection?: SessionFamilySelectionResolver;
     }) {
         this.#db = db;
         this.#schemes = schemes;
@@ -238,6 +239,7 @@ export default class Dispatcher {
             schemes,
             executors,
             ...(checkStorageAdmission === undefined ? {} : { checkStorageAdmission }),
+            ...(resolveSessionFamilySelection === undefined ? {} : { resolveSessionFamilySelection }),
             failure: Dispatcher.#failure,
         });
         this.#dataRun = new DataStatementRunner({

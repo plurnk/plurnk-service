@@ -10,11 +10,13 @@ export const LIST_STATES = Object.freeze([
     "authorization-required",
 ] as const);
 
+export const LIST_POSTURES = Object.freeze(["opt-in"] as const);
 export const LIST_ORIGINS = Object.freeze(["host", "service", "workspace", "session"] as const);
 
 export const FAMILY_LIST_FLAGS: readonly { readonly value: string; readonly description: string }[] = Object.freeze([
     { value: "--query", description: "Filter definitions by substring" },
     { value: "--state", description: "Filter by state (active, disabled, dormant, unavailable, authorization-required)" },
+    { value: "--posture", description: "Filter by posture (opt-in)" },
     { value: "--origin", description: "Filter by origin (host, service, workspace, session)" },
     { value: "--offset", description: "Skip the first N matching definitions" },
     { value: "--limit", description: "Maximum definitions per page (1..100)" },
@@ -116,6 +118,7 @@ const parseIntegerOption = (flag: string, raw: string, min: number, max: number)
 export const parseFamilyListArgs = (rest: readonly string[]): Record<string, unknown> => {
     let queryFlag: string | undefined;
     let stateFlag: string | undefined;
+    let postureFlag: string | undefined;
     let originFlag: string | undefined;
     let offsetFlag: number | undefined;
     let limitFlag: number | undefined;
@@ -133,6 +136,11 @@ export const parseFamilyListArgs = (rest: readonly string[]): Record<string, unk
             i += 1;
         } else if (tok.startsWith("--state=")) {
             stateFlag = tok.slice("--state=".length);
+        } else if (tok === "--posture") {
+            postureFlag = requireValue("--posture", rest[i + 1]);
+            i += 1;
+        } else if (tok.startsWith("--posture=")) {
+            postureFlag = tok.slice("--posture=".length);
         } else if (tok === "--origin") {
             originFlag = requireValue("--origin", rest[i + 1]);
             i += 1;
@@ -156,6 +164,9 @@ export const parseFamilyListArgs = (rest: readonly string[]): Record<string, unk
     if (stateFlag !== undefined && !(LIST_STATES as readonly string[]).includes(stateFlag)) {
         throw usageError("Invalid --state", `--state must be one of: ${LIST_STATES.join(", ")}.`);
     }
+    if (postureFlag !== undefined && !(LIST_POSTURES as readonly string[]).includes(postureFlag)) {
+        throw usageError("Invalid --posture", `--posture must be one of: ${LIST_POSTURES.join(", ")}.`);
+    }
     if (originFlag !== undefined && !(LIST_ORIGINS as readonly string[]).includes(originFlag)) {
         throw usageError("Invalid --origin", `--origin must be one of: ${LIST_ORIGINS.join(", ")}.`);
     }
@@ -163,6 +174,7 @@ export const parseFamilyListArgs = (rest: readonly string[]): Record<string, unk
     return {
         ...(resolvedQuery !== undefined && resolvedQuery.length > 0 ? { query: resolvedQuery } : {}),
         ...(stateFlag !== undefined ? { state: stateFlag } : {}),
+        ...(postureFlag !== undefined ? { posture: postureFlag } : {}),
         ...(originFlag !== undefined ? { origin: originFlag } : {}),
         ...(offsetFlag !== undefined ? { offset: offsetFlag } : {}),
         ...(limitFlag !== undefined ? { limit: limitFlag } : {}),

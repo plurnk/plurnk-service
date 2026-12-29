@@ -298,6 +298,21 @@ export default class SkillSource {
         return null;
     }
 
+    // Lexical candidate identity for a Git or archive source without touching disk or network,
+    // allowing retained shared snapshots to resolve even after a local archive input is deleted.
+    static fetchedCandidate(
+        source: string,
+        context: { readonly projectRoot: string | null; readonly home: string },
+    ): Exclude<LocatedSource, { readonly kind: "mcp" | "folder" | "skill-file" }> | null {
+        if (SkillSource.mcp(source) !== null) return null;
+        const remote = SkillSource.remote(source);
+        if (remote !== null) return remote;
+        const expanded = source === "~" || source.startsWith("~/") ? join(context.home, source.slice(1)) : source;
+        if (!isAbsolute(expanded) && context.projectRoot === null) return null;
+        const location = resolve(context.projectRoot ?? "/", expanded);
+        return ARCHIVE.test(location) ? { kind: "archive", location } : null;
+    }
+
     // Reads a source's form without fetching it. A relative path is the project's.
     static async locate(source: string, context: { readonly projectRoot: string | null; readonly home: string }): Promise<LocatedSource> {
         const mcp = SkillSource.mcp(source);

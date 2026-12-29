@@ -1,5 +1,6 @@
 // {§host-resource-cache} Rebuildable, host-shared, read-only SQLite cache (`host.db`) for immutable
-// host-owned read-only projections (`skill://plurnk/**`) and their prebuilt FTS5 + symbol indexes (#1712).
+// host-owned read-only projections (`skill://plurnk/**` and host-configured local `PLURNK_SKILLS_<alias>`)
+// and their prebuilt FTS5 + symbol indexes (#1712, #1840).
 // Modeled on `$XDG_CACHE_HOME/plurnk/models.db`: built lazily via temp file + atomic rename, opened
 // read-only by all tenants on the host, and excluded from tenant storage quotas.
 
@@ -19,10 +20,12 @@ import {
     type MimeSymbol,
     type Mimetypes,
 } from "@plurnk/plurnk-mimetypes/runtime";
-import { errnoCode, type FindStatement } from "@plurnk/plurnk-contracts";
+import { errnoCode, isRecord, type FindStatement } from "@plurnk/plurnk-contracts";
 import type { ByteSource, MatchEvidence, ProblemDetails, ResourceTree } from "@plurnk/plurnk-schemes";
+import { loadHostLocalSkillTrees } from "@plurnk/plurnk-skills";
 import Paths from "../Paths.ts";
 import { Knob } from "@plurnk/plurnk-meta";
+import PlurnkSkill from "../teaching/PlurnkSkill.ts";
 import { contentHash } from "../sql/content-hash.ts";
 import { contentWeight } from "../sql/content-weight.ts";
 import FileMaterialization from "../schemes/file-materialization.ts";
@@ -36,7 +39,7 @@ import EntryManifest from "../schemes/_entry-manifest.ts";
 import { sizeExclusion } from "../content/_search-exclusion.ts";
 import { pathFolderSummaries, pathScopeMatches, type PathScope } from "../schemes/_path-scope.ts";
 
-const HOST_CACHE_SCHEMA_VERSION = "1";
+const HOST_CACHE_SCHEMA_VERSION = "2";
 const WRITE_SQL_DIR = join(Paths.hostCacheSql, "write");
 const READ_SQL_DIR = join(Paths.hostCacheSql, "read");
 
@@ -76,6 +79,7 @@ type GraphRow = {
 
 type HostCacheReadHandle = {
     readonly host_get_meta: SyncGet<{ value: string }>;
+    readonly host_count_resources: SyncGet<{ count: number }>;
     readonly host_list_catalog: SyncAll<CatalogRow>;
     readonly host_get_resource: SyncGet<ResourceRow>;
     readonly host_fts_rank_candidates: SyncAll<FtsRow>;
@@ -101,6 +105,43 @@ type HostCacheWriteHandle = {
 export interface FingerprintableResourceTree extends ResourceTree {
     fingerprint(): Promise<string>;
 }
+
+export interface HostCachedTreeDescriptor {
+    readonly tree: FingerprintableResourceTree;
+    readonly canonicalPath?: string;
+}
+
+export type HostCachedTreeInput = FingerprintableResourceTree | HostCachedTreeDescriptor;
+
+const normalizeTreeDescriptor = (entry: HostCachedTreeInput): HostCachedTreeDescriptor => {
+    if ("tree" in entry && typeof entry.tree === "object" && entry.tree !== null && "fingerprint" in entry.tree) {
+        return entry;
+    }
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- discriminated above against HostCachedTreeDescriptor
+    const tree = entry as FingerprintableResourceTree;
+    const directory = isRecord(tree) && typeof tree.directory === "string" ? tree.directory : undefined;
+    return directory === undefined ? { tree } : { tree, canonicalPath: directory };
+};
+
+// {§host-resource-cache} {§skills-module} — built-in `skill://plurnk/**` plus all active and opt-in
+// host-configured local `PLURNK_SKILLS_<alias>` trees.
+export const loadDefaultHostSkillTrees = async (
+    nodeModulesPath: string,
+    env: NodeJS.ProcessEnv = process.env,
+): Promise<ReadonlyMap<string, HostCachedTreeDescriptor>> => {
+    const [plurnkTree, localTrees] = await Promise.all([
+        PlurnkSkill.load(nodeModulesPath),
+        loadHostLocalSkillTrees(env),
+    ]);
+    const out = new Map<string, HostCachedTreeDescriptor>([
+        ["plurnk", { tree: plurnkTree }],
+    ]);
+    for (const [alias, entry] of [...localTrees.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
+        if (alias === "plurnk") continue;
+        out.set(alias, { tree: entry.tree, canonicalPath: entry.canonicalPath });
+    }
+    return out;
+};
 
 export interface HostCacheWarmResult {
     readonly dbPath: string;
@@ -128,26 +169,90 @@ export default class HostResourceCache {
     static readonly #inFlightBuilds = new Map<string, Promise<void>>();
 
     readonly #dbPath: string;
-    readonly #loadTree: () => Promise<FingerprintableResourceTree>;
+    readonly #loadTrees: () => Promise<ReadonlyMap<string, HostCachedTreeDescriptor>>;
     readonly #mimetypes: Mimetypes;
     readonly #weigh: (text: string) => number;
+    readonly #canonicalPaths = new Map<string, string>();
+    readonly #treeInstances = new Map<string, FingerprintableResourceTree>();
+    readonly #knownAuthorities = new Set<string>(["plurnk"]);
     #handle: { readonly fingerprint: string; readonly db: HostCacheReadHandle } | null = null;
     #closed = false;
 
     constructor(options: {
         readonly dbPath: string;
-        readonly loadTree: () => Promise<FingerprintableResourceTree>;
+        readonly loadTree?: () => Promise<FingerprintableResourceTree>;
+        readonly loadTrees?: () => Promise<ReadonlyMap<string, HostCachedTreeInput>>;
         readonly mimetypes: Mimetypes;
         readonly weigh?: (text: string) => number;
     }) {
+        const { loadTrees, loadTree } = options;
+        if (loadTrees === undefined && loadTree === undefined) {
+            throw new TypeError("HostResourceCache requires loadTrees or loadTree.");
+        }
         this.#dbPath = options.dbPath;
-        this.#loadTree = options.loadTree;
+        this.#loadTrees = loadTrees !== undefined
+            ? async () => {
+                const raw = await loadTrees();
+                const out = new Map<string, HostCachedTreeDescriptor>();
+                for (const [authority, item] of [...raw.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
+                    out.set(authority, normalizeTreeDescriptor(item));
+                }
+                return out;
+            }
+            : async () => new Map([["plurnk", normalizeTreeDescriptor(await loadTree!())]]);
         this.#mimetypes = options.mimetypes;
         this.#weigh = options.weigh ?? contentWeight;
     }
 
     get dbPath(): string {
         return this.#dbPath;
+    }
+
+    authorities(): readonly string[] {
+        return [...this.#knownAuthorities].toSorted();
+    }
+
+    matchesTree(authority: string, tree: unknown): boolean {
+        if (authority === "plurnk" && tree instanceof PlurnkSkill) return true;
+        if (this.#treeInstances.get(authority) === tree) return true;
+        const expectedPath = this.#canonicalPaths.get(authority);
+        return (
+            expectedPath !== undefined
+            && isRecord(tree)
+            && typeof tree.directory === "string"
+            && tree.directory === expectedPath
+        );
+    }
+
+    #recordDescriptors(trees: ReadonlyMap<string, HostCachedTreeDescriptor>): void {
+        this.#canonicalPaths.clear();
+        this.#treeInstances.clear();
+        this.#knownAuthorities.clear();
+        this.#knownAuthorities.add("plurnk");
+        for (const [authority, descriptor] of trees) {
+            this.#knownAuthorities.add(authority);
+            this.#treeInstances.set(authority, descriptor.tree);
+            if (descriptor.canonicalPath !== undefined) {
+                this.#canonicalPaths.set(authority, descriptor.canonicalPath);
+            }
+        }
+    }
+
+    async refreshSources(): Promise<readonly string[]> {
+        if (this.#closed) return this.authorities();
+        const trees = await this.#loadTrees();
+        this.#recordDescriptors(trees);
+        if (this.#handle !== null) {
+            const fingerprint = await this.#expectedFingerprint(trees);
+            if (this.#handle.fingerprint !== fingerprint) {
+                try {
+                    this.#handle.db.close();
+                } finally {
+                    this.#handle = null;
+                }
+            }
+        }
+        return this.authorities();
     }
 
     close(): void {
@@ -161,14 +266,17 @@ export default class HostResourceCache {
         }
     }
 
-    async #expectedFingerprint(tree: FingerprintableResourceTree): Promise<string> {
-        const [treeHash, relativePaths] = await Promise.all([tree.fingerprint(), tree.list()]);
+    async #expectedFingerprint(trees: ReadonlyMap<string, HostCachedTreeDescriptor>): Promise<string> {
         const digest = createHash("sha256");
-        digest.update(`schema:${HOST_CACHE_SCHEMA_VERSION}\0tree:${treeHash}\0`);
+        digest.update(`schema:${HOST_CACHE_SCHEMA_VERSION}\0`);
         const mimetypes = new Set<string>(["text/plain"]);
-        for (const rel of relativePaths) {
-            const detected = await this.#mimetypes.detect({ path: `/${rel}` });
-            if (detected !== null) mimetypes.add(detected);
+        for (const [authority, { tree }] of [...trees.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
+            const [treeHash, relativePaths] = await Promise.all([tree.fingerprint(), tree.list()]);
+            digest.update(`authority:${authority}\0tree:${treeHash}\0`);
+            for (const rel of relativePaths) {
+                const detected = await this.#mimetypes.detect({ path: `/${rel}` });
+                if (detected !== null) mimetypes.add(detected);
+            }
         }
         for (const mime of [...mimetypes].toSorted()) {
             digest.update(`${mime}:${await this.#mimetypes.projectionIdentity(mime)}\0`);
@@ -196,7 +304,7 @@ export default class HostResourceCache {
 
     async warm(): Promise<HostCacheWarmResult> {
         const { db, fingerprint, rebuilt } = await this.#ensureReaderWithMeta();
-        const resources = db.host_list_catalog.all({}).length;
+        const resources = db.host_count_resources.get({})?.count ?? 0;
         const { size: bytes } = await stat(this.#dbPath);
         return {
             dbPath: this.#dbPath,
@@ -216,8 +324,9 @@ export default class HostResourceCache {
         if (this.#handle !== null) {
             return { db: this.#handle.db, fingerprint: this.#handle.fingerprint, rebuilt: false };
         }
-        const tree = await this.#loadTree();
-        const fingerprint = await this.#expectedFingerprint(tree);
+        const trees = await this.#loadTrees();
+        this.#recordDescriptors(trees);
+        const fingerprint = await this.#expectedFingerprint(trees);
 
         const existing = HostResourceCache.#readValidatedHandle(this.#dbPath, fingerprint);
         if (existing !== null) {
@@ -228,7 +337,7 @@ export default class HostResourceCache {
         const buildKey = `${this.#dbPath}\0${fingerprint}`;
         let build = HostResourceCache.#inFlightBuilds.get(buildKey);
         if (build === undefined) {
-            build = this.#buildAtomically(tree, fingerprint).finally(() => {
+            build = this.#buildAtomically(trees, fingerprint).finally(() => {
                 if (HostResourceCache.#inFlightBuilds.get(buildKey) === build) {
                     HostResourceCache.#inFlightBuilds.delete(buildKey);
                 }
@@ -283,7 +392,7 @@ export default class HostResourceCache {
         throw cause;
     }
 
-    async #buildAtomically(tree: FingerprintableResourceTree, fingerprint: string): Promise<void> {
+    async #buildAtomically(trees: ReadonlyMap<string, HostCachedTreeDescriptor>, fingerprint: string): Promise<void> {
         const dir = dirname(this.#dbPath);
         try {
             await mkdir(dir, { recursive: true });
@@ -322,7 +431,7 @@ export default class HostResourceCache {
                 return;
             }
             try {
-                await this.#writeAndPublish(dir, tree, fingerprint);
+                await this.#writeAndPublish(dir, trees, fingerprint);
             } catch (cause) {
                 this.#rethrowWriteError(cause, fingerprint);
             }
@@ -384,10 +493,11 @@ export default class HostResourceCache {
         }
     }
 
-    async #writeAndPublish(dir: string, tree: FingerprintableResourceTree, fingerprint: string): Promise<void> {
+    async #writeAndPublish(dir: string, trees: ReadonlyMap<string, HostCachedTreeDescriptor>, fingerprint: string): Promise<void> {
         const tmpPath = join(dir, `.host-${process.pid}-${randomUUID()}.tmp.db`);
 
         type PreparedResource = {
+            readonly authority: string;
             readonly pathname: string;
             readonly mimetype: string;
             readonly sourceMimetype: string;
@@ -401,7 +511,13 @@ export default class HostResourceCache {
             readonly references: readonly MimeRef[];
         };
 
-        const relativePaths = await tree.list();
+        const workItems: Array<{ readonly authority: string; readonly rel: string; readonly tree: FingerprintableResourceTree }> = [];
+        for (const [authority, { tree }] of [...trees.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
+            const relativePaths = await tree.list();
+            for (const rel of relativePaths) {
+                workItems.push({ authority, rel, tree });
+            }
+        }
         const concurrency = Math.max(2, Math.min(8, Math.floor(Math.sqrt(availableParallelism()))));
         const prepared: PreparedResource[] = [];
         let cursor = 0;
@@ -410,8 +526,8 @@ export default class HostResourceCache {
             for (;;) {
                 const index = cursor;
                 cursor += 1;
-                if (index >= relativePaths.length) return;
-                const rel = relativePaths[index];
+                if (index >= workItems.length) return;
+                const { authority, rel, tree } = workItems[index];
                 const pathname = `/${rel}`;
                 const source = tree.resource(rel);
                 const size = await source.size();
@@ -453,8 +569,9 @@ export default class HostResourceCache {
                         if (!(cause instanceof MimetypeDerivationError) && !isMimetypeInputError(cause)) throw cause;
                     }
                 }
-                const hash = contentHash(`${pathname}\0${mimetype}\0${content}`);
+                const hash = contentHash(`${authority}\0${pathname}\0${mimetype}\0${content}`);
                 prepared.push({
+                    authority,
                     pathname,
                     mimetype,
                     sourceMimetype,
@@ -470,8 +587,11 @@ export default class HostResourceCache {
             }
         };
 
-        await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, relativePaths.length)) }, () => worker()));
-        prepared.sort((left, right) => (left.pathname < right.pathname ? -1 : left.pathname > right.pathname ? 1 : 0));
+        await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, workItems.length)) }, () => worker()));
+        prepared.sort((left, right) => {
+            if (left.authority !== right.authority) return left.authority < right.authority ? -1 : 1;
+            return left.pathname < right.pathname ? -1 : left.pathname > right.pathname ? 1 : 0;
+        });
 
         let writer: HostCacheWriteHandle | null = null;
         try {
@@ -482,6 +602,7 @@ export default class HostResourceCache {
                 writer.host_put_meta.run({ key: "fingerprint", value: fingerprint });
                 for (const item of prepared) {
                     const row = writer.host_put_resource.get({
+                        authority: item.authority,
                         pathname: item.pathname,
                         mimetype: item.mimetype,
                         source_mimetype: item.sourceMimetype,
@@ -491,7 +612,7 @@ export default class HostResourceCache {
                         summary: item.summary,
                         deep_hash: item.deepHash,
                     });
-                    if (row === undefined) throw new Error(`HostResourceCache failed to insert ${item.pathname}`);
+                    if (row === undefined) throw new Error(`HostResourceCache failed to insert ${item.authority}${item.pathname}`);
                     if (item.indexText) {
                         writer.host_index_fts.run({ resource_id: row.id, content: item.content });
                     }
@@ -531,14 +652,14 @@ export default class HostResourceCache {
         }
     }
 
-    async has(pathname: string): Promise<boolean> {
+    async has(pathname: string, authority = "plurnk"): Promise<boolean> {
         const reader = await this.#ensureReader();
-        return reader.host_get_resource.get({ pathname }) !== undefined;
+        return reader.host_get_resource.get({ authority, pathname }) !== undefined;
     }
 
     async readEntry(pathname: string, scheme: string, authority: string): Promise<ReadEntryResult> {
         const reader = await this.#ensureReader();
-        const row = reader.host_get_resource.get({ pathname });
+        const row = reader.host_get_resource.get({ authority, pathname });
         if (row === undefined) {
             const target = `${scheme}://${authority}${pathname}`;
             return {
@@ -572,7 +693,7 @@ export default class HostResourceCache {
     > {
         const { statement, scheme, authority, scope, inScope } = options;
         const reader = await this.#ensureReader();
-        const allCatalog = reader.host_list_catalog.all({});
+        const allCatalog = reader.host_list_catalog.all({ authority });
         const scopedRows = allCatalog.filter((row) => inScope(row.pathname));
         const directRows = scopedRows.filter((row) => pathScopeMatches(scope, row.pathname));
         const byPathname = new Map(scopedRows.map((row) => [row.pathname, row] as const));
@@ -626,6 +747,7 @@ export default class HostResourceCache {
                 let rows: FtsRow[];
                 try {
                     rows = reader.host_fts_rank_candidates.all({
+                        authority,
                         pathnames: JSON.stringify(directPathnames),
                         query: EntryFts.nativeQuery(query),
                         open,
@@ -669,6 +791,7 @@ export default class HostResourceCache {
             }
             const [, direction, name] = parsed;
             const rows = reader.host_graph_match_candidates.all({
+                authority,
                 pathnames: JSON.stringify(directPathnames),
                 direction,
                 name,
@@ -688,7 +811,7 @@ export default class HostResourceCache {
         } else {
             const textCandidates: Array<{ key: string; content: string; mimetype: string }> = [];
             for (const pathname of directPathnames) {
-                const row = reader.host_get_resource.get({ pathname });
+                const row = reader.host_get_resource.get({ authority, pathname });
                 if (row !== undefined) {
                     textCandidates.push({ key: row.pathname, content: row.content, mimetype: row.mimetype });
                 }

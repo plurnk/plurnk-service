@@ -1,4 +1,4 @@
-import { TurnDisposition, isExecution, type ForkStatement, type ParsedPath, type PlurnkOp, type PlurnkStatement, type ProblemDetails, type WorkStatement } from "@plurnk/plurnk-contracts";
+import { HOST_EXEC_RUNTIMES, TurnDisposition, isExecution, type ForkStatement, type ParsedPath, type PlurnkOp, type PlurnkStatement, type ProblemDetails, type WorkStatement } from "@plurnk/plurnk-contracts";
 import type { Db } from "../sql/Db.ts";
 import type ExecutorRegistry from "../schemes/ExecutorRegistry.ts";
 import type SchemeRegistry from "../schemes/SchemeRegistry.ts";
@@ -26,6 +26,38 @@ const hasEffectForInvocation = (
     && "effectForInvocation" in executor
     && typeof executor.effectForInvocation === "function";
 
+export type SessionFamilySelectionResolver = (args: {
+    readonly family: "skills" | "mcp";
+    readonly workspaceId: number;
+    readonly sessionId: number;
+}) => Promise<ReadonlyMap<string, { readonly enabled: boolean; readonly posture?: "opt-in"; readonly disabledBy?: string }> | null>;
+
+const HOST_EXEC_SET: ReadonlySet<string> = new Set(HOST_EXEC_RUNTIMES);
+
+const mcpServerOfDocPath = (pathname: string): string | null => {
+    if (pathname === "/servers" || pathname.startsWith("/servers/")) return null;
+    const segments = pathname.split("/").filter((s) => s.length > 0);
+    if (segments.length === 0) return null;
+    const first = segments[0] ?? "";
+    const runtime = segments.length === 1
+        ? (first.endsWith(".md")
+            ? first.slice(0, -".md".length)
+            : first.endsWith(".json")
+                ? first.slice(0, -".json".length)
+                : null)
+        : first;
+    if (
+        runtime === null
+        || runtime.length === 0
+        || runtime === "plurnk"
+        || runtime === "AGENTS"
+        || runtime === "AGENTS.local"
+        || HOST_EXEC_SET.has(runtime)
+    ) {
+        return null;
+    }
+    return runtime;
+};
 // SPEC {§scheme-surface}: writer must be in target scheme's manifest.writableBy.
 // read/find are not gated — they read, never mutating an entry.
 const MUTATING_OPS: ReadonlySet<PlurnkOp> = new Set(["edit", "send", "copy", "move", "kill", "fork", "work"]);
@@ -47,6 +79,7 @@ export default class DispatchAdmission {
     readonly #schemes: SchemeRegistry;
     readonly #executors: () => ExecutorRegistry | undefined;
     readonly #checkStorageAdmission: StorageAdmissionCheck | undefined;
+    readonly #resolveSessionFamilySelection: SessionFamilySelectionResolver | undefined;
     readonly #failure: (code: string, status: number, detail: string, fields?: Readonly<Record<string, unknown>>, extensions?: Readonly<Record<string, unknown>>) => DispatchResult;
 
     constructor({
@@ -54,18 +87,21 @@ export default class DispatchAdmission {
         schemes,
         executors,
         checkStorageAdmission,
+        resolveSessionFamilySelection,
         failure,
     }: {
         db: Db;
         schemes: SchemeRegistry;
         executors: () => ExecutorRegistry | undefined;
         checkStorageAdmission?: StorageAdmissionCheck;
+        resolveSessionFamilySelection?: SessionFamilySelectionResolver;
         failure: (code: string, status: number, detail: string, fields?: Readonly<Record<string, unknown>>, extensions?: Readonly<Record<string, unknown>>) => DispatchResult;
     }) {
         this.#db = db;
         this.#schemes = schemes;
         this.#executors = executors;
         this.#checkStorageAdmission = checkStorageAdmission;
+        this.#resolveSessionFamilySelection = resolveSessionFamilySelection;
         this.#failure = failure;
     }
 
@@ -267,6 +303,8 @@ export default class DispatchAdmission {
             ctx,
         });
         if (capabilityDenial !== null) return capabilityDenial;
+        const sessionMcpDenial = await this.#admitSessionMcpSelection(statement, ctx);
+        if (sessionMcpDenial !== null) return sessionMcpDenial;
         if (isExecution(statement)) {
             const executors = this.#executors();
             const route = execRouteOf(statement);
@@ -376,19 +414,88 @@ export default class DispatchAdmission {
         return null;
     }
 
+    async #admitSessionMcpSelection(
+        statement: PlurnkStatement,
+        ctx: PlurnkSchemeContext,
+    ): Promise<DispatchResult | null> {
+        if (ctx.writer !== "model" || this.#resolveSessionFamilySelection === undefined || TurnDisposition.is(statement)) {
+            return null;
+        }
+        let targetServer: string | null = null;
+        if (isExecution(statement)) {
+            const { runtime } = execRouteOf(statement);
+            if (runtime !== "plurnk" && !HOST_EXEC_SET.has(runtime)) {
+                targetServer = runtime;
+            }
+        } else {
+            const checkPath = (target: ParsedPath | null): string | null => {
+                const scheme = schemeNameOf(target);
+                if (scheme === null || scheme === "plurnk" || HOST_EXEC_SET.has(scheme)) return null;
+                return this.#schemes.isRuntimeScheme(scheme, ctx.workspaceId) ? scheme : null;
+            };
+            if (statement.op === "copy" || statement.op === "move") {
+                targetServer = checkPath(statement.source.target) ?? checkPath(statement.destination.target);
+            } else if ("target" in statement) {
+                targetServer = checkPath(statement.target);
+            }
+        }
+        if (targetServer === null) return null;
+        const selection = await this.#resolveSessionFamilySelection({
+            family: "mcp",
+            workspaceId: ctx.workspaceId,
+            sessionId: ctx.sessionId,
+        });
+        if (selection === null) return null;
+        const item = selection.get(targetServer);
+        if (item === undefined || item.enabled) return null;
+        const unlocked = item.posture === "opt-in" || item.disabledBy === "persona" || item.disabledBy === "model";
+        return Results.failure(
+            "functionality",
+            "alias-disabled",
+            403,
+            `MCP server '${targetServer}' is not enabled in this session.`,
+            {},
+            {
+                family: "mcp",
+                alias: targetServer,
+                ...(item.posture === "opt-in" ? { posture: "opt-in" } : {}),
+                ...(item.disabledBy !== undefined ? { disabledBy: item.disabledBy } : {}),
+                ...(unlocked
+                    ? {
+                        recovery: `mcp({ server: "plurnk", tool: "mcp", aside: "...", arguments: { alias: ${JSON.stringify(targetServer)}, enabled: true, scope: "session" } })`,
+                    }
+                    : {}),
+                retryable: false,
+            },
+        );
+    }
+
     async referenceVisibility(ctx: PlurnkSchemeContext, scheme?: string): Promise<(pathname: string) => boolean> {
-        const [ownerVisibility, effective] = await Promise.all([
+        const [ownerVisibility, effective, mcpSelection] = await Promise.all([
             SessionOwners.referenceVisibility(this.#db, ctx.workspaceId, ctx.sessionId, this.#executors()),
             SessionCapabilities.resolveEffective(this.#db, ctx),
+            scheme === "mcp" && ctx.writer === "model" && this.#resolveSessionFamilySelection !== undefined
+                ? this.#resolveSessionFamilySelection({
+                    family: "mcp",
+                    workspaceId: ctx.workspaceId,
+                    sessionId: ctx.sessionId,
+                })
+                : Promise.resolve(null),
         ]);
-        if (effective.scope === null) return ownerVisibility;
+        const isMcpSessionVisible = (pathname: string): boolean => {
+            if (mcpSelection === null) return true;
+            const server = mcpServerOfDocPath(pathname);
+            return server === null || mcpSelection.get(server)?.enabled === true;
+        };
+        if (effective.scope === null && mcpSelection === null) return ownerVisibility;
         return (pathname: string) =>
-            ownerVisibility(pathname) &&
-            SessionCapabilities.isReferenceDocumentVisible(
+            ownerVisibility(pathname)
+            && isMcpSessionVisible(pathname)
+            && (effective.scope === null || SessionCapabilities.isReferenceDocumentVisible(
                 effective.scope,
                 pathname,
                 scheme,
-            );
+            ));
     }
 
     // Session control is FORK/WORK (grammar 0.74.55), not COPY — its body

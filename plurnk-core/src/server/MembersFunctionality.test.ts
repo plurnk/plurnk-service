@@ -18,16 +18,25 @@ test("{§tools-resource-materialization} a declaration is named by its glob and 
     assert.deepEqual(serviceMembers({ PLURNK_MEMBERS_ENABLED: "1" }), []);
     assert.equal(serviceMembers({ PLURNK_MEMBERS_ENABLED: "0", PLURNK_MEMBERS_docs: "docs/**" })[0].enabled, false);
     assert.equal(serviceMembers({ PLURNK_MEMBERS_ENABLED: "0", PLURNK_MEMBERS_docs: "docs/**", PLURNK_MEMBERS_docs_ENABLED: "1" })[0].enabled, true);
+    assert.deepEqual(serviceMembers({ PLURNK_MEMBERS_ENABLED: "1", PLURNK_MEMBERS_docs: "docs/**", PLURNK_MEMBERS_docs_ENABLED: "opt-in" }), [
+        {
+            alias: "docs/**",
+            definition: { glob: "docs/**", provenance: { kind: "host-configuration" } },
+            enabled: false,
+            posture: "opt-in",
+            provenance: { kind: "environment", source: "PLURNK_MEMBERS_docs" },
+        },
+    ]);
     assert.throws(() => serviceMembers({}), /PLURNK_MEMBERS_ENABLED is missing from the assembled environment floor/u);
 });
 
 test("{§tools-resource-materialization} invalid patterns, controls and a glob declared twice fail by name", () => {
     assert.deepEqual(serviceMembers({ PLURNK_MEMBERS_nope_ENABLED: "0", PLURNK_MEMBERS_ENABLED: "1" }), [], "controls for future definitions do not manufacture members");
-    assert.throws(() => serviceMembers({ PLURNK_MEMBERS_nope_ENABLED: "true", PLURNK_MEMBERS_ENABLED: "1" }), /PLURNK_MEMBERS_nope_ENABLED must be 0 or 1/u);
+    assert.throws(() => serviceMembers({ PLURNK_MEMBERS_nope_ENABLED: "true", PLURNK_MEMBERS_ENABLED: "1" }), /PLURNK_MEMBERS_nope_ENABLED must be one of 0, 1, opt-in/u);
     assert.throws(() => serviceMembers({ PLURNK_MEMBERS_docs: "  ", PLURNK_MEMBERS_ENABLED: "1" }), /PLURNK_MEMBERS_docs must contain a definition/u);
     assert.throws(() => serviceMembers({ PLURNK_MEMBERS_none: "!", PLURNK_MEMBERS_ENABLED: "1" }), /PLURNK_MEMBERS_none names no pattern/u);
-    assert.throws(() => serviceMembers({ PLURNK_MEMBERS_docs: "docs/**", PLURNK_MEMBERS_ENABLED: "[]" }), /PLURNK_MEMBERS_ENABLED must be 0 or 1/u);
-    assert.throws(() => serviceMembers({ PLURNK_MEMBERS_docs: "docs/**", PLURNK_MEMBERS_docs_ENABLED: "true", PLURNK_MEMBERS_ENABLED: "1" }), /PLURNK_MEMBERS_docs_ENABLED must be 0 or 1/u);
+    assert.throws(() => serviceMembers({ PLURNK_MEMBERS_docs: "docs/**", PLURNK_MEMBERS_ENABLED: "[]" }), /PLURNK_MEMBERS_ENABLED must be one of 0, 1, opt-in/u);
+    assert.throws(() => serviceMembers({ PLURNK_MEMBERS_docs: "docs/**", PLURNK_MEMBERS_docs_ENABLED: "true", PLURNK_MEMBERS_ENABLED: "1" }), /PLURNK_MEMBERS_docs_ENABLED must be one of 0, 1, opt-in/u);
     assert.throws(() => serviceMembers({ PLURNK_MEMBERS_docs: "docs/**", PLURNK_MEMBERS_guide: " docs/** ", PLURNK_MEMBERS_ENABLED: "1" }),
         /PLURNK_MEMBERS_guide repeats the definition 'docs\/\*\*' of PLURNK_MEMBERS_docs/u);
 });

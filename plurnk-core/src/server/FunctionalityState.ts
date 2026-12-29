@@ -26,6 +26,7 @@ interface DefinitionRecord {
     readonly origin: FunctionalityOrigin;
     readonly definition?: object;
     readonly enabled: boolean;
+    readonly posture?: "opt-in";
     readonly disabledBy?: PersistedDisabledBy;
     // {§functionality-coordinator} — the Session a copied entry came from at this Session's creation. Written
     // by the copy, never by a verb: a mutation makes the entry the Session's own and drops it.
@@ -47,6 +48,7 @@ export interface EffectiveDefinition {
     readonly origin: FunctionalityOrigin;
     readonly definition: object;
     readonly enabled: boolean;
+    readonly posture?: "opt-in";
     readonly disabledBy?: FunctionalityDisabledBy;
     readonly inherited?: string;
     readonly provenance?: FunctionalityProvenance;
@@ -70,9 +72,10 @@ const ALIAS = /^[a-z][a-z0-9-]*$/u;
 const SCOPE_ORDER: readonly FunctionalityScope[] = ["service", "workspace", "session"];
 const aliasPattern = (adapter: HostFunctionalityAdapter): RegExp => adapter.aliasPattern ?? ALIAS;
 export const allScopesOf = (adapter: HostFunctionalityAdapter): readonly FunctionalityScope[] => adapter.scopes ?? ["workspace"];
+export const selectionScopesOf = (adapter: HostFunctionalityAdapter): readonly ("session")[] => adapter.selectionScopes ?? [];
 export const supportsServiceScope = (adapter: HostFunctionalityAdapter): boolean => allScopesOf(adapter).includes("service");
 export const canonicalScopesOf = (adapter: HostFunctionalityAdapter): readonly FunctionalityScope[] => {
-    const declared = new Set(allScopesOf(adapter));
+    const declared = new Set<FunctionalityScope>([...allScopesOf(adapter), ...selectionScopesOf(adapter)]);
     return SCOPE_ORDER.filter((scope) => declared.has(scope));
 };
 export const scopesOf = (adapter: HostFunctionalityAdapter): readonly ("workspace" | "session")[] =>
@@ -100,7 +103,9 @@ const isOrigin = (value: unknown): value is FunctionalityOrigin =>
 const isAllowedOrigin = (adapter: HostFunctionalityAdapter, origin: FunctionalityOrigin, scope: FunctionalityScope): boolean => {
     if (origin === scope || origin === "host") return true;
     if (origin === "service") return supportsServiceScope(adapter) && (scope === "workspace" || scope === "session");
-    if (origin === "workspace") return scope === "session" && scopesOf(adapter).includes("workspace");
+    if (origin === "workspace") {
+        return scope === "session" && (scopesOf(adapter).includes("workspace") || selectionScopesOf(adapter).includes("session"));
+    }
     return false;
 };
 
@@ -119,34 +124,39 @@ const toHostDefinitions = (
         readonly alias: string;
         readonly definition: object;
         readonly enabled: boolean;
+        readonly posture?: "active" | "opt-in" | "disabled";
         readonly origin?: FunctionalityOrigin;
         readonly provenance?: FunctionalityProvenance;
         readonly context?: object;
     }>,
 ): EffectiveDefinition[] =>
-    entries.map((entry) => ({
+    entries.map(({ posture, ...entry }) => ({
         ...entry,
         origin: entry.origin ?? ("host" as const),
-        ...(entry.enabled ? {} : { disabledBy: "host" as const }),
+        ...(entry.enabled
+            ? {}
+            : posture === "opt-in"
+              ? { posture: "opt-in" as const }
+              : { disabledBy: "host" as const }),
     }));
 
 const isDisabledLock = (
     disabledBy: FunctionalityDisabledBy | undefined,
     caller: FunctionalityCaller,
-): disabledBy is Exclude<FunctionalityDisabledBy, "model"> => {
-    if (disabledBy === undefined || disabledBy === "model") return false;
+): disabledBy is Exclude<FunctionalityDisabledBy, "model" | "persona"> => {
+    if (disabledBy === undefined || disabledBy === "model" || disabledBy === "persona") return false;
     if (disabledBy === "client") return caller === "operation";
     return true;
 };
 
-const assertNotDisabledAbove = (
+export const assertNotDisabledAbove = (
     family: string,
     alias: string,
     current: EffectiveDefinition | undefined,
     here: string,
     caller: FunctionalityCaller,
 ): void => {
-    if (current === undefined || current.enabled) return;
+    if (current === undefined || current.enabled || current.posture === "opt-in" || current.disabledBy === "persona") return;
     const disabledBy = current.disabledBy ?? "client";
     if (!isDisabledLock(disabledBy, caller)) return;
     const detail =
@@ -180,12 +190,15 @@ export default class FunctionalityState {
         const definitions: Record<string, DefinitionRecord> = {};
         for (const [alias, value] of Object.entries(raw.definitions)) {
             if (!aliasPattern(adapter).test(alias) || !isRecord(value)) throw new Error(`Functionality state for ${adapter.family} has an invalid alias '${alias}'.`);
-            const { origin, enabled, definition, inherited, disabledBy } = value;
+            const { origin, enabled, definition, inherited, disabledBy, posture } = value;
             if (!isOrigin(origin) || typeof enabled !== "boolean") {
                 throw new Error(`Functionality state for ${adapter.family} alias '${alias}' is malformed.`);
             }
             if (disabledBy !== undefined && (enabled || (disabledBy !== "client" && disabledBy !== "model"))) {
                 throw new Error(`Functionality state for ${adapter.family} alias '${alias}' carries an invalid disabledBy.`);
+            }
+            if (posture !== undefined && (enabled || posture !== "opt-in" || disabledBy !== undefined || scope === "session")) {
+                throw new Error(`Functionality state for ${adapter.family} alias '${alias}' carries an invalid posture.`);
             }
             if (!isAllowedOrigin(adapter, origin, scope)) {
                 throw new Error(`Functionality state for ${adapter.family} alias '${alias}' has an invalid origin for ${scope} scope.`);
@@ -194,14 +207,15 @@ export default class FunctionalityState {
                 throw new Error(`Functionality state for ${adapter.family} alias '${alias}' carries an invalid inheritance.`);
             }
             const provenance = inherited === undefined ? {} : { inherited };
-            const persistedDisabledBy = !enabled && disabledBy === "model" ? { disabledBy: "model" as const } : {};
+            const persistedPosture = !enabled && posture === "opt-in" ? { posture: "opt-in" as const } : {};
+            const persistedDisabledBy = !enabled && posture === undefined && disabledBy === "model" ? { disabledBy: "model" as const } : {};
             if (origin === scope) {
                 const result = Validator.validateJsonSchemaInstance(adapter.definitionSchema, definition);
                 if (!result.valid || !isRecord(definition)) throw new Error(`Functionality state for ${adapter.family} alias '${alias}' holds an invalid definition.`);
-                definitions[alias] = { origin, enabled, ...persistedDisabledBy, definition, ...provenance };
+                definitions[alias] = { origin, enabled, ...persistedPosture, ...persistedDisabledBy, definition, ...provenance };
             } else {
                 if (definition !== undefined) throw new Error(`Functionality state for ${adapter.family} alias '${alias}' persists a lower-layer definition.`);
-                definitions[alias] = { origin, enabled, ...persistedDisabledBy, ...provenance };
+                definitions[alias] = { origin, enabled, ...persistedPosture, ...persistedDisabledBy, ...provenance };
             }
         }
         return { version: STATE_VERSION, definitions };
@@ -221,7 +235,7 @@ export default class FunctionalityState {
         const effective = new Map<string, EffectiveDefinition>();
         for (const base of lower) {
             if (!aliasPattern(adapter).test(base.alias)) throw new Error(`${adapter.family} ${base.origin} alias '${base.alias}' must match ${aliasPattern(adapter)}.`);
-            if (!base.enabled) {
+            if (!base.enabled && base.posture !== "opt-in") {
                 effective.set(base.alias, {
                     alias: base.alias,
                     origin: base.origin,
@@ -235,14 +249,20 @@ export default class FunctionalityState {
             }
             const record = state.definitions[base.alias];
             const overlay = record !== undefined && record.origin !== local ? record : undefined;
-            const enabled = overlay === undefined ? true : overlay.enabled;
-            const disabledBy: FunctionalityDisabledBy | undefined = enabled ? undefined : (overlay?.disabledBy ?? "client");
+            const enabled = overlay === undefined ? base.enabled : overlay.enabled;
+            const posture = !enabled && (overlay === undefined ? base.posture === "opt-in" : overlay.posture === "opt-in")
+                ? ("opt-in" as const)
+                : undefined;
+            const disabledBy: FunctionalityDisabledBy | undefined = enabled || posture === "opt-in"
+                ? undefined
+                : (overlay?.disabledBy ?? "client");
             const inherited = overlay?.inherited === undefined ? {} : { inherited: overlay.inherited };
             effective.set(base.alias, {
                 alias: base.alias,
                 origin: base.origin,
                 definition: base.definition,
                 enabled,
+                ...(posture === undefined ? {} : { posture }),
                 ...(disabledBy === undefined ? {} : { disabledBy }),
                 ...inherited,
                 ...(base.provenance === undefined ? {} : { provenance: base.provenance }),
@@ -252,14 +272,18 @@ export default class FunctionalityState {
         for (const [alias, record] of Object.entries(state.definitions)) {
             if (record.origin !== local) continue;
             const lowerEntry = effective.get(alias);
-            if (lowerEntry !== undefined && !lowerEntry.enabled) continue;
+            if (lowerEntry !== undefined && !lowerEntry.enabled && lowerEntry.posture !== "opt-in") continue;
             const inherited = record.inherited === undefined ? {} : { inherited: record.inherited };
-            const disabledBy: FunctionalityDisabledBy | undefined = record.enabled ? undefined : (record.disabledBy ?? "client");
+            const posture = !record.enabled && record.posture === "opt-in" ? ("opt-in" as const) : undefined;
+            const disabledBy: FunctionalityDisabledBy | undefined = record.enabled || posture === "opt-in"
+                ? undefined
+                : (record.disabledBy ?? "client");
             effective.set(alias, {
                 alias,
                 origin: local,
                 definition: record.definition!,
                 enabled: record.enabled,
+                ...(posture === undefined ? {} : { posture }),
                 ...(disabledBy === undefined ? {} : { disabledBy }),
                 ...inherited,
             });
@@ -317,6 +341,89 @@ export default class FunctionalityState {
         );
     }
 
+    // {§functionality-coordinator} {§persona-discovery} — evaluate per-session selection over
+    // workspace effective definitions, optional bound persona tokens (`*`, `<alias>`, `!<alias>`),
+    // and explicit `session_module_state` overrides (`host -> service -> workspace -> persona -> session`).
+    static evaluateSessionSelection(
+        workspaceEffective: ReadonlyMap<string, EffectiveDefinition>,
+        personaTokens: readonly string[] | undefined,
+        sessionState: FamilyState,
+    ): Map<string, EffectiveDefinition> {
+        const exclusions = personaTokens === undefined
+            ? null
+            : new Set(personaTokens.filter((token) => token.startsWith("!")).map((token) => token.slice(1)));
+        const positives = personaTokens === undefined
+            ? null
+            : new Set(personaTokens.filter((token) => !token.startsWith("!")));
+        const hasWildcard = positives?.has("*") ?? false;
+
+        const out = new Map<string, EffectiveDefinition>();
+        for (const [alias, base] of workspaceEffective) {
+            const common = {
+                alias,
+                definition: base.definition,
+                ...(base.provenance === undefined ? {} : { provenance: base.provenance }),
+                ...(base.context === undefined ? {} : { context: base.context }),
+            };
+            if (!base.enabled && base.posture !== "opt-in") {
+                out.set(alias, {
+                    ...common,
+                    origin: base.origin,
+                    enabled: false,
+                    disabledBy: promoteOuterDisabledBy(base.disabledBy, "workspace"),
+                });
+                continue;
+            }
+            let baseEnabled = base.enabled;
+            let basePosture: "opt-in" | undefined = !base.enabled && base.posture === "opt-in" ? "opt-in" : undefined;
+            let baseDisabledBy: FunctionalityDisabledBy | undefined;
+            if (exclusions !== null && positives !== null) {
+                if (exclusions.has(alias)) {
+                    baseEnabled = false;
+                    basePosture = undefined;
+                    baseDisabledBy = "persona";
+                } else if (hasWildcard || positives.has(alias)) {
+                    baseEnabled = true;
+                    basePosture = undefined;
+                    baseDisabledBy = undefined;
+                } else {
+                    baseEnabled = false;
+                    basePosture = undefined;
+                    baseDisabledBy = "persona";
+                }
+            }
+            const override = sessionState.definitions[alias];
+            if (override === undefined) {
+                out.set(alias, {
+                    ...common,
+                    origin: base.origin,
+                    enabled: baseEnabled,
+                    ...(basePosture === undefined ? {} : { posture: basePosture }),
+                    ...(baseDisabledBy === undefined ? {} : { disabledBy: baseDisabledBy }),
+                });
+                continue;
+            }
+            const inherited = override.inherited === undefined ? {} : { inherited: override.inherited };
+            if (override.enabled) {
+                out.set(alias, {
+                    ...common,
+                    origin: "session",
+                    enabled: true,
+                    ...inherited,
+                });
+            } else {
+                out.set(alias, {
+                    ...common,
+                    origin: "session",
+                    enabled: false,
+                    disabledBy: override.disabledBy ?? "client",
+                    ...inherited,
+                });
+            }
+        }
+        return out;
+    }
+
     static projection(
         definition: EffectiveDefinition,
         outcome: FunctionalityOutcome | { readonly state: "dormant"; readonly detail?: object } | undefined,
@@ -327,7 +434,9 @@ export default class FunctionalityState {
             ...(definition.provenance === undefined ? {} : { provenance: definition.provenance }),
         };
         if (!definition.enabled) {
-            return { ...base, state: "disabled", disabledBy: definition.disabledBy ?? "client" };
+            return definition.posture === "opt-in"
+                ? { ...base, state: "disabled", posture: "opt-in" }
+                : { ...base, state: "disabled", disabledBy: definition.disabledBy ?? "client" };
         }
         if (outcome === undefined) throw new Error(`enabled ${definition.alias} has no preparation outcome`);
         switch (outcome.state) {
@@ -374,7 +483,9 @@ export default class FunctionalityState {
                 if (adapter.addressing === undefined && typeof input.alias === "string") {
                     assertNotDisabledAbove(adapter.family, input.alias, effective.get(input.alias), here, effectiveCaller);
                 }
-                const admitted = await adapter.admit(input, identity, effectiveCaller);
+                const requestedPosture = input.posture === "active" || input.posture === "opt-in" ? input.posture : undefined;
+                const { posture: _posture, ...admitInput } = input;
+                const admitted = await adapter.admit(admitInput, identity, effectiveCaller);
                 const listed: FunctionalityAdmission[] = [];
                 admissions = listed.concat(admitted);
                 // {§functionality-replacement} — an alias family admits exactly one definition; an addressing
@@ -403,9 +514,17 @@ export default class FunctionalityState {
                             retryable: false,
                         });
                     }
-                    const nextEnabled = verb === "replace" || caller === "operation" ? current?.enabled ?? true : true;
-                    const nextDisabledBy = !nextEnabled && effectiveCaller === "operation" ? { disabledBy: "model" as const } : {};
-                    definitions[alias] = { origin: local, definition: admission.definition, enabled: nextEnabled, ...nextDisabledBy };
+                    const nextEnabled = requestedPosture === "opt-in"
+                        ? false
+                        : requestedPosture === "active"
+                          ? true
+                          : verb === "replace" || caller === "operation"
+                            ? (current?.enabled ?? true)
+                            : true;
+                    const preserveOptIn = !nextEnabled && (requestedPosture === "opt-in" || (requestedPosture === undefined && current?.posture === "opt-in"));
+                    const nextPosture = preserveOptIn ? { posture: "opt-in" as const } : {};
+                    const nextDisabledBy = !nextEnabled && !preserveOptIn && effectiveCaller === "operation" ? { disabledBy: "model" as const } : {};
+                    definitions[alias] = { origin: local, definition: admission.definition, enabled: nextEnabled, ...nextPosture, ...nextDisabledBy };
                     if (!persistedAtLocal) status = 201;
                     aliases.push(alias);
                 }
@@ -434,11 +553,16 @@ export default class FunctionalityState {
                 if ((effectiveCaller === "action" || identity.isAdmin === false) && adapter.assertActionAllowed !== undefined) {
                     await adapter.assertActionAllowed(verb, alias, current, identity);
                 }
+                const requestedPosture = verb === "disable" && (input.posture === "opt-in" || input.posture === "disabled")
+                    ? input.posture
+                    : undefined;
                 const nextEnabled = verb === "enable";
-                const nextDisabledBy = !nextEnabled && effectiveCaller === "operation" ? { disabledBy: "model" as const } : {};
+                const isOptIn = !nextEnabled && requestedPosture === "opt-in";
+                const nextPosture = isOptIn ? { posture: "opt-in" as const } : {};
+                const nextDisabledBy = !nextEnabled && !isOptIn && effectiveCaller === "operation" ? { disabledBy: "model" as const } : {};
                 definitions[alias] = current.origin === local
-                    ? { origin: local, definition: current.definition, enabled: nextEnabled, ...nextDisabledBy }
-                    : { origin: current.origin, enabled: nextEnabled, ...nextDisabledBy };
+                    ? { origin: local, definition: current.definition, enabled: nextEnabled, ...nextPosture, ...nextDisabledBy }
+                    : { origin: current.origin, enabled: nextEnabled, ...nextPosture, ...nextDisabledBy };
                 aliases.push(alias);
                 break;
             }

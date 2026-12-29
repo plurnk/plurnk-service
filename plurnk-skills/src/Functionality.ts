@@ -1252,10 +1252,20 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         }
         const isSharedTier = origin === "host" || origin === "service" || (origin === undefined && exempt);
         if (isSharedTier && typeof this.#seam.serviceStateDirectory === "function") {
+            const serviceBase = await this.#seam.serviceStateDirectory(SKILLS_OWNER);
+            const candidate = SkillSource.fetchedCandidate(definition.source!, paths);
+            if (candidate !== null) {
+                const candidateKey = createHash("sha256")
+                    .update(JSON.stringify({ kind: candidate.kind, location: candidate.location, ref: definition.ref ?? null }))
+                    .digest("hex");
+                const retainedMeta = await this.#readSharedMeta(join(serviceBase, candidateKey, "meta.json"), definition.commit);
+                if (retainedMeta !== null) {
+                    return await this.#loadSharedFetchedSource(alias, definition, candidate, serviceBase, egress, signal);
+                }
+            }
             const located = await SkillSource.locate(definition.source!, paths);
             if (!exempt) this.#assertConfinedLocalLocated(located, paths);
             if (located.kind === "git" || located.kind === "archive") {
-                const serviceBase = await this.#seam.serviceStateDirectory(SKILLS_OWNER);
                 return await this.#loadSharedFetchedSource(alias, definition, located, serviceBase, egress, signal);
             }
         }

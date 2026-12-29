@@ -8,6 +8,7 @@ import {
     FAMILY_DISCOVER_FLAGS_BY_FAMILY,
     FAMILY_LIST_FLAGS,
     LIST_ORIGINS,
+    LIST_POSTURES,
     LIST_STATES,
     MODELS_LIST_FLAGS,
     MODELS_SORT_VALUES,
@@ -119,6 +120,8 @@ export const MCP_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze([
     { value: "--skill", description: "Admitted SEP-2640 MCP skill name[@sha256] (repeatable)" },
     { value: "--skills", description: "Comma-separated or JSON MCP skill selection" },
     { value: "--no-skills", description: "Admit no remote MCP skills (plurnkSkills: [])" },
+    { value: "--opt-in", description: "Define in opt-in posture without activating automatically" },
+    { value: "--active", description: "Define in active posture" },
 ]);
 
 export const PERSONAS_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze([
@@ -129,9 +132,13 @@ export const PERSONAS_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze
     { value: "--model", description: "Default model alias or provider/model" },
     { value: "--effort", description: "Default reasoning effort" },
     { value: "--scopes", description: "Capability ceiling CSV/JSON (\"\" for zero-I/O)" },
+    { value: "--skills", description: "Skill selector list (*, <alias>, !<alias>)" },
+    { value: "--mcp", description: "MCP server selector list (*, <alias>, !<alias>)" },
     { value: "--visibility", description: "Session isolation visibility (workspace|actor)" },
     { value: "--output-schema", description: "JSON Schema 2020-12 deliverable contract" },
     { value: "--metadata", description: "Extension metadata JSON object" },
+    { value: "--opt-in", description: "Define in opt-in posture" },
+    { value: "--active", description: "Define in active posture" },
 ]);
 
 export const ARCHIVED_FILTER_VALUES: readonly string[] = Object.freeze(["exclude", "include", "only"]);
@@ -184,8 +191,8 @@ export const INTERACTIVE_COMMANDS: readonly (InteractiveCommandSpec & {
     { name: "enter", usage: "/enter", summary: "Hop into the bound session's newest child (Alt-l).", category: "workspace" },
     { name: "older", usage: "/older", summary: "Hop to the next older sibling session, wrapping (Alt-j).", category: "workspace" },
     { name: "newer", usage: "/newer", summary: "Hop to the next newer sibling session, wrapping (Alt-k).", category: "workspace" },
-    { name: "mcp", usage: "/mcp [--scope workspace|service] [subcommand]", summary: "List or manage MCP servers.", category: "functionality", settingsSection: "mcp" },
-    { name: "skills", usage: "/skills [--scope workspace|service] [subcommand]", summary: "List or manage Agent Skills.", category: "functionality", settingsSection: "skills" },
+    { name: "mcp", usage: "/mcp [--scope session|workspace|service] [subcommand]", summary: "List or manage MCP servers.", category: "functionality", settingsSection: "mcp" },
+    { name: "skills", usage: "/skills [--scope session|workspace|service] [subcommand]", summary: "List or manage Agent Skills.", category: "functionality", settingsSection: "skills" },
     { name: "members", usage: "/members [subcommand]", summary: "List or manage file members.", category: "functionality", settingsSection: "members" },
     { name: "env", usage: "/env [--scope session|workspace|service] [subcommand]", summary: "Manage session, workspace, or service environment defaults.", category: "functionality", settingsSection: "env" },
     { name: "schedule", usage: "/schedule [subcommand]", summary: "List or manage schedules and macros.", category: "functionality", settingsSection: "schedule" },
@@ -216,12 +223,13 @@ export const FAMILY_SUBCOMMANDS_BY_FAMILY: Readonly<Record<string, readonly Fami
         { value: "replace", description: "Replace definition" },
         { value: "enable", description: "Enable definition" },
         { value: "disable", description: "Disable definition" },
+        { value: "opt-in", description: "Mark definition opt-in" },
         { value: "remove", description: "Remove definition" },
         { value: "secrets", description: "Manage encrypted MCP server keys" },
         { value: "skills", description: "Inspect MCP server skills" },
         { value: "complete", description: "Complete MCP prompt or resource" },
         { value: "oauth", description: "Authorize MCP server" },
-        { value: "--scope", description: "Select workspace or service scope" },
+        { value: "--scope", description: "Select session, workspace, or service scope" },
     ]),
     skills: Object.freeze([
         { value: "list", description: "List definitions" },
@@ -230,8 +238,9 @@ export const FAMILY_SUBCOMMANDS_BY_FAMILY: Readonly<Record<string, readonly Fami
         { value: "replace", description: "Replace definition" },
         { value: "enable", description: "Enable definition" },
         { value: "disable", description: "Disable definition" },
+        { value: "opt-in", description: "Mark definition opt-in" },
         { value: "remove", description: "Remove definition" },
-        { value: "--scope", description: "Select workspace or service scope" },
+        { value: "--scope", description: "Select session, workspace, or service scope" },
     ]),
     personas: Object.freeze([
         { value: "list", description: "List definitions" },
@@ -240,6 +249,7 @@ export const FAMILY_SUBCOMMANDS_BY_FAMILY: Readonly<Record<string, readonly Fami
         { value: "replace", description: "Replace definition" },
         { value: "enable", description: "Enable definition" },
         { value: "disable", description: "Disable definition" },
+        { value: "opt-in", description: "Mark definition opt-in" },
         { value: "remove", description: "Remove definition" },
         { value: "--scope", description: "Select workspace or service scope" },
     ]),
@@ -260,6 +270,7 @@ export const FAMILY_SUBCOMMANDS_BY_FAMILY: Readonly<Record<string, readonly Fami
         { value: "unset", description: "Remove variable" },
         { value: "enable", description: "Enable variable" },
         { value: "disable", description: "Disable variable" },
+        { value: "opt-in", description: "Mark variable opt-in" },
         { value: "remove", description: "Remove variable" },
         { value: "import", description: "Import dotenv file" },
         { value: "--scope", description: "Select session, workspace, or service scope" },
@@ -278,6 +289,7 @@ export const FAMILY_SUBCOMMANDS_BY_FAMILY: Readonly<Record<string, readonly Fami
         { value: "reopen", description: "Reopen a completed obligation" },
         { value: "enable", description: "Enable a schedule" },
         { value: "disable", description: "Disable a schedule" },
+        { value: "opt-in", description: "Mark a schedule opt-in" },
         { value: "remove", description: "Remove a schedule" },
     ]),
 });
@@ -499,7 +511,10 @@ export const completeInteractiveCommand = (
     const familyScopeMatch = /^\/(mcp|skills|personas|env)\s+--scope(?:\s+|=)(\w*)$/u.exec(line);
     if (familyScopeMatch !== null) {
         const family = familyScopeMatch[1];
-        const scopes = family === "env" ? ["session", "workspace", "service"] : ["workspace", "service"];
+        const scopes =
+            family === "env" || family === "mcp" || family === "skills"
+                ? ["session", "workspace", "service"]
+                : ["workspace", "service"];
         return filterPrefix(
             scopes,
             familyScopeMatch[2],
@@ -508,7 +523,7 @@ export const completeInteractiveCommand = (
                     ? "daemon-wide service defaults"
                     : v === "workspace"
                         ? "workspace defaults"
-                        : "session overrides"
+                        : "session selection overrides"
             ),
             () => true,
         );
@@ -554,7 +569,7 @@ export const completeInteractiveCommand = (
             MCP_ADD_FLAGS.map((f) => f.value),
             mcpAddFlagMatch[1],
             (v) => descByFlag.get(v) ?? "mcp option",
-            (v) => v !== "--oauth" && v !== "--wag" && v !== "--no-skills",
+            (v) => v !== "--oauth" && v !== "--wag" && v !== "--no-skills" && v !== "--opt-in" && v !== "--active",
         );
     }
 
@@ -580,32 +595,42 @@ export const completeInteractiveCommand = (
             PERSONAS_ADD_FLAGS.map((f) => f.value),
             personaAddFlagMatch[1],
             (v) => descByFlag.get(v) ?? "personas option",
-            () => true,
+            (v) => v !== "--opt-in" && v !== "--active",
         );
     }
 
-    const familyMatch = /^\/(mcp|skills|personas|members|env|schedule)\s+(?:--scope(?:=|\s+)(?:session|workspace|service)\s+)?([-\w]*)$/u.exec(line);
+    const familyMatch = /^\/(mcp|skills|personas|members|env|schedule)\s+(?:--scope(?:=|\s+)(session|workspace|service)\s+)?([-\w]*)$/u.exec(line);
     if (familyMatch !== null) {
         const family = familyMatch[1];
+        const activeScope = familyMatch[2];
+        const isSessionSelectionOnly =
+            activeScope === "session" && (family === "mcp" || family === "skills");
         const subs = (FAMILY_SUBCOMMANDS_BY_FAMILY[family] ?? []).filter(
-            (s) => !(surface === "web" && family === "env" && s.value === "import"),
+            (s) =>
+                !(surface === "web" && family === "env" && s.value === "import") &&
+                (!isSessionSelectionOnly ||
+                    s.value === "list" ||
+                    s.value === "enable" ||
+                    s.value === "disable" ||
+                    s.value === "remove"),
         );
         const descBySub = new Map(subs.map((s) => [s.value, s.description]));
         return filterPrefix(
             subs.map((s) => s.value),
-            familyMatch[2],
+            familyMatch[3],
             (v) => descBySub.get(v) ?? "subcommand",
             (v) => v !== "list",
         );
     }
 
-    const familyAliasMatch = /^\/(mcp|skills|personas|members|env|schedule)\s+(?:--scope(?:=|\s+)(?:session|workspace|service)\s+)?(show|inspect|replace|enable|disable|remove|unset|oauth|skills|run|done|reopen)\s+(\S*)$/u.exec(line);
+    const familyAliasMatch = /^\/(mcp|skills|personas|members|env|schedule)\s+(?:--scope(?:=|\s+)(?:session|workspace|service)\s+)?(show|inspect|replace|enable|disable|opt-in|remove|unset|oauth|skills|run|done|reopen)\s+(\S*)$/u.exec(line);
     if (familyAliasMatch !== null) {
         const family = familyAliasMatch[1];
         const sub = familyAliasMatch[2];
         const validForFamily =
             ((sub !== "show" && sub !== "inspect") || family === "schedule")
-            && (sub !== "replace" || family !== "members");
+            && (sub !== "replace" || family !== "members")
+            && (sub !== "opt-in" || family !== "members");
         if (validForFamily) {
             const aliases = snapshot.familyAliases?.[family] ?? [];
             return filterPrefix(
@@ -620,6 +645,11 @@ export const completeInteractiveCommand = (
     const familyListStateMatch = /^\/(mcp|skills|personas|members|env|schedule)\s+(?:--scope(?:=|\s+)(?:session|workspace|service)\s+)?(?:list\s+)?(?:.*\s+)?--state(?:\s+|=)([-\w]*)$/u.exec(line);
     if (familyListStateMatch !== null) {
         return filterPrefix(LIST_STATES, familyListStateMatch[2], () => "definition state", () => true);
+    }
+
+    const familyListPostureMatch = /^\/(mcp|skills|personas|members|env|schedule)\s+(?:--scope(?:=|\s+)(?:session|workspace|service)\s+)?(?:list\s+)?(?:.*\s+)?--posture(?:\s+|=)([-\w]*)$/u.exec(line);
+    if (familyListPostureMatch !== null) {
+        return filterPrefix(LIST_POSTURES, familyListPostureMatch[2], () => "definition posture", () => true);
     }
 
     const scheduleListStatusMatch = /^\/schedule\s+(?:list\s+)?(?:.*\s+)?--status(?:\s+|=)([-\w]*)$/u.exec(line);
@@ -673,7 +703,9 @@ export const completeInteractiveCommand = (
                 && v !== "--sticky"
                 && v !== "--no-sticky"
                 && v !== "--ephemeral"
-                && v !== "--no-ephemeral",
+                && v !== "--no-ephemeral"
+                && v !== "--opt-in"
+                && v !== "--active",
         );
     }
 
