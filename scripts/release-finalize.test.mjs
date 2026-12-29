@@ -20,7 +20,7 @@ import { candidateGraph, publicationOrder } from "./lib/release-package-graph.mj
 import { assertPublishedArtifact, publishCandidates, registryPackage } from "./lib/release-registry.mjs";
 import { publishDevcontainerFeatureOci, publishServiceOciImage, releaseVersionTags } from "./lib/release-oci.mjs";
 import { checkDistributionDrift, fetchPublishedCliTarballMeta, inspectDistroPinStatus, publishCandidateDistro } from "./lib/release-distro.mjs";
-import { assertReleaseHosting, finalizeRelease, packageReleaseNotes, prepareSignedReleaseAssets } from "./release-finalize.mjs";
+import { assertReleaseHosting, finalizeCandidate, finalizeRelease, packageReleaseNotes, prepareSignedReleaseAssets } from "./release-finalize.mjs";
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(import.meta.resolve("@changesets/cli/bin.js"));
@@ -167,6 +167,74 @@ test("{§release-finalization} module tags are independent of the product versio
             assert.match(releases[0].at(-1), /Tested service: 2.4.0/);
         }
     }
+});
+
+test("{§release-finalization} finalizeCandidate tags sub-workspace modules as <package>@<version> and keeps per-package release records outside plurnk-service", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "plurnk-finalize-extra-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const archive = "plurnk-plurnk-mimetypes-grammar-kotlin-2.0.1.tgz";
+    await writeFile(join(dir, archive), "kotlin-wasm-bytes");
+    await writeFile(
+        join(dir, "registry-lock.json"),
+        JSON.stringify({
+            packages: {
+                "node_modules/@plurnk/plurnk-mimetypes-grammar-kotlin": { version: "2.0.1" },
+            },
+        }),
+    );
+    const releaseTag = "@plurnk/plurnk-mimetypes-grammar-kotlin@2.0.1";
+    const manifest = { name: "@plurnk/plurnk-mimetypes-grammar-kotlin", version: "2.0.1" };
+    const calls = [];
+    const run = async (command, args) => {
+        calls.push([command, ...args]);
+        const line = args.join(" ");
+        if (command === "gpg") {
+            const outIdx = args.indexOf("--output");
+            if (outIdx >= 0) await writeFile(args[outIdx + 1], "-----BEGIN PGP SIGNATURE-----\nstub\n-----END PGP SIGNATURE-----\n");
+            return "";
+        }
+        if (command === "npm") return JSON.stringify(manifest);
+        if (command === "gh") {
+            if (args[0] === "api" && !line.includes("/releases")) return JSON.stringify({ permissions: { push: true } });
+            if (args[0] === "api") return JSON.stringify([]);
+            if (args[1] === "create") return `https://github.com/plurnk/plurnk-mimetypes-extra/releases/tag/${releaseTag}`;
+        }
+        if (command === "git") {
+            if (line.startsWith("config --get")) return "";
+            if (line === "remote get-url origin") return "ssh://git@ssh.possumtech.com/plurnk/plurnk-mimetypes-extra.git";
+            if (line === "remote get-url github") return "git@github.com:plurnk/plurnk-mimetypes-extra.git";
+            if (args[0] === "show" && line.endsWith("CHANGELOG.md")) return "# Changelog\n\n## 2.0.1\n\n- Bump pin.\n";
+            if (args[0] === "show") return JSON.stringify(manifest);
+            if (args[0] === "rev-parse") return args[1].endsWith("^{commit}") ? COMMIT : "b".repeat(40);
+            if (line === `tag --list ${releaseTag}`) return "";
+            if (args[0] === "ls-remote") {
+                if (args.includes("refs/heads/main")) return `${COMMIT}\trefs/heads/main`;
+                return "";
+            }
+            if (args[0] === "tag" || args[0] === "push" || args[0] === "verify-commit" || args[0] === "verify-tag" || args[0] === "merge-base") return "";
+        }
+        assert.fail(`unexpected command: ${command} ${line}`);
+    };
+    await finalizeCandidate(
+        {
+            packages: [
+                {
+                    root: "/extra",
+                    repo: "plurnk-mimetypes-extra",
+                    packageFile: "plurnk-mimetypes-grammar-kotlin/package.json",
+                    name: "@plurnk/plurnk-mimetypes-grammar-kotlin",
+                    version: "2.0.1",
+                    commit: COMMIT,
+                    archive,
+                },
+            ],
+        },
+        dir,
+        run,
+        { publishOci: async () => {}, publishDistro: async () => {} },
+    );
+    assert.ok(calls.some((c) => c[0] === "git" && c[1] === "tag" && c[2] === "-s" && c[3] === releaseTag));
+    assert.ok(calls.some((c) => c[0] === "gh" && c[1] === "release" && c[2] === "create" && c[3] === releaseTag));
 });
 
 test("{§release-finalization} repeating finalization keeps tags and existing release records unchanged", async () => {
