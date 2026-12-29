@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { mkdir, open as openFile, readFile, rename, rm, stat, watch } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import SqlRiteSync from "@possumtech/sqlrite/sync";
 import {
     MimetypeDerivationError,
@@ -338,39 +339,47 @@ export default class HostResourceCache {
         fingerprint: string,
         timeoutMs: number,
     ): Promise<void> {
+        const isPublishedOrUnlocked = (): boolean => {
+            const ready = HostResourceCache.#readValidatedHandle(dbPath, fingerprint);
+            if (ready !== null) {
+                ready.close();
+                return true;
+            }
+            return !existsSync(lockPath);
+        };
+        if (isPublishedOrUnlocked()) return;
+
         const dbName = basename(dbPath);
         const lockName = basename(lockPath);
         const controller = new AbortController();
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]);
-        const watcher = watch(dir, { signal });
-        const ready = HostResourceCache.#readValidatedHandle(dbPath, fingerprint);
-        if (ready !== null) {
-            ready.close();
-            controller.abort();
-            return;
-        }
-        if (!existsSync(lockPath)) {
-            controller.abort();
-            return;
-        }
         try {
+            const watcher = watch(dir, { signal });
+            if (isPublishedOrUnlocked()) {
+                controller.abort();
+                return;
+            }
             for await (const event of watcher) {
                 if (event.filename !== null && event.filename !== dbName && event.filename !== lockName) {
                     continue;
                 }
-                const published = HostResourceCache.#readValidatedHandle(dbPath, fingerprint);
-                if (published !== null) {
-                    published.close();
-                    controller.abort();
-                    return;
-                }
-                if (!existsSync(lockPath)) {
+                if (isPublishedOrUnlocked()) {
                     controller.abort();
                     return;
                 }
             }
         } catch (cause) {
             if (cause instanceof Error && (cause.name === "AbortError" || cause.name === "TimeoutError")) return;
+            const code = errnoCode(cause);
+            if (code === "EMFILE" || code === "ENFILE" || code === "ENOSPC") {
+                const deadline = Date.now() + timeoutMs;
+                const stepMs = Math.max(1, Math.ceil(Math.sqrt(timeoutMs)));
+                while (Date.now() < deadline) {
+                    await delay(Math.min(stepMs, Math.max(1, deadline - Date.now())));
+                    if (isPublishedOrUnlocked()) return;
+                }
+                return;
+            }
             throw cause;
         }
     }
