@@ -358,6 +358,67 @@ test("{§release-finalization} signed SHA256SUMS and archives attach on release 
     assert.equal(repairCalls.some((c) => c[0] === "gh" && c[1] === "release" && (c[2] === "upload" || c[2] === "create")), false);
 });
 
+test("{§release-finalization} plurnk release assets stamp DEFAULT_PLURNK_VERSION and DEFAULT_PLURNK_SHA256 into attached install.sh (#1844)", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "plurnk-release-installer-"));
+    const cliRoot = await mkdtemp(join(tmpdir(), "plurnk-cli-root-"));
+    t.after(async () => {
+        await rm(dir, { recursive: true, force: true });
+        await rm(cliRoot, { recursive: true, force: true });
+    });
+    const tgzBytes = Buffer.from("packed-plurnk-14.6.0-bytes", "utf8");
+    const expectedTgzSha = createHash("sha256").update(tgzBytes).digest("hex");
+    await writeFile(join(dir, "plurnk-plurnk-14.6.0.tgz"), tgzBytes);
+    await writeFile(
+        join(cliRoot, "install.sh"),
+        '#!/bin/sh\nDEFAULT_PLURNK_VERSION="14.6.0"\nDEFAULT_PLURNK_SHA256=""\necho ok\n',
+        "utf8",
+    );
+
+    const stubGpg = async (command, args) => {
+        if (command === "git") return "";
+        if (command === "gpg" && args.includes("--detach-sign")) {
+            const outIdx = args.indexOf("--output");
+            await writeFile(args[outIdx + 1], "-----BEGIN PGP SIGNATURE-----\n-----END PGP SIGNATURE-----\n");
+            return "";
+        }
+        if (command === "gpg" && args[0] === "--verify") return "";
+        assert.fail(`unexpected command: ${command} ${args.join(" ")}`);
+    };
+
+    const assets = await prepareSignedReleaseAssets(
+        {
+            directory: dir,
+            repo: "plurnk",
+            root: cliRoot,
+            archives: ["plurnk-plurnk-14.6.0.tgz"],
+        },
+        stubGpg,
+    );
+    assert.deepEqual(
+        assets.map((p) => path.basename(p)),
+        ["SHA256SUMS", "SHA256SUMS.asc", "install.sh", "plurnk-plurnk-14.6.0.tgz"],
+    );
+    const stampedInstaller = await readFile(assets[2], "utf8");
+    assert.match(stampedInstaller, /^DEFAULT_PLURNK_VERSION="14\.6\.0"$/mu);
+    assert.match(stampedInstaller, new RegExp(`^DEFAULT_PLURNK_SHA256="${expectedTgzSha}"$`, "mu"));
+    const sumsText = await readFile(assets[0], "utf8");
+    const expectedInstallerSha = createHash("sha256").update(Buffer.from(stampedInstaller, "utf8")).digest("hex");
+    assert.equal(
+        sumsText,
+        `${expectedInstallerSha}  install.sh\n${expectedTgzSha}  plurnk-plurnk-14.6.0.tgz\n`,
+    );
+
+    // Missing stamp anchors fail closed
+    await writeFile(join(cliRoot, "install.sh"), "#!/bin/sh\necho missing-anchors\n", "utf8");
+    await assert.rejects(
+        prepareSignedReleaseAssets(
+            { directory: dir, repo: "plurnk", root: cliRoot, archives: ["plurnk-plurnk-14.6.0.tgz"] },
+            stubGpg,
+        ),
+        /missing DEFAULT_PLURNK_VERSION or DEFAULT_PLURNK_SHA256/,
+    );
+});
+
 test("{§release-finalization} GitHub failure propagates; a retry repairs only the missing record", async () => {
     const { run, options } = finalizationFixture({ tag: true });
     await assert.rejects(finalizeRelease(options, async (cmd, args) => {
