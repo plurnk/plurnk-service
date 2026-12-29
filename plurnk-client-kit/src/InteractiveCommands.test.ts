@@ -234,7 +234,7 @@ test("{§contract-representations} {§client-interactive-commands} completeInter
     );
     assert.deepEqual(
         completeInteractiveCommand("/share --format ", snapshot).suggestions.map((s) => s.value),
-        ["sqlite", "digest-tar"],
+        ["sqlite", "digest-tar", "atif"],
     );
     assert.deepEqual(
         completeInteractiveCommand("/persona ", snapshot).suggestions.map((s) => s.value),

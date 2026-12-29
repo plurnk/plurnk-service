@@ -100,6 +100,7 @@ SELECT id, session_id, loop_id, turn_id, sequence, at, origin, source, model_cal
        scheme, hostname, port, pathname, query, fragment,
        CASE WHEN le.payloads_purged_at IS NULL AND scheme IS NULL AND mimetype_tx = 'application/json' AND json_valid(tx)
             THEN coalesce(json_extract(tx, '$.source.target'), json_extract(tx, '$.target')) END AS target_tx,
+       CASE WHEN le.payloads_purged_at IS NULL THEN tx ELSE NULL END AS tx, mimetype_tx,
        CASE WHEN le.payloads_purged_at IS NULL THEN rx ELSE NULL END AS rx, status_rx, mimetype_rx,
        state, outcome, attrs, initial_folded,
        le.payloads_purged_at,
@@ -202,6 +203,15 @@ FROM derivations;
 SELECT e.workspace_id, (e.scheme || '://' || e.pathname) AS stream, json_extract(e.attributes, '$.env') AS env
 FROM entries e
 WHERE e.output = 1 AND json_type(e.attributes, '$.env') = 'object';
+
+-- PREP: digest_execution_outputs
+-- {§execution-output-identity} {§atif-trajectory-export} — retained execution stream channels keyed by `attrs.stream`.
+SELECT e.workspace_id, (e.scheme || '://' || e.pathname) AS stream,
+       ec.name AS channel, ec.content, ec.state, ec.producer_result
+FROM entries e
+JOIN entry_channels ec ON ec.entry_id = e.id
+WHERE e.output = 1 AND ec.content IS NOT NULL AND length(ec.content) > 0
+ORDER BY e.workspace_id, e.id, ec.name;
 
 -- PREP: digest_storage
 -- {§share-packet-names} The file's health: its size, the free pages it holds, and its vacuum mode.

@@ -17,7 +17,7 @@ export default class ServiceHelp {
        plurnk-service [options] config [show|edit|defaults|check|set|unset] [--json]
        plurnk-service [options] usage [--days=<n>] [--workspace=<name>] [--tz=<iana>] [--json]
        plurnk-service [options] backup [<source.db>] <dest.db> [--force] [--json]
-       plurnk-service [options] share [<file.db>] [<folder>] [--workspace=<id>] [--requiem]
+       plurnk-service [options] share [<file.db>] [<dest>] [--format=digest|atif] [--workspace=<name|id>] [--session=<name>] [--requiem]
        plurnk-service [options] requiem <file.db> <folder>
 
   start                        start the daemon (default when no subcommand is given)
@@ -35,13 +35,15 @@ export default class ServiceHelp {
   config check                 validate configuration and route credentials offline
   usage                        summarize token and cost accounting across workspaces and models
   backup                       write a restorable 0600 WAL-consistent online VACUUM INTO snapshot to <dest.db>
-  share                        export a consistent forensic digest of <file.db> into <folder>
+  share                        export a consistent forensic digest or ATIF-v1.7 trajectory of <file.db> into <dest>
   requiem                      add a model-driven forensic interview to an existing digest <folder>
 
   --config=<path>              layer additional env from <path>
   --env-file=<path>            layer env from <path> (repeatable; later wins; errors if missing)
   --env-file-if-exists=<path>  layer env from <path> if present (repeatable; later wins)
-  --workspace=<name|id>        filter usage by workspace name or limit share to one workspace ID
+  --format=<digest|atif>       select forensic digest folder or Harbor ATIF-v1.7 trajectory.json for share
+  --workspace=<name|id>        filter usage or share to one workspace by name or ID
+  --session=<name>             select a specific model session for --format=atif share export
   --days=<n>                   calendar window in days (1..366) for usage (default: PLURNK_SERVICE_USAGE_DAYS)
   --tz=<iana>                  IANA time zone or UTC for usage daily bucketing (default: host local)
   --force                      overwrite an existing backup <dest.db>

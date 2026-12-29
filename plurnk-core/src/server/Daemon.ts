@@ -1389,9 +1389,13 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         readonly format: ShareExportFormat;
         readonly workspaceId?: number;
         readonly workspaceName?: string;
+        readonly session?: string;
         readonly signal?: AbortSignal;
     }): Promise<ShareExportDownload> {
-        return openDaemonShareExport(this.#dbPath, args);
+        return openDaemonShareExport(this.#dbPath, {
+            ...args,
+            serviceVersion: this.serviceVersion,
+        });
     }
 
     // {§startup-admission}

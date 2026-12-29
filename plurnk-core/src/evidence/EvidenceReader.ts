@@ -4,16 +4,18 @@ import { SqlRiteSync } from "@possumtech/sqlrite";
 import type {
     DigestEvidence, EvidenceRows, ErrorEvidence, PacketEvidence, TurnRow,
     WorkspaceRow, SessionRow, LoopRow, TurnAttemptRow, InferenceCallRow, ModelCallRow,
-    ProviderRequestRow, LogRow, EditRow, EmissionRow, LogCurationEffectRow,
-    SessionRollupRow, OpMixRow, ExecutionEnvironmentRow, SearchStateRow, DerivationStateRow,
+    ProviderRequestRow, LogRow, LogToolCallProjection, EditRow, EmissionRow, LogCurationEffectRow,
+    SessionRollupRow, OpMixRow, ExecutionEnvironmentRow, ExecutionOutputRow, SearchStateRow, DerivationStateRow,
     DispositionCountRow, DispositionRow, StorageRow, StorageTableRow,
 } from "@plurnk/plurnk-digest";
 import PacketWire from "../packet/packet-wire.ts";
 import BudgetReadout from "../packet/BudgetReadout.ts";
 import FabricatedLog from "../packet/FabricatedLog.ts";
+import LogBody from "../content/LogBody.ts";
 import { contentWeight } from "../sql/content-weight.ts";
 import { renderTarget } from "../sql/plurnk-uri.ts";
 import { Validator, type ParsedPath } from "@plurnk/plurnk-contracts";
+import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { providerRequestFromStorageRow, type ProviderRequestStorageRow } from "../loop/provider-accounting.ts";
 
 const describeNonError = (value: unknown): string => {
@@ -31,6 +33,45 @@ const authoredPath = (text: string | null): ParsedPath | null => {
     if (text === null) return null;
     const value: unknown = JSON.parse(text);
     return Validator.validateParsedPath(value).valid ? Validator.assertParsedPath(value) : null;
+};
+
+const projectToolCall = (tx: string | null | undefined, mimetypeTx: string | undefined): LogToolCallProjection | null => {
+    if (typeof tx !== "string" || tx.length === 0 || mimetypeTx !== "application/json") return null;
+    try {
+        const parsed: unknown = JSON.parse(tx);
+        if (!Validator.validatePlurnkStatement(parsed).valid) return null;
+        const call = PlurnkParser.toMcpCall(Validator.assertPlurnkStatement(parsed));
+        return {
+            server: call.server,
+            tool: call.tool,
+            aside: call.aside,
+            arguments: call.arguments,
+        };
+    } catch {
+        return null;
+    }
+};
+
+const resolvePreCurationBody = (row: {
+    readonly op: string | null;
+    readonly attrs: string;
+    readonly tx?: string | null;
+    readonly rx: string | null;
+    readonly mimetype_tx?: string;
+    readonly mimetype_rx: string;
+}): string => {
+    try {
+        return LogBody.resolve({
+            op: row.op,
+            attrs: row.attrs,
+            tx: row.tx ?? null,
+            rx: row.rx,
+            mimetypeTx: row.mimetype_tx,
+            mimetypeRx: row.mimetype_rx,
+        }).content;
+    } catch {
+        return "";
+    }
 };
 
 // A settled request's ledger row names its outcome and cost kind; one that does not has no accounting to read.
@@ -89,6 +130,7 @@ export default class EvidenceReader implements DigestEvidence {
             sessionRollupRows: db.digest_session_rollups.all<SessionRollupRow>(),
             opMixRows: db.digest_session_op_mix.all<OpMixRow>(),
             environmentRows: db.digest_execution_environments.all<ExecutionEnvironmentRow>(),
+            executionOutputs: db.digest_execution_outputs.all<ExecutionOutputRow>(),
             searchState: db.digest_channel_search_state.get<SearchStateRow>(),
             derivationState: db.digest_derivation_state.get<DerivationStateRow>(),
             dispositionCounts: db.digest_channel_disposition_counts.all<DispositionCountRow>(),
@@ -105,7 +147,10 @@ export default class EvidenceReader implements DigestEvidence {
             storage: rows.storage, searchState: rows.searchState, derivationState: rows.derivationState,
             turns: rows.turns.map(({ assistant_content, ...turn }) => ({ ...turn, packetEchoes: FabricatedLog.echoes(assistant_content ?? "") })),
             logEntries: rows.logEntries.map(({ target_tx, ...row }) => ({
-                ...row, target: renderTarget(row, sessionRoots.get(row.session_id) ?? null, authoredPath(target_tx)),
+                ...row,
+                target: renderTarget(row, sessionRoots.get(row.session_id) ?? null, authoredPath(target_tx)),
+                body: resolvePreCurationBody(row),
+                toolCall: projectToolCall(row.tx, row.mimetype_tx),
                 ...(decisions.has(row.id) ? { proposalDecision: decisions.get(row.id) } : {}),
             })),
             providerRequests: rows.providerRequests.map((row) => {
