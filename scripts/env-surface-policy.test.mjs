@@ -271,7 +271,7 @@ describe("default grammar and dependency policy", () => {
     });
 });
 
-test("{§host-path-layout} {§test-artifact-retention} host path policy rejects direct home reconstruction outside the owning resolvers", () => {
+test("{§host-path-layout} {§test-artifact-retention} host path policy rejects direct home reconstruction and literal developer home paths across source and tests", () => {
     assert.deepEqual(
         hostPathViolations([{ name: "scripts/tool.mjs", content: 'resolve(homedir(), ".config", "plurnk")' }]),
         ["scripts/tool.mjs: reconstructs a host path from homedir() outside plurnk-core/src/config/HostPaths.ts or scripts/lib/benchmarks-root.mjs"],
@@ -280,10 +280,29 @@ test("{§host-path-layout} {§test-artifact-retention} host path policy rejects 
         hostPathViolations([{ name: "pkg/path.ts", content: 'join(homedir(), ".local", "share")' }]),
         ["pkg/path.ts: reconstructs a host path from homedir() outside plurnk-core/src/config/HostPaths.ts or scripts/lib/benchmarks-root.mjs"],
     );
+    assert.deepEqual(
+        hostPathViolations([{ name: "pkg/path.ts", content: 'const p = "/home/ada/.config/plurnk";' }]),
+        ["pkg/path.ts: spells literal host home path(s) /home/ada"],
+    );
+    const linuxHome = ["", "home", "devbox"].join("/");
+    const linuxLeak = `${linuxHome}/.local/bin/python`;
+    const macBareLeak = ["", "Users", "devbox"].join("/");
+    const wptPath = ["file:///C:", "Users", "Domenic", "test"].join("/");
+    assert.deepEqual(
+        hostPathViolations([
+            { name: "plurnk-digest/src/Atif.test.ts", content: `const py = "${linuxLeak}";` },
+            { name: "plurnk-core/src/service.test.ts", content: `const home = "${macBareLeak}";` },
+        ]),
+        [
+            `plurnk-digest/src/Atif.test.ts: spells literal host home path(s) ${linuxHome}`,
+            `plurnk-core/src/service.test.ts: spells literal host home path(s) ${macBareLeak}`,
+        ],
+    );
     assert.deepEqual(hostPathViolations([
         { name: "plurnk-core/src/config/HostPaths.ts", content: 'resolve(homedir(), ".config")' },
         { name: "scripts/lib/benchmarks-root.mjs", content: 'join(homedir(), "benchmarks")' },
-        { name: "plurnk-core/src/example.test.ts", content: 'join(homedir(), ".cache")' },
+        { name: "plurnk-core/src/example.test.ts", content: 'join(homedir(), ".cache"); const fixture = "/home/ada/.config/plurnk";' },
+        { name: "plurnk-parser/test/fixtures/wpt-url/urltestdata.json", content: `"${wptPath}"` },
     ]), []);
 });
 

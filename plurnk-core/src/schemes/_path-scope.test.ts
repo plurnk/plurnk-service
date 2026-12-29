@@ -13,7 +13,7 @@ test("{§find} terminal `*` is a complete one-level structural selector", () => 
 test("{§find} terminal `**` is a complete recursive structural selector", () => {
     const root = pathScope("**", true);
     assert.equal(pathScopeMatches(root, ".env.defaults"), true);
-    assert.equal(pathScopeMatches(root, ".github/workflows/ci.yml"), true);
+    assert.equal(pathScopeMatches(root, ".well-known/security.txt"), true);
 
     const nested = pathScope("src/**", true);
     assert.equal(pathScopeMatches(nested, "src/a.ts"), true);
@@ -74,12 +74,12 @@ test("{§find-result-projection} one-level maps group every deeper entry under e
     const scope = pathScope("*", true);
     assert.deepEqual(pathFolderSummaries(scope, [
         ".env.defaults",
-        ".github/workflows/ci.yml",
+        ".well-known/security.txt",
         "README.md",
         "src/a.ts",
         "src/deep/b.ts",
     ]), [
-        { selector: ".github/**", pathnames: [".github/workflows/ci.yml"] },
+        { selector: ".well-known/**", pathnames: [".well-known/security.txt"] },
         { selector: "src/**", pathnames: ["src/a.ts", "src/deep/b.ts"] },
     ]);
 });

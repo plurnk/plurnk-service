@@ -1077,8 +1077,8 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                         h.port.workspaces.push({
                             id: 13,
                             name: "gookie",
-                            projectRoot: "/home/hyzen/ptl/roblox-family-planner/gookie",
-                            projectLabel: "~/ptl/roblox-family-planner/gookie",
+                            projectRoot: "/home/ada/projects/gookie",
+                            projectLabel: "~/projects/gookie",
                             createdAt: "2026-10-25T00:00:00.000Z",
                             archivedAt: null,
                         });
@@ -1096,12 +1096,12 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                         });
                         const resumedByBare = await opConn.request(methods.agent.session.resume, {
                             sessionId: "gookie",
-                            cwd: "/home/hyzen/ptl/roblox-family-planner/gookie",
+                            cwd: "/home/ada/projects/gookie",
                         });
                         assert.ok(Array.isArray(resumedByBare.configOptions));
                         const resumedByNamedQualified = await opConn.request(methods.agent.session.resume, {
                             sessionId: "gookie#gookie",
-                            cwd: "/home/hyzen/ptl/roblox-family-planner/gookie",
+                            cwd: "/home/ada/projects/gookie",
                         });
                         assert.ok(Array.isArray(resumedByNamedQualified.configOptions));
                         const statusByNamedQualified = await opConn.request(methods.agent.session.status, {
@@ -1217,7 +1217,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                         scoutUpdates.length = 0;
                         const scoutGookieResumed = await scoutConn.request(methods.agent.session.resume, {
                             sessionId: "gookie",
-                            cwd: "/home/hyzen/ptl/roblox-family-planner/gookie",
+                            cwd: "/home/ada/projects/gookie",
                             replayFrom: { type: "start" },
                         });
                         const scoutGookieStatusMeta = (

@@ -1,20 +1,332 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 import SqlRiteSync from "@possumtech/sqlrite/sync";
 import Atif, { AtifSelectionError } from "./Atif.ts";
 import type { DigestEvidence, EvidencePacket, EvidenceRows } from "./evidence.ts";
 import Share from "./Share.ts";
 
-const HARBOR_PYTHON = "/home/hyzen/.local/share/uv/tools/harbor/bin/python";
+const assertUniqueJsonObjectKeys = (jsonBytes: string): void => {
+    let idx = 0;
+    const len = jsonBytes.length;
+    const skipWs = (): void => {
+        while (idx < len) {
+            const ch = jsonBytes.charCodeAt(idx);
+            if (ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d) idx += 1;
+            else break;
+        }
+    };
+    const readString = (): string => {
+        const start = idx;
+        idx += 1;
+        while (idx < len) {
+            const ch = jsonBytes.charCodeAt(idx);
+            if (ch === 0x5c) {
+                idx += 2;
+                continue;
+            }
+            if (ch === 0x22) {
+                idx += 1;
+                return JSON.parse(jsonBytes.slice(start, idx)) as string;
+            }
+            idx += 1;
+        }
+        throw new Error("Unterminated JSON string");
+    };
+    const skipValue = (): void => {
+        skipWs();
+        const ch = jsonBytes.charCodeAt(idx);
+        if (ch === 0x7b) {
+            idx += 1;
+            skipWs();
+            if (jsonBytes.charCodeAt(idx) === 0x7d) {
+                idx += 1;
+                return;
+            }
+            const seen = new Set<string>();
+            while (idx < len) {
+                skipWs();
+                const key = readString();
+                if (seen.has(key)) throw new Error(`Duplicate JSON field: ${key}`);
+                seen.add(key);
+                skipWs();
+                if (jsonBytes.charCodeAt(idx) !== 0x3a) throw new Error("Expected ':' in JSON object");
+                idx += 1;
+                skipValue();
+                skipWs();
+                const sep = jsonBytes.charCodeAt(idx);
+                if (sep === 0x2c) {
+                    idx += 1;
+                    continue;
+                }
+                if (sep === 0x7d) {
+                    idx += 1;
+                    return;
+                }
+                throw new Error("Expected ',' or '}' in JSON object");
+            }
+        } else if (ch === 0x5b) {
+            idx += 1;
+            skipWs();
+            if (jsonBytes.charCodeAt(idx) === 0x5d) {
+                idx += 1;
+                return;
+            }
+            while (idx < len) {
+                skipValue();
+                skipWs();
+                const sep = jsonBytes.charCodeAt(idx);
+                if (sep === 0x2c) {
+                    idx += 1;
+                    continue;
+                }
+                if (sep === 0x5d) {
+                    idx += 1;
+                    return;
+                }
+                throw new Error("Expected ',' or ']' in JSON array");
+            }
+        } else if (ch === 0x22) {
+            readString();
+        } else {
+            while (idx < len) {
+                const c = jsonBytes.charCodeAt(idx);
+                if (c === 0x2c || c === 0x7d || c === 0x5d || c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) {
+                    break;
+                }
+                idx += 1;
+            }
+        }
+    };
+    skipValue();
+};
+
+const TRAJECTORY_KEYS = new Set([
+    "schema_version",
+    "session_id",
+    "trajectory_id",
+    "agent",
+    "steps",
+    "notes",
+    "final_metrics",
+    "continued_trajectory_ref",
+    "extra",
+    "subagent_trajectories",
+]);
+const AGENT_KEYS = new Set(["name", "version", "model_name", "tool_definitions", "extra"]);
+const STEP_KEYS = new Set([
+    "step_id",
+    "timestamp",
+    "source",
+    "model_name",
+    "reasoning_effort",
+    "message",
+    "reasoning_content",
+    "tool_calls",
+    "observation",
+    "metrics",
+    "is_copied_context",
+    "llm_call_count",
+    "extra",
+]);
+const TOOL_CALL_KEYS = new Set(["tool_call_id", "function_name", "arguments", "extra"]);
+const OBSERVATION_KEYS = new Set(["results"]);
+const OBSERVATION_RESULT_KEYS = new Set(["source_call_id", "content", "subagent_trajectory_ref", "extra"]);
+const SUBAGENT_REF_KEYS = new Set(["trajectory_id", "session_id", "trajectory_path", "extra"]);
+const METRICS_KEYS = new Set(["prompt_tokens", "completion_tokens", "cached_tokens", "cost_usd", "extra"]);
+const FINAL_METRICS_KEYS = new Set([
+    "total_prompt_tokens",
+    "total_completion_tokens",
+    "total_cached_tokens",
+    "total_cost_usd",
+    "total_steps",
+    "extra",
+]);
+
+const asStrictObject = (value: unknown, allowed: ReadonlySet<string>, label: string): Record<string, unknown> => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error(`${label} must be a JSON object`);
+    }
+    const record = value as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+        if (!allowed.has(key)) throw new Error(`${label} contains unexpected key '${key}'`);
+    }
+    return record;
+};
+
+const assertOptionalRecord = (value: unknown, label: string): Record<string, unknown> | undefined => {
+    if (value === undefined) return undefined;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error(`${label} must be a JSON object`);
+    }
+    return value as Record<string, unknown>;
+};
+
+const assertOptionalFiniteNumber = (value: unknown, label: string): void => {
+    if (value === undefined) return;
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new Error(`${label} must be a finite number`);
+    }
+};
+
+const validateAtifTrajectory = (value: unknown, label = "trajectory"): Record<string, unknown> => {
+    const trace = asStrictObject(value, TRAJECTORY_KEYS, label);
+    if (trace.schema_version !== "ATIF-v1.7") {
+        throw new Error(`${label}.schema_version must be 'ATIF-v1.7'`);
+    }
+    const agent = asStrictObject(trace.agent, AGENT_KEYS, `${label}.agent`);
+    if (typeof agent.name !== "string" || agent.name.length === 0) {
+        throw new Error(`${label}.agent.name must be a non-empty string`);
+    }
+    if (typeof agent.version !== "string" || agent.version.length === 0) {
+        throw new Error(`${label}.agent.version must be a non-empty string`);
+    }
+    assertOptionalRecord(agent.extra, `${label}.agent.extra`);
+    assertOptionalRecord(trace.extra, `${label}.extra`);
+
+    if (!Array.isArray(trace.steps) || trace.steps.length === 0) {
+        throw new Error(`${label}.steps must be a non-empty array`);
+    }
+    for (let i = 0; i < trace.steps.length; i += 1) {
+        const stepLabel = `${label}.steps[${i}]`;
+        const step = asStrictObject(trace.steps[i], STEP_KEYS, stepLabel);
+        if (step.step_id !== i + 1) throw new Error(`${stepLabel}.step_id must equal ${i + 1}`);
+        if (step.source !== "system" && step.source !== "user" && step.source !== "agent") {
+            throw new Error(`${stepLabel}.source is invalid`);
+        }
+        if (typeof step.message !== "string") throw new Error(`${stepLabel}.message must be a string`);
+        assertOptionalRecord(step.extra, `${stepLabel}.extra`);
+        if (step.source !== "agent") {
+            if (step.tool_calls !== undefined || step.reasoning_content !== undefined || step.metrics !== undefined) {
+                throw new Error(`${stepLabel} (${step.source}) cannot carry agent-only fields`);
+            }
+        }
+        if (step.tool_calls !== undefined) {
+            if (!Array.isArray(step.tool_calls)) throw new Error(`${stepLabel}.tool_calls must be an array`);
+            for (const tc of step.tool_calls) {
+                const call = asStrictObject(tc, TOOL_CALL_KEYS, `${stepLabel}.tool_calls[]`);
+                if (typeof call.tool_call_id !== "string" || call.tool_call_id.length === 0) {
+                    throw new Error(`${stepLabel}.tool_calls[].tool_call_id must be non-empty`);
+                }
+                if (typeof call.function_name !== "string" || call.function_name.length === 0) {
+                    throw new Error(`${stepLabel}.tool_calls[].function_name must be non-empty`);
+                }
+                assertOptionalRecord(call.arguments, `${stepLabel}.tool_calls[].arguments`);
+                if (call.arguments === undefined) {
+                    throw new Error(`${stepLabel}.tool_calls[].arguments is required`);
+                }
+            }
+        }
+        if (step.observation !== undefined) {
+            const obs = asStrictObject(step.observation, OBSERVATION_KEYS, `${stepLabel}.observation`);
+            if (!Array.isArray(obs.results)) throw new Error(`${stepLabel}.observation.results must be an array`);
+            for (const item of obs.results) {
+                const res = asStrictObject(item, OBSERVATION_RESULT_KEYS, `${stepLabel}.observation.results[]`);
+                assertOptionalRecord(res.extra, `${stepLabel}.observation.results[].extra`);
+                if (res.subagent_trajectory_ref !== undefined) {
+                    if (!Array.isArray(res.subagent_trajectory_ref)) {
+                        throw new Error(`${stepLabel}.observation.results[].subagent_trajectory_ref must be an array`);
+                    }
+                    for (const ref of res.subagent_trajectory_ref) {
+                        const r = asStrictObject(ref, SUBAGENT_REF_KEYS, `${stepLabel}.subagent_trajectory_ref[]`);
+                        assertOptionalRecord(r.extra, `${stepLabel}.subagent_trajectory_ref[].extra`);
+                    }
+                }
+            }
+        }
+        if (step.metrics !== undefined) {
+            const m = asStrictObject(step.metrics, METRICS_KEYS, `${stepLabel}.metrics`);
+            assertOptionalFiniteNumber(m.prompt_tokens, `${stepLabel}.metrics.prompt_tokens`);
+            assertOptionalFiniteNumber(m.completion_tokens, `${stepLabel}.metrics.completion_tokens`);
+            assertOptionalFiniteNumber(m.cached_tokens, `${stepLabel}.metrics.cached_tokens`);
+            assertOptionalFiniteNumber(m.cost_usd, `${stepLabel}.metrics.cost_usd`);
+            assertOptionalRecord(m.extra, `${stepLabel}.metrics.extra`);
+        }
+    }
+
+    if (trace.final_metrics !== undefined) {
+        const fm = asStrictObject(trace.final_metrics, FINAL_METRICS_KEYS, `${label}.final_metrics`);
+        assertOptionalFiniteNumber(fm.total_prompt_tokens, `${label}.final_metrics.total_prompt_tokens`);
+        assertOptionalFiniteNumber(fm.total_completion_tokens, `${label}.final_metrics.total_completion_tokens`);
+        assertOptionalFiniteNumber(fm.total_cached_tokens, `${label}.final_metrics.total_cached_tokens`);
+        assertOptionalFiniteNumber(fm.total_cost_usd, `${label}.final_metrics.total_cost_usd`);
+        assertOptionalFiniteNumber(fm.total_steps, `${label}.final_metrics.total_steps`);
+        assertOptionalRecord(fm.extra, `${label}.final_metrics.extra`);
+    }
+
+    if (trace.subagent_trajectories !== undefined) {
+        if (!Array.isArray(trace.subagent_trajectories)) {
+            throw new Error(`${label}.subagent_trajectories must be an array`);
+        }
+        for (let i = 0; i < trace.subagent_trajectories.length; i += 1) {
+            validateAtifTrajectory(trace.subagent_trajectories[i], `${label}.subagent_trajectories[${i}]`);
+        }
+    }
+    return trace;
+};
+
+const resolveHarborPythonFromPath = (): string | null => {
+    for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+        if (dir.length === 0) continue;
+        const cli = join(dir, "harbor");
+        if (!existsSync(cli)) continue;
+        try {
+            const firstLine = readFileSync(cli, "utf8").split("\n", 1)[0] ?? "";
+            if (!firstLine.startsWith("#!")) continue;
+            const tokens = firstLine.slice(2).trim().split(/\s+/u);
+            const candidate = tokens[0] === "/usr/bin/env" ? tokens[1] : tokens[0];
+            if (candidate && candidate.includes("python") && (!candidate.startsWith("/") || existsSync(candidate))) {
+                return candidate;
+            }
+        } catch {
+            continue;
+        }
+    }
+    return null;
+};
+
+const HARBOR_PYTHON = resolveHarborPythonFromPath();
 
 const validateWithHarborAndHlb = (jsonBytes: string): "ok" | "partial" | "invalid" => {
-    if (!existsSync(HARBOR_PYTHON)) return "ok";
-    const script = `
+    const parsed: unknown = JSON.parse(jsonBytes);
+    assertUniqueJsonObjectKeys(jsonBytes);
+    const root = validateAtifTrajectory(parsed);
+
+    let verdict: "ok" | "partial" | "invalid" = "invalid";
+    const pending: Array<Record<string, unknown>> = [root];
+    while (pending.length > 0) {
+        const trace = pending.pop();
+        if (!trace) continue;
+        const extra = assertOptionalRecord(trace.extra, "extra");
+        if ((extra?.partial ?? false) !== false) {
+            verdict = "partial";
+            break;
+        }
+        if (Array.isArray(trace.subagent_trajectories)) {
+            for (const sub of trace.subagent_trajectories) {
+                pending.push(sub as Record<string, unknown>);
+            }
+        }
+    }
+    if (verdict !== "partial") {
+        for (const rawStep of root.steps as Array<Record<string, unknown>>) {
+            if (rawStep.source !== "agent") continue;
+            const calls = Array.isArray(rawStep.tool_calls) ? rawStep.tool_calls : [];
+            const reasoning = typeof rawStep.reasoning_content === "string" ? rawStep.reasoning_content.trim() : "";
+            const message = typeof rawStep.message === "string" ? rawStep.message.trim() : "";
+            if (calls.length > 0 || reasoning.length > 0 || message.length > 0) {
+                verdict = "ok";
+                break;
+            }
+        }
+    }
+
+    if (HARBOR_PYTHON !== null) {
+        const script = `
 import json, math, sys
 from harbor.models.trajectories.trajectory import Trajectory
 
@@ -51,14 +363,14 @@ for step in trajectory.steps:
         sys.exit(0)
 print("invalid")
 `;
-    const out = execFileSync(HARBOR_PYTHON, ["-c", script], {
-        input: Buffer.from(jsonBytes, "utf8"),
-        encoding: "utf8",
-    }).trim();
-    if (out !== "ok" && out !== "partial" && out !== "invalid") {
-        throw new Error(`Unexpected validator output: ${out}`);
+        const out = execFileSync(HARBOR_PYTHON, ["-c", script], {
+            input: Buffer.from(jsonBytes, "utf8"),
+            encoding: "utf8",
+        }).trim();
+        assert.equal(out, verdict, "Harbor Pydantic verdict must match pure-TypeScript ATIF validator");
     }
-    return out;
+
+    return verdict;
 };
 
 const emptyRows = (overrides: Partial<EvidenceRows> = {}): EvidenceRows => ({
@@ -1103,6 +1415,11 @@ test("{§atif-trajectory-export}: interrupted/unsettled runs set extra.partial=t
     assert.equal(partialTrace.steps[0]?.source, "user");
     assert.equal(partialTrace.steps[0]?.message, "Long running task interrupted mid-turn");
     assert.equal(validateWithHarborAndHlb(Atif.stringify(partialTrace)), "partial");
+    assert.equal(
+        validateWithHarborAndHlb(Atif.stringify({ ...partialTrace, extra: { ...partialTrace.extra, partial: false } })),
+        "invalid",
+    );
+    assert.throws(() => validateWithHarborAndHlb('{"a":1,"a":2}'), /Duplicate JSON field/u);
 
     // Selection errors: missing workspace (404), missing session (404), ambiguous root sessions (400)
     assert.throws(

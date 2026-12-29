@@ -814,7 +814,7 @@ test("{§session-capability-scope} {§credential-authority} {§workspace-files} 
         "src/agents.ts",
         "docs/AGENTS-guide.md",
         "src/.agents-notes.md",
-        ".github/workflows/ci.yml",
+        ".well-known/security.txt",
         ".gitignore",
         ".gitattributes",
     ]) {

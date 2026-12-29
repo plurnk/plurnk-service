@@ -126,7 +126,7 @@ test("{§find} a single-star path glob lists one level with actionable recursive
     try {
         await seedEntries(db, workspaceId, sessionId, [
             [".env.defaults", "defaults"],
-            [".github/workflows/ci.yml", "workflow"],
+            [".well-known/security.txt", "security"],
             ["README.md", "root"],
             ["src/.hidden.ts", "hidden child"],
             ["src/index.ts", "direct child"],
@@ -140,7 +140,7 @@ test("{§find} a single-star path glob lists one level with actionable recursive
         assert.equal(root.status, 200);
         assert.deepEqual(paths(root), [
             "workspace:///.env.defaults",
-            "workspace:///.github/**",
+            "workspace:///.well-known/**",
             "workspace:///docs/**",
             "workspace:///README.md",
             "workspace:///src/**",
@@ -158,13 +158,13 @@ test("{§find} a single-star path glob lists one level with actionable recursive
             "workspace:///src/lib/**",
         ]);
 
-        const dotDrill = await session.find(findStmt(url(".github/**")), ctx);
-        assert.deepEqual(paths(dotDrill), ["workspace:///.github/workflows/ci.yml"]);
+        const dotDrill = await session.find(findStmt(url(".well-known/**")), ctx);
+        assert.deepEqual(paths(dotDrill), ["workspace:///.well-known/security.txt"]);
 
         const recursive = await session.find(findStmt(url("**")), ctx);
         assert.deepEqual(paths(recursive), [
             "workspace:///.env.defaults",
-            "workspace:///.github/workflows/ci.yml",
+            "workspace:///.well-known/security.txt",
             "workspace:///README.md",
             "workspace:///docs/guide.md",
             "workspace:///src/.hidden.ts",

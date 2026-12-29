@@ -1,6 +1,5 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import EvidenceReader from "@plurnk/plurnk-service/evidence";
 import Engine from "../../src/loop/Engine.ts";
 import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
@@ -875,8 +874,11 @@ test("{§share} {§http-host} {§atif-trajectory-export}: GET /share?format=atif
     const rawJson = await atifRes.text();
     const trajectory = JSON.parse(rawJson) as {
         schema_version: string;
+        agent: { name: string; version: string };
         extra?: { partial?: boolean };
+        final_metrics?: { total_steps?: number };
         steps: Array<{
+            step_id: number;
             source: string;
             message: string;
             observation?: {
@@ -887,12 +889,23 @@ test("{§share} {§http-host} {§atif-trajectory-export}: GET /share?format=atif
                 }>;
             };
         }>;
-        subagent_trajectories?: Array<{ trajectory_id?: string; extra?: { partial?: boolean } }>;
+        subagent_trajectories?: Array<{
+            trajectory_id?: string;
+            steps: Array<{ step_id: number; source: string; message: string }>;
+            extra?: { partial?: boolean };
+        }>;
     };
     assert.equal(trajectory.schema_version, "ATIF-v1.7");
+    assert.equal(trajectory.agent.name, "plurnk");
     assert.equal(trajectory.extra?.partial, false);
+    assert.deepEqual(
+        trajectory.steps.map((s) => s.step_id),
+        trajectory.steps.map((_, idx) => idx + 1),
+    );
+    assert.equal(trajectory.final_metrics?.total_steps, trajectory.steps.length);
     assert.equal(trajectory.subagent_trajectories?.length, 1);
     assert.equal(trajectory.subagent_trajectories?.[0]?.extra?.partial, false);
+    assert.ok((trajectory.subagent_trajectories?.[0]?.steps.length ?? 0) >= 2);
 
     // Verify the kill-curated READ observation still retains `PRE_CURATION_FORENSIC_PAYLOAD` in ATIF!
     const allObs = trajectory.steps.flatMap((s) => s.observation?.results ?? []);
@@ -903,27 +916,6 @@ test("{§share} {§http-host} {§atif-trajectory-export}: GET /share?format=atif
     // Verify final agent message carries `Completed ATIF verification.`
     const agentMessages = trajectory.steps.filter((s) => s.source === "agent" && s.message.trim().length > 0);
     assert.equal(agentMessages.at(-1)?.message, "Completed ATIF verification.");
-
-    // Validate against Harbor Pydantic `Trajectory.model_validate` + `hlb/trajectory_validation.py` when present.
-    const harborPy = "/home/hyzen/.local/share/uv/tools/harbor/bin/python";
-    if (existsSync(harborPy)) {
-        const verdict = execFileSync(
-            harborPy,
-            [
-                "-c",
-                [
-                    "import json, sys",
-                    "from harbor.models.trajectories.trajectory import Trajectory",
-                    "t = Trajectory.model_validate(json.loads(sys.stdin.read()))",
-                    "assert (t.extra or {}).get('partial') is False",
-                    "assert all((s.extra or {}).get('partial') is False for s in (t.subagent_trajectories or []))",
-                    "print('VALID')",
-                ].join("; "),
-            ],
-            { input: rawJson, encoding: "utf8" },
-        ).trim();
-        assert.equal(verdict, "VALID");
-    }
 
     // Verify CLI `runShareCli` writes `<logsDir>/trajectory.json` from a live WAL database snapshot.
     const logsDir = join(root, "harbor-logs");
