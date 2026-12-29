@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { canonicalForgeOrigin } from "./lib/release-authority.mjs";
@@ -54,17 +54,54 @@ const optionalGitConfig = async (root, key, run) => {
 export const prepareSignedReleaseAssets = async ({ directory, repo, root, archives }, run = output) => {
     const uniqueArchives = [...new Set(archives)].toSorted();
     if (uniqueArchives.length === 0) return [];
-    const lines = [];
+    const entries = new Map();
+    let cliArchiveDigest = null;
+    let cliArchiveVersion = null;
     for (const archive of uniqueArchives) {
         if (path.basename(archive) !== archive) {
             throw new Error(`${repo}: release archive must be a flat filename, got ${archive}`);
         }
         const bytes = await readFile(path.join(directory, archive));
         const digest = createHash("sha256").update(bytes).digest("hex");
-        lines.push(`${digest}  ${archive}`);
+        entries.set(archive, digest);
+        if (repo === "plurnk") {
+            const match = /^plurnk-plurnk-(.+)\.tgz$/u.exec(archive);
+            if (match !== null) {
+                cliArchiveVersion = match[1];
+                cliArchiveDigest = digest;
+            }
+        }
     }
     const outDir = path.join(directory, "checksums", repo);
     await mkdir(outDir, { recursive: true });
+    const extraAssets = [];
+    if (repo === "plurnk" && cliArchiveVersion !== null && cliArchiveDigest !== null) {
+        let sourceInstaller = null;
+        try {
+            sourceInstaller = await readFile(path.join(root, "install.sh"), "utf8");
+        } catch (error) {
+            if (error?.code !== "ENOENT") throw error;
+        }
+        if (sourceInstaller !== null) {
+            const verRe = /^DEFAULT_PLURNK_VERSION="[^"]*"$/mu;
+            const shaRe = /^DEFAULT_PLURNK_SHA256="[^"]*"$/mu;
+            if (!verRe.test(sourceInstaller) || !shaRe.test(sourceInstaller)) {
+                throw new Error(`${repo}: install.sh is missing DEFAULT_PLURNK_VERSION or DEFAULT_PLURNK_SHA256 stamp anchors`);
+            }
+            const stamped = sourceInstaller
+                .replace(verRe, `DEFAULT_PLURNK_VERSION="${cliArchiveVersion}"`)
+                .replace(shaRe, `DEFAULT_PLURNK_SHA256="${cliArchiveDigest}"`);
+            const installerPath = path.join(outDir, "install.sh");
+            await writeFile(installerPath, stamped, { encoding: "utf8", mode: 0o755 });
+            await chmod(installerPath, 0o755);
+            const installerDigest = createHash("sha256").update(Buffer.from(stamped, "utf8")).digest("hex");
+            entries.set("install.sh", installerDigest);
+            extraAssets.push(installerPath);
+        }
+    }
+    const lines = [...entries.entries()]
+        .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([name, digest]) => `${digest}  ${name}`);
     const sumsPath = path.join(outDir, "SHA256SUMS");
     const ascPath = path.join(outDir, "SHA256SUMS.asc");
     await writeFile(sumsPath, `${lines.join("\n")}\n`, "utf8");
@@ -82,7 +119,7 @@ export const prepareSignedReleaseAssets = async ({ directory, repo, root, archiv
         sumsPath,
     ], root);
     await run(gpg, ["--verify", ascPath, sumsPath], root);
-    return [sumsPath, ascPath, ...uniqueArchives.map((archive) => path.join(directory, archive))];
+    return [sumsPath, ascPath, ...extraAssets, ...uniqueArchives.map((archive) => path.join(directory, archive))];
 };
 
 // {§release-finalization}: explicit commits come only from the verified train;
