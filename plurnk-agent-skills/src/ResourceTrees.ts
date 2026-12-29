@@ -1,5 +1,6 @@
 // {§provided-skills-module-slice} {§agent-skills-directory} Contained filesystem, single-file,
 // and inline resource trees shared by Agent Skills and Personas.
+import { createHash } from "node:crypto";
 import { readFile, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { FileByteSource, GeneratedByteSource, type ByteSource } from "@plurnk/plurnk-schemes";
@@ -19,7 +20,10 @@ export interface DocumentResourceTree {
     readonly document: SkillDocument;
     list(): Promise<string[]>;
     resource(pathname: string): ByteSource;
+    fingerprint?(): Promise<string>;
 }
+
+const sha256Hex = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 export const assertContainedPath = (
     root: string,
@@ -120,6 +124,16 @@ export class ContainedDirectoryTree implements DocumentResourceTree {
         await visit("", new Set());
         return files.toSorted();
     }
+
+    async fingerprint(): Promise<string> {
+        const paths = await this.list();
+        const outer = createHash("sha256");
+        for (const pathname of paths) {
+            const bytes = await this.read(pathname);
+            outer.update(`${pathname}\0${sha256Hex(bytes)}\n`);
+        }
+        return outer.digest("hex");
+    }
 }
 
 export class SingleFileResourceTree implements DocumentResourceTree {
@@ -155,6 +169,13 @@ export class SingleFileResourceTree implements DocumentResourceTree {
         }
         return new FileByteSource(async () => this.file);
     }
+
+    async fingerprint(): Promise<string> {
+        const bytes = await readFile(this.file);
+        return createHash("sha256")
+            .update(`${this.#entryName}\0${sha256Hex(bytes)}\n`)
+            .digest("hex");
+    }
 }
 
 export class InlineResourceTree implements DocumentResourceTree {
@@ -189,5 +210,11 @@ export class InlineResourceTree implements DocumentResourceTree {
             });
         }
         return new GeneratedByteSource(async () => this.#bytes);
+    }
+
+    async fingerprint(): Promise<string> {
+        return createHash("sha256")
+            .update(`${this.#entryName}\0${sha256Hex(this.#bytes)}\n`)
+            .digest("hex");
     }
 }

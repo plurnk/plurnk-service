@@ -20,6 +20,10 @@
             "description": "The authority holding this definition disabled when state is 'disabled': 'host', 'service', or 'workspace' when locked by an outer tier, or 'client' / 'model' at the current scope.",
             "enum": ["host", "service", "workspace", "client", "model"]
         },
+        "posture": {
+            "description": "Catalog default-inactive posture ('opt-in') when state is 'disabled' without an administrative prohibition, allowing subordinate scopes to enable the definition.",
+            "enum": ["opt-in"]
+        },
         "definition": { "type": "object" },
         "provenance": {
             "description": "The winning configuration input, when supplied by a source reader. Independent of origin and readiness; absent for locally owned definitions or host-provided resources without a configuration input.",

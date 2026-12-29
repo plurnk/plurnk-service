@@ -18,6 +18,7 @@ import type {
     FunctionalityIdentity,
     FunctionalityOrigin,
     FunctionalityOutcome,
+    FunctionalityPosture,
     FunctionalityPreparation,
     FunctionalityPrepared,
     FunctionalityPreparedDefinition,
@@ -32,6 +33,27 @@ import type {
     WorkspaceCapabilityIdentity,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
+
+export type {
+    FunctionalityAdmission,
+    FunctionalityCaller,
+    FunctionalityCandidate,
+    FunctionalityDefinitionSource,
+    FunctionalityDefinitionState,
+    FunctionalityDiscoverInput,
+    FunctionalityDiscoverPage,
+    FunctionalityDiscoverQuery,
+    FunctionalityFamilyHandle,
+    FunctionalityIdentity,
+    FunctionalityOrigin,
+    FunctionalityOutcome,
+    FunctionalityPosture,
+    FunctionalityPreparation,
+    FunctionalityPrepared,
+    FunctionalityPreparedDefinition,
+    FunctionalityScope,
+    FunctionalityServiceDefinition,
+};
 
 export type ModuleActionScope = "daemon" | "workspace" | "session";
 
@@ -100,6 +122,9 @@ export interface FunctionalityAdapter<Runtime = never, SchemeFacet = never, Defi
     // Absent means `["workspace"]`. The first non-`service` scope is the model default;
     // `service` registers strictly client-only `service.<family>.*` actions.
     readonly scopes?: readonly FunctionalityScope[];
+    // {§functionality-coordinator} Optional selection-only scopes (`session`) exposing
+    // `<scope>.<family>.{list,enable,disable,remove}` overrides over inherited definitions.
+    readonly selectionScopes?: readonly ("session")[];
     // {§module-workspace-residency} Absent or `"exclusive"`: workspace mutations and refreshes contend
     // for `#workspaceGate` exclusivity. `"none"`: snapshot-independent family publishing zero `runtimes`
     // and zero `documents`, serialized on `(workspaceId, family)` without `#workspaceGate` contention.

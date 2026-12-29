@@ -29,12 +29,19 @@ export type ProjectRootConfinement = typeof PROJECT_ROOT_CONFINEMENTS[number];
 export const MCP_WORKSPACE_TRANSPORTS = ["stdio", "streamable-http"] as const;
 export type McpWorkspaceTransport = typeof MCP_WORKSPACE_TRANSPORTS[number];
 
+/** {§provider-configuration} Operator-enforced outbound provider egress confinement posture. */
+export interface ApplicationProvidersPolicy {
+    readonly publicOnly: boolean;
+    readonly httpsOnly: boolean;
+    readonly hosts?: readonly string[];
+}
+
 /** {§mcp-configuration} Operator-enforced workspace MCP confinement posture. */
 export interface ApplicationMcpPolicy {
     readonly workspaceTransports: readonly McpWorkspaceTransport[];
     readonly publicOnly: boolean;
     readonly httpsOnly?: boolean;
-    readonly hosts?: readonly string[] | null;
+    readonly hosts?: readonly string[];
 }
 
 /** {§skills-module} Admitted workspace skill source kinds. */
@@ -45,6 +52,8 @@ export type SkillWorkspaceSource = typeof SKILL_WORKSPACE_SOURCES[number];
 export interface ApplicationSkillsPolicy {
     readonly workspaceSources: readonly SkillWorkspaceSource[];
     readonly publicOnly: boolean;
+    readonly httpsOnly?: boolean;
+    readonly hosts?: readonly string[];
 }
 
 /** {§schedule-residency} Operator-enforced workspace schedule confinement posture. */
@@ -76,6 +85,7 @@ export interface ApplicationDaemonPolicy {
     readonly families?: readonly string[];
     readonly familyScopes?: Readonly<Record<string, readonly FunctionalityScope[]>>;
     readonly config?: ApplicationConfigPolicy;
+    readonly providers?: ApplicationProvidersPolicy;
     readonly mcp?: ApplicationMcpPolicy;
     readonly skills?: ApplicationSkillsPolicy;
     readonly schedule?: ApplicationSchedulePolicy;
@@ -650,6 +660,8 @@ export interface ApplicationPersonaProjection {
     readonly effort?: Effort;
     readonly outputSchema?: JsonSchema;
     readonly scopes?: readonly string[];
+    readonly skills?: readonly string[];
+    readonly mcp?: readonly string[];
     readonly visibility?: SessionVisibility;
     readonly metadata?: Readonly<Record<string, unknown>>;
 }

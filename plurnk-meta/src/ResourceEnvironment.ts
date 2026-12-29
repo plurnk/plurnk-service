@@ -1,24 +1,36 @@
 import Knob from "./Knob.ts";
 import ConfigurationError from "./ConfigurationError.ts";
 
+export type FunctionalityPosture = "active" | "opt-in" | "disabled";
+
 interface EnvironmentValue {
     readonly key: string;
     readonly value: string;
 }
 
+const POSTURE_VALUES = ["0", "1", "opt-in"] as const;
+
+const parsePosture = (
+    name: string,
+    environment: Readonly<Record<string, string | undefined>>,
+): FunctionalityPosture => {
+    const raw = Knob.choice(name, POSTURE_VALUES, environment);
+    return raw === "1" ? "active" : raw === "opt-in" ? "opt-in" : "disabled";
+};
+
 // {§env-knob}: syntax and independent controls only. Families own definition schemas.
 export default class ResourceEnvironment {
     readonly definitions: ReadonlyMap<string, EnvironmentValue>;
     readonly #settings = new Map<string, Map<string, EnvironmentValue>>();
-    readonly #enabled = new Map<string, boolean>();
-    readonly #defaultEnabled: boolean;
+    readonly #postures = new Map<string, FunctionalityPosture>();
+    readonly #defaultPosture: FunctionalityPosture;
 
     constructor(
         prefix: string,
         vocabulary: { readonly controls: readonly string[]; readonly settings: readonly string[]; readonly aliasPattern?: RegExp },
         environment: Readonly<Record<string, string | undefined>> = process.env,
     ) {
-        this.#defaultEnabled = Knob.flag(`${prefix}ENABLED`, environment);
+        this.#defaultPosture = parsePosture(`${prefix}ENABLED`, environment);
         const controls = new Set(["ENABLED", ...vocabulary.controls]);
         const settings = new Set(["ENABLED", ...vocabulary.settings]);
         const aliasPattern = vocabulary.aliasPattern ?? /^[a-z][a-z0-9-]*$/u;
@@ -44,13 +56,17 @@ export default class ResourceEnvironment {
             const fields = this.#settings.get(alias) ?? new Map<string, EnvironmentValue>();
             fields.set(setting, { key, value });
             this.#settings.set(alias, fields);
-            if (setting === "ENABLED") this.#enabled.set(alias, Knob.flag(key, environment));
+            if (setting === "ENABLED") this.#postures.set(alias, parsePosture(key, environment));
         }
         this.definitions = new Map([...definitions].toSorted(([left], [right]) => left.localeCompare(right)));
     }
 
+    posture(alias: string): FunctionalityPosture {
+        return this.#postures.get(alias) ?? this.#defaultPosture;
+    }
+
     enabled(alias: string): boolean {
-        return this.#enabled.get(alias) ?? this.#defaultEnabled;
+        return this.posture(alias) === "active";
     }
 
     settings(name: string): ReadonlyMap<string, EnvironmentValue> {

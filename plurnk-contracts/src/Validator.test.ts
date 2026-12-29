@@ -30,6 +30,24 @@ test("{§configuration-repair-path} lifecycle and discovery share source identif
     assert.deepEqual(Validator.assertFunctionalityListQuery({ query: "git", state: "active", origin: "workspace", offset: 10, limit: 10 }), {
         query: "git", state: "active", origin: "workspace", offset: 10, limit: 10,
     });
+    assert.deepEqual(Validator.assertFunctionalityListQuery({ state: "disabled", posture: "opt-in" }), {
+        state: "disabled", posture: "opt-in",
+    });
+    assert.throws(() => Validator.assertFunctionalityListQuery({ posture: "active" }), TypeError);
+    const optInResult = {
+        family: "skills",
+        definitions: [{ alias: "plurnk-book", origin: "host", state: "disabled", posture: "opt-in", provenance }],
+        offset: 0,
+        total: 1,
+    };
+    assert.deepEqual(Validator.assertFunctionalityListResult(optInResult), optInResult);
+    assert.throws(
+        () => Validator.assertFunctionalityListResult({
+            ...optInResult,
+            definitions: [{ alias: "plurnk-book", origin: "host", state: "disabled", posture: "disabled" }],
+        }),
+        TypeError,
+    );
     assert.throws(() => Validator.assertFunctionalityListQuery({ limit: 101 }), TypeError);
     assert.throws(() => Validator.assertFunctionalityListResult({ family: "mcp", definitions: [], offset: 0, total: 3 }), TypeError);
     assert.throws(() => Validator.assertFunctionalityListResult({ family: "mcp", definitions: [], offset: 0, total: 0, nextOffset: 1 }), TypeError);

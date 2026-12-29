@@ -6,7 +6,9 @@ import * as contract from "./index.ts";
 import type {
     DaemonModule,
     FunctionalityAdapter,
+    FunctionalityPosture,
     FunctionalitySeam,
+    FunctionalityServiceDefinition,
     FunctionalityWorkspaceGate,
     HttpModuleSurface,
     ModuleActionContext,
@@ -84,8 +86,12 @@ test("{§module-seam-slices} keyed workspace module entry and action-context typ
 test("{§module-contract} {§functionality-adapter} an adapter that prepares no runtime and exposes no facet fits every family's adapter type", () => {
     const fits: Assignable<FunctionalityAdapter, FunctionalityAdapter<Runtime, Facet>> = true;
     const gateFits: Assignable<FunctionalityWorkspaceGate, NonNullable<FunctionalityAdapter["workspaceGate"]>> = true;
+    const selectionFits: Assignable<readonly ("session")[], NonNullable<FunctionalityAdapter["selectionScopes"]>> = true;
+    const postureFits: Assignable<FunctionalityPosture, NonNullable<FunctionalityServiceDefinition["posture"]>> = true;
     assert.equal(fits, true);
     assert.equal(gateFits, true);
+    assert.equal(selectionFits, true);
+    assert.equal(postureFits, true);
 });
 
 test("{§module-contract} what a family owns is not in the base slice", () => {

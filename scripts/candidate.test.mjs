@@ -517,7 +517,7 @@ test("{§operator-config-precedence} personal resources stay inspectable but do 
     const personal = parseEnv(source);
     const disabled = await gateResourceEnvironment(envPath, {});
     assert.deepEqual(serviceDefinitions({ ...personal, PLURNK_MCP_ENABLED: "0", ...disabled }), [{
-        alias: "web-search", enabled: false,
+        alias: "web-search", enabled: false, posture: "disabled",
         definition: { type: "stdio", command: "node" },
         provenance: { kind: "environment", source: "PLURNK_MCP_web_search" },
     }]);
