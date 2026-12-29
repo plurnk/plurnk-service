@@ -1414,6 +1414,36 @@ test("{§persistent-search-index} [#91] PLURNK_SERVICE_SEARCH_EXCLUDE applies on
     }
 });
 
+test("{§persistent-search-index} PLURNK_SERVICE_SEARCH_MAX_BYTES excludes oversized bodies without invoking mimetypes.process while preserving direct READ", async (t) => {
+    const prev = process.env.PLURNK_SERVICE_SEARCH_MAX_BYTES;
+    process.env.PLURNK_SERVICE_SEARCH_MAX_BYTES = "64";
+    const mimetypes = new Mimetypes();
+    await mimetypes.ready();
+    const processSpy = t.mock.method(mimetypes, "process");
+    const db = await openMigrated();
+    try {
+        const workspaceId = await insertWorkspace(db, `oversize-${crypto.randomUUID()}`);
+        const sessionId = await insertSession(db, workspaceId);
+        const ctx = makeSchemeCtx({ db, workspaceId, sessionId, mimetypes });
+        const hugeCsv = `id,name,score\n${"1,alice,99\n".repeat(12)}`;
+        const pathname = "/app/input.csv";
+        await EntryCrud.writeEntry({ authority: "", pathname }, {
+            channels: { body: { content: hugeCsv, mimetype: "text/csv" } },
+        }, ctx, "file");
+        await SearchIndex.maintain(ctx);
+        assert.equal(processSpy.mock.callCount(), 0, "oversized body must never enter mimetypes.process");
+        const fileEntry = await db.test_get_entry_by_pathname_scheme.get<{ id: number }>({ scheme: "file", pathname });
+        const disp = await db.test_derivation_disposition.get<{ disposition: string; reason: string }>({ entry_id: fileEntry?.id ?? -1 });
+        assert.equal(disp?.disposition, "excluded");
+        assert.equal(disp?.reason, "larger than 64 bytes");
+        const readable = await EntryCrud.readEntry({ authority: "", pathname }, ctx, "file");
+        assert.equal(readable.entry?.channels.body?.content, hugeCsv);
+    } finally {
+        db.close();
+        if (prev === undefined) delete process.env.PLURNK_SERVICE_SEARCH_MAX_BYTES; else process.env.PLURNK_SERVICE_SEARCH_MAX_BYTES = prev;
+    }
+});
+
 test("{§derivation-dedup-parallel}: the pump admits smallest-first without skipping a large outlier", async () => {
     // Artifact identities prove scheduling order; every resource must still finish.
     const mimetypes = new Mimetypes();

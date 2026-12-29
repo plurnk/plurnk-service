@@ -134,7 +134,8 @@ export default class SearchIndex {
             });
             await attach(content);
         };
-        const wantGraph = content.length > 0 && !binary;
+        const overSize = sizeExclusion(content.length) !== undefined;
+        const wantGraph = content.length > 0 && !binary && !overSize;
         if (!wantGraph) {
             await EntryGraph.populateFrom(db, derivationId, [], []);
             await EntryFts.index(db, derivationId, "");
