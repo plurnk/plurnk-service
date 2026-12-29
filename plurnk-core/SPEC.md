@@ -476,7 +476,7 @@ Core enforces `manifest.writableBy` before invoking mutation handlers (returning
 | Invariant | Contract |
 | --- | --- |
 | Exact channel indexing & deduplication | Derivations index the exact stored channel content in its own coordinate space. Identical `deep_hash` inputs across entries or workspaces build once and attach the shared artifact without touching `entries.updated_at`. Concurrent channel mutations reject stale in-flight derivation attachments. |
-| Eligibility & size bounds | `_search-exclusion` excludes binary channels (except HTML/readable text), generated `mcp:///*.json` and `plurnk:///*.json` tool schemas (`reason = "generated-tool-schema"`), lockfiles, minified/bundled assets, and channels exceeding `PLURNK_SERVICE_SEARCH_MAX_BYTES`, recording `disposition = "excluded"` or `"unsearchable"` so maintenance stays exhaustive without re-probing excluded content. |
+| Eligibility & size bounds | `_search-exclusion` excludes binary channels (except HTML/readable text), generated `mcp:///*.json` and `plurnk:///*.json` tool schemas (`reason = "generated-tool-schema"`), lockfiles, minified/bundled assets, and channels exceeding `PLURNK_SERVICE_SEARCH_MAX_BYTES` (skipping handler parsing as well as graph/FTS5 indexing when `sizeExclusion` matches), recording `disposition = "excluded"` or `"unsearchable"` so maintenance stays exhaustive without re-probing excluded content. |
 | Exhaustive warming (`warmWorkspaceDerivations`) | Runs at workspace creation and before model turns (joining any in-flight warm before calling the provider), materializing repository members and streaming `search_progress` notices (`preparing` → `indexing` → `complete`, with `loopId: 0` when workspace-scoped). |
 
 ---

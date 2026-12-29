@@ -11,23 +11,15 @@ import {
 // {§csv-records}: the tokenizer owns both field values and physical record boundaries.
 export default class TextCsv extends BaseHandler {
     override validate(content: string): void {
-        const records = parseRecords(content);
-        if (records.length === 0) return;
-        const expected = records[0].fields.length;
-        for (let i = 1; i < records.length; i += 1) {
-            if (records[i].fields.length !== expected) {
-                throw new SyntaxError(
-                    `CSV row ${i + 1} has ${records[i].fields.length} columns; header has ${expected}`,
-                );
-            }
-        }
+        validateRecords(content);
     }
 
     override extractRaw(content: string): MimeSymbol[] {
-        const records = parseRecords(content);
-        if (records.length === 0) return [];
-        const endLine = new TextCoordinates(content).regionFromOffsets(0, records[0].end)?.endLine ?? 1;
-        return records[0].fields.map((name) => ({
+        const header = parseFirstRecord(content);
+        if (header === null) return [];
+        const headerSlice = content.slice(0, Math.min(content.length, header.end + 1));
+        const endLine = new TextCoordinates(headerSlice).regionFromOffsets(0, header.end)?.endLine ?? 1;
+        return header.fields.map((name) => ({
             name,
             kind: "field" as const,
             line: 1,
@@ -83,6 +75,118 @@ interface CsvRecord {
     spans: Array<{ start: number; end: number }>;
     start: number;
     end: number;
+}
+
+function validateRecords(content: string): void {
+    let expectedCols = -1;
+    let rowNum = 0;
+    let cols = 1;
+    let inQuotes = false;
+    let i = 0;
+    let start = 0;
+
+    while (i < content.length) {
+        const ch = content.charCodeAt(i);
+        if (inQuotes) {
+            if (ch === 34) {
+                if (i + 1 < content.length && content.charCodeAt(i + 1) === 34) {
+                    i += 2;
+                    continue;
+                }
+                inQuotes = false;
+                i += 1;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if (ch === 34) {
+            inQuotes = true;
+            i += 1;
+            continue;
+        }
+        if (ch === 44) {
+            cols += 1;
+            i += 1;
+            continue;
+        }
+        if (ch === 13 || ch === 10) {
+            rowNum += 1;
+            if (expectedCols === -1) {
+                expectedCols = cols;
+            } else if (cols !== expectedCols) {
+                throw new SyntaxError(`CSV row ${rowNum} has ${cols} columns; header has ${expectedCols}`);
+            }
+            cols = 1;
+            i += 1;
+            if (ch === 13 && content.charCodeAt(i) === 10) i += 1;
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+
+    if (inQuotes) {
+        throw new SyntaxError("Unbalanced quote in CSV content");
+    }
+
+    if (start < content.length) {
+        rowNum += 1;
+        if (expectedCols !== -1 && cols !== expectedCols) {
+            throw new SyntaxError(`CSV row ${rowNum} has ${cols} columns; header has ${expectedCols}`);
+        }
+    }
+}
+
+function parseFirstRecord(content: string): { fields: string[]; end: number } | null {
+    if (content.length === 0) return null;
+    const fields: string[] = [];
+    let field = "";
+    let inQuotes = false;
+    let i = 0;
+
+    while (i < content.length) {
+        const ch = content[i];
+        if (inQuotes) {
+            if (ch === '"') {
+                if (i + 1 < content.length && content[i + 1] === '"') {
+                    field += '"';
+                    i += 2;
+                    continue;
+                }
+                inQuotes = false;
+                i += 1;
+                continue;
+            }
+            field += ch;
+            i += 1;
+            continue;
+        }
+        if (ch === '"') {
+            inQuotes = true;
+            i += 1;
+            continue;
+        }
+        if (ch === ",") {
+            fields.push(field);
+            field = "";
+            i += 1;
+            continue;
+        }
+        if (ch === "\r" || ch === "\n") {
+            fields.push(field);
+            return { fields, end: i };
+        }
+        field += ch;
+        i += 1;
+    }
+
+    if (inQuotes) {
+        throw new SyntaxError("Unbalanced quote in CSV content");
+    }
+
+    fields.push(field);
+    return { fields, end: content.length };
 }
 
 // RFC 4180 tokenizer. Walks character by character, tracking quoted state,
