@@ -8,6 +8,14 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.9.1 — 2026-12-29
+
+Fixes:
+
+- release: tag non-service workspace modules as \<package>@\<version> (#1837)
+- digest: read default Atif.project agentVersion from package.json (#1835)
+- digest: settle completed 102 turns and omit ops echo in ATIF (#1834)
+
 ## 14.9.0 — 2026-12-29
 
 Features:
