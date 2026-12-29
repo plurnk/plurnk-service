@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import SpawnAccounts from "./SpawnAccount.ts";
+import SpawnLauncher from "./SpawnLauncher.ts";
 
 export interface ShellChoice {
     // The path spawned, as the environment names it.
@@ -48,7 +49,8 @@ export default class Shell {
 
     // The first dotted number on the first line; a program without `--version` (dash) reports none.
     static version(program: string, env: NodeJS.ProcessEnv = process.env): string | null {
-        const probe = spawnSync(program, ["--version"], {
+        const wrapped = SpawnLauncher.wrap(program, ["--version"], false, env, program);
+        const probe = spawnSync(wrapped.cmd, wrapped.args, {
             encoding: "utf8", timeout: 2_000, stdio: ["ignore", "pipe", "pipe"], ...SpawnAccounts.options(env), // {§executor-policy}
         });
         if (probe.status !== 0) return null;

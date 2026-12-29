@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { isExecutionOp, type RuntimeTag } from "@plurnk/plurnk-contracts";
-import { SubprocessExecutor, SpawnAccounts, Shell, tokenizeArgv } from "@plurnk/plurnk-execs";
+import { SubprocessExecutor, SpawnAccounts, SpawnLauncher, Shell, tokenizeArgv } from "@plurnk/plurnk-execs";
 import type { RuntimeAvailability, SpawnArgs } from "@plurnk/plurnk-execs";
 
 // Per-interpreter spawn recipe. `bin` is the executable (probed for presence).
@@ -22,8 +22,10 @@ const RECIPES: Readonly<Record<string, Recipe>> = Object.freeze({
 // Exposed for tests / consumers wanting the candidate set.
 export const RUNTIME_TAGS: readonly RuntimeTag[] = Object.freeze(Object.keys(RECIPES).filter(isExecutionOp));
 
-const onPath = (bin: string): boolean =>
-    spawnSync("sh", ["-c", `command -v "$1"`, "sh", bin], { ...SpawnAccounts.options() }).status === 0; // {§executor-policy}
+const onPath = (bin: string): boolean => {
+    const wrapped = SpawnLauncher.wrap("sh", ["-c", `command -v "$1"`, "sh", bin], false, process.env, Shell.SYSTEM);
+    return spawnSync(wrapped.cmd, wrapped.args, { stdio: "ignore", timeout: 3_000, ...SpawnAccounts.options() }).status === 0; // {§executor-policy}
+};
 
 // {§execs-common-subprocess} Common subprocess executor for sh, js, and python3.
 export default class Common extends SubprocessExecutor {
@@ -48,7 +50,9 @@ export default class Common extends SubprocessExecutor {
     override async probe(): Promise<RuntimeAvailability> {
         const r = Common.#recipe(this.runtime);
         if (r === undefined) return { available: false, detail: `unknown runtime '${this.runtime}'` };
-        if (r.alwaysAvailable) return { available: true, detail: r.bin === "node" ? process.version : r.bin };
+        if (r.alwaysAvailable && SpawnLauncher.argv().length === 0) {
+            return { available: true, detail: r.bin === "node" ? process.version : r.bin };
+        }
         return onPath(r.bin)
             ? { available: true, detail: r.bin }
             : { available: false, detail: `${r.bin} not on PATH` };

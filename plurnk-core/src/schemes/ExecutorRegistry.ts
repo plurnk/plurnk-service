@@ -1,5 +1,5 @@
 import { availableParallelism } from "node:os";
-import { discover, RuntimeInvocation } from "@plurnk/plurnk-execs";
+import { discover, RuntimeInvocation, SpawnAccounts, SpawnLauncher } from "@plurnk/plurnk-execs";
 import type {
     RuntimeAvailability,
     ExecutorMetadata,
@@ -274,6 +274,8 @@ export default class ExecutorRegistry {
     }
 
     static validateConfiguration(): number {
+        SpawnAccounts.options(process.env);
+        SpawnLauncher.argv(process.env);
         return Knob.integer("PLURNK_SERVICE_EXEC_PROBE_TIMEOUT_MS", 1);
     }
 
