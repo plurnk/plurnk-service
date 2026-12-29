@@ -185,12 +185,14 @@ export const executePiTransportStream = async (opts: PiTransportOptions): Promis
         provider: providerId,
         baseUrl: url!.replace(/\/chat\/completions\/?$/, ""),
         compat: {
-            ...(await lookupPiBuiltinCompat(providerId, model)),
             supportsStore: false,
             supportsDeveloperRole: false,
             supportsUsageInStreaming: true,
             supportsFinishReason: true,
             maxTokensField: outputTokenField,
+            ...(await lookupPiBuiltinCompat(providerId, model)),
+            // Keep thinkingFormat: "openai" so pi-ai never injects `thinking: { type: "disabled" }`
+            // when Plurnk owns reasoning request-body synthesis (`options.reasoningEffort === undefined`).
             thinkingFormat: "openai",
         },
     };
