@@ -19,4 +19,5 @@ Output streams under the receipt's `stream` address (for example `exec:///sh/ab3
 
 - `#stdout` (default) and `#stderr` (`text/stream`): while running, `## Open Work` reports each channel's size and growth; on completion, `_plurnk` emits one `read` per non-empty channel (full output when it fits the budget, or a bodiless size/range receipt with `exitCode`).
 - Nonzero `exitCode` is the command's exit status, not an operation failure.
+- A stream settles once every process holding `#stdout` and `#stderr` closes them; streams still running on `kill` or loop/daemon teardown receive `SIGHUP` (then `SIGKILL`) across their process group, whereas background children started with closed or redirected `stdin`, `stdout`, and `stderr` (for example `nohup exampleServer </dev/null >/tmp/example.log 2>&1 &`) settle the command immediately and outlive teardown.
 - Read a slice of a running or settled stream via `read` with `{"path": "exec:///sh/ab3d5678#stdout", "range": "17,40"}`.
