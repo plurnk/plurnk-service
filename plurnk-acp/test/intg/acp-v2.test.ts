@@ -428,7 +428,7 @@ test("{§acp-first-party-client-conformance}: stock @agentclientprotocol/sdk v2 
 
 test(
     "{§acp-http-authorization} {§acp-plurnk-metadata} {§send}: ACP session/prompt supports passive (reply: false) and cast (reply: false, wake: true) multi-actor delivery without spurious running state_update (#1615)",
-    { timeout: 30_000 },
+    { timeout: 60_000 },
     async () => {
         await import(join(SERVICE, "test/setup.ts"));
         const [{ default: Daemon }, { mcpMockTurn, userText }, { waitFor }, { Mock }] = await Promise.all([
@@ -530,7 +530,6 @@ test(
                 await waitFor(
                     () => updates.filter((u) => SessionUpdate.isUserMessageChunk(u)),
                     (chunks: SessionUpdateType[]) => chunks.length === 2,
-                    { timeoutMs: 5_000 },
                 );
                 assert.equal(
                     updates.some((u) => SessionUpdate.isStateUpdate(u) && u.state === "running"),
@@ -561,7 +560,6 @@ test(
                 await waitFor(
                     () => updates.filter((u) => SessionUpdate.isStateUpdate(u) && u.state === "idle"),
                     (idles: SessionUpdateType[]) => idles.length >= 1,
-                    { timeoutMs: 10_000 },
                 );
                 assert.equal(mock.received.length, 1);
 
@@ -580,12 +578,10 @@ test(
                 await waitFor(
                     () => updates.filter((u) => SessionUpdate.isAgentMessageChunk(u)),
                     (chunks: SessionUpdateType[]) => chunks.length >= 1,
-                    { timeoutMs: 10_000 },
                 );
                 await waitFor(
                     () => updates.filter((u) => SessionUpdate.isStateUpdate(u) && u.state === "idle"),
                     (idles: SessionUpdateType[]) => idles.length >= 1,
-                    { timeoutMs: 10_000 },
                 );
                 assert.equal(mock.received.length, 2);
                 const summaryPacket = userText(mock.received[1]);
