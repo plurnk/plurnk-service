@@ -1313,9 +1313,20 @@ test("{§model-fact-resolution} {§provider-configuration} custom providers bind
         PLURNK_PROVIDERS_PUBLIC_ONLY: "1",
         PLURNK_PROVIDERS_HTTPS_ONLY: "1",
     }, "my-gateway"), { publicOnly: true, httpsOnly: true });
+    assert.deepEqual(providerEgressPolicyFromEnv({
+        PLURNK_PROVIDERS_HOSTS: '["api.openai.com", "*.anthropic.com"]',
+    }, "my-gateway"), {
+        publicOnly: false,
+        httpsOnly: false,
+        hosts: ["api.openai.com", "*.anthropic.com"],
+    });
     assert.throws(
         () => providerEgressPolicyFromEnv({ PLURNK_PROVIDERS_PUBLIC_ONLY: "yes" }, "my-gateway"),
         /PLURNK_PROVIDERS_PUBLIC_ONLY must be "0" or "1"/u,
+    );
+    assert.throws(
+        () => providerEgressPolicyFromEnv({ PLURNK_PROVIDERS_HOSTS: "not-json" }, "my-gateway"),
+        /PLURNK_PROVIDERS_HOSTS must be a JSON array of host names/u,
     );
 
     const strictPolicy = { publicOnly: true, httpsOnly: true };
@@ -1334,6 +1345,26 @@ test("{§model-fact-resolution} {§provider-configuration} custom providers bind
     const guardedFetch = providerFetchFromPolicy(strictPolicy, "my-gateway");
     await assert.rejects(
         () => guardedFetch("https://127.0.0.1:8443/v1/models"),
+        isForbiddenProviderError,
+    );
+
+    const hostsPolicy = providerEgressPolicyFromEnv({
+        PLURNK_PROVIDERS_HOSTS: '["api.openai.com", "*.anthropic.com"]',
+    }, "my-gateway");
+    assert.doesNotThrow(() => assertProviderEgressUrlSyntax("https://api.openai.com/v1/models", hostsPolicy, "my-gateway"));
+    assert.doesNotThrow(() => assertProviderEgressUrlSyntax("https://eu.anthropic.com/v1/messages", hostsPolicy, "my-gateway"));
+    assert.throws(
+        () => assertProviderEgressUrlSyntax("https://evil.example.com/v1", hostsPolicy, "my-gateway"),
+        isForbiddenProviderError,
+    );
+    const hostsGuardedFetch = providerFetchFromPolicy(hostsPolicy, "my-gateway");
+    await assert.rejects(
+        () => hostsGuardedFetch("https://evil.example.com/v1/models"),
+        isForbiddenProviderError,
+    );
+    const emptyHostsPolicy = providerEgressPolicyFromEnv({ PLURNK_PROVIDERS_HOSTS: "[]" }, "my-gateway");
+    assert.throws(
+        () => assertProviderEgressUrlSyntax("https://api.openai.com/v1", emptyHostsPolicy, "my-gateway"),
         isForbiddenProviderError,
     );
 });
