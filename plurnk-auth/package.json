@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-auth",
-    "version": "14.9.0",
+    "version": "14.9.1",
     "description": "OIDC, OAuth 2.1 resource server, and Workload Authorization Grant (WAG) identity module for the Plurnk daemon.",
     "keywords": [
         "plurnk",

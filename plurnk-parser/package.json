@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-parser",
-    "version": "14.9.0",
+    "version": "14.9.1",
     "description": "The PLURNK MCP parser: wire mcp tool-call lowering, statement parsing, canonical serialization, and path decomposition implementing @plurnk/plurnk-contracts",
     "keywords": [
         "plurnk",

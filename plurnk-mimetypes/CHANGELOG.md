@@ -1,5 +1,16 @@
 # @plurnk/plurnk-mimetypes
 
+## 14.9.1
+
+### Patch Changes
+
+- 9756f1c: Treat completed non-terminal `status = 102` turns (`completed_at != null`) as
+  settled in `Atif.project` (`extra.partial: false`), omit `ops://` program text
+  echo from `AtifStep.message` on tool-call turns, resolve the default
+  `agent.version` dynamically from `@plurnk/plurnk-digest`'s `package.json`, and
+  advance `@plurnk/plurnk-mimetypes-grammar-kotlin` to `2.0.1` (`tree-sitter-kotlin`
+  `v1.2.0`) (#1834, #1835, #1836).
+
 ## 14.9.0
 
 ### Patch Changes
