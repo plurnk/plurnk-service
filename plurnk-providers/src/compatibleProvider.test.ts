@@ -1042,4 +1042,88 @@ test("{§model-fact-resolution} {§provider-capacity-admission} PLURNK_PROVIDERS
     assert.equal(wholeWindow.maxOutputTokens, 262_144);
     assert.equal(wholeWindow.outputBudget, Math.round(262_144 * 0.35));
 });
+
+test("{§provider-sdk-boundary} custom openai-compatible proxies replay reasoning_content on DeepSeek zero-thought tool turns and tool_stream on Z.ai without disabling adaptive thinking", async () => {
+    const defaults = parseEnv(await readFile(new URL("../.env.defaults", import.meta.url), "utf8"));
+    const bodies: Array<Record<string, unknown>> = [];
+    mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        if (requestUrl(input).endsWith("/models")) {
+            return Response.json({ data: [{ id: "proxied", n_ctx: 131_072 }] });
+        }
+        bodies.push(JSON.parse(requestBody(init)) as Record<string, unknown>);
+        return new Response([
+            `data: ${JSON.stringify({
+                id: "proxy-completion",
+                object: "chat.completion.chunk",
+                created: 1,
+                model: "proxied",
+                choices: [{ index: 0, delta: { content: "done" }, finish_reason: "stop" }],
+            })}`,
+            "data: [DONE]",
+        ].join("\n\n"), { headers: { "content-type": "text/event-stream" } });
+    });
+
+    const deepseekProxy = await compatibleProviderFromEnv(
+        {
+            ...defaults,
+            PLURNK_PROVIDERS_PROVIDER_HLB_ADAPTER: "openai-compatible",
+            PLURNK_PROVIDERS_PROVIDER_HLB_BASE_URL: "http://127.0.0.1:8787/v1",
+            PLURNK_PROVIDERS_EFFORT: "adaptive",
+            PLURNK_PROVIDERS_PROBE_ATTEMPTS: "1",
+            PLURNK_PROVIDERS_PROBE_DELAY_MS: "0",
+            PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
+        },
+        "deepseek-ai/DeepSeek-V4.1-Flash:deepinfra",
+        undefined,
+        "hlb",
+    );
+    await deepseekProxy.generate({
+        sessionId: "ds-proxy-session",
+        messages: [
+            { role: "user", content: "Read README.md" },
+            {
+                role: "assistant",
+                content: "",
+                toolCalls: [
+                    {
+                        id: "call_1",
+                        name: "mcp",
+                        arguments: { server: "plurnk", tool: "read", arguments: { path: "README.md" } },
+                    },
+                ],
+            },
+            { role: "tool", toolCallId: "call_1", toolName: "mcp", content: "### log:///1/1/1/read\nok" },
+            { role: "user", content: "Summarize it." },
+        ],
+    });
+    const dsBody = bodies[0];
+    assert.ok(dsBody);
+    const dsMessages = dsBody.messages as Array<Record<string, unknown>>;
+    const replayedAssistant = dsMessages.find((m) => m.role === "assistant");
+    assert.equal(replayedAssistant?.reasoning_content, "");
+    assert.notDeepEqual(dsBody.thinking, { type: "disabled" });
+
+    const zaiProxy = await compatibleProviderFromEnv(
+        {
+            ...defaults,
+            PLURNK_PROVIDERS_PROVIDER_HLB_ADAPTER: "openai-compatible",
+            PLURNK_PROVIDERS_PROVIDER_HLB_BASE_URL: "http://127.0.0.1:8787/v1",
+            PLURNK_PROVIDERS_EFFORT: "adaptive",
+            PLURNK_PROVIDERS_PROBE_ATTEMPTS: "1",
+            PLURNK_PROVIDERS_PROBE_DELAY_MS: "0",
+            PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
+        },
+        "zai-org/GLM-5.3-Flash:zai-org",
+        undefined,
+        "hlb",
+    );
+    await zaiProxy.generate({
+        sessionId: "zai-proxy-session",
+        messages: [{ role: "user", content: "Hello" }],
+    });
+    const zaiBody = bodies[1];
+    assert.ok(zaiBody);
+    assert.equal(zaiBody.tool_stream, true);
+    assert.notDeepEqual(zaiBody.thinking, { type: "disabled" });
+});
 }

@@ -10,6 +10,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { MCP_WIRE_TOOL, isRecord } from "@plurnk/plurnk-contracts";
+import { resolveModel } from "@plurnk/plurnk-models";
 import type { ChatContentPart, ChatMessage, ProviderModel } from "../types.ts";
 import {
     BEDROCK_IMAGE_MEDIA_TYPES,
@@ -21,9 +22,57 @@ import {
 const PI_BUILTIN_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
     "alibaba": "qwen-token-plan",
     "alibaba-cn": "qwen-token-plan-cn",
+    "deepseek-ai": "deepseek",
     "fireworks-ai": "fireworks",
+    "qwen": "qwen-token-plan",
     "togetherai": "together",
+    "z-ai": "zai",
+    "zai-coding-cn": "zai",
     "zai-coding-plan": "zai",
+    "zai-org": "zai",
+};
+
+const ZAI_IDS = new Set(["zai", "z-ai", "zai-org", "zai-coding-plan", "zai-coding-cn"]);
+const DEEPSEEK_IDS = new Set(["deepseek", "deepseek-ai"]);
+
+export interface ParsedRoutedModelId {
+    readonly baseId: string;
+    readonly vendor: string | undefined;
+    readonly leaf: string;
+    readonly routeHint: string | undefined;
+}
+
+export const parseRoutedModelId = (modelId: string): ParsedRoutedModelId => {
+    const stripped = modelId.trim().replace(/^~+/u, "");
+    const lastSlash = stripped.lastIndexOf("/");
+    const tail = stripped.slice(lastSlash + 1);
+    let sepIdx = -1;
+    for (let i = 1; i < tail.length; i += 1) {
+        const ch = tail[i];
+        if (ch === ":" || ch === "@") {
+            sepIdx = i;
+            break;
+        }
+    }
+    const baseId = sepIdx > 0 ? `${stripped.slice(0, lastSlash + 1)}${tail.slice(0, sepIdx)}` : stripped;
+    const rawHint = sepIdx > 0 ? tail.slice(sepIdx + 1).trim().toLowerCase() : "";
+    const routeHint = rawHint.length > 0 ? rawHint : undefined;
+    const parts = baseId.split("/").filter((part) => part.length > 0);
+    if (parts.length === 4 && parts[0] === "accounts" && (parts[2] === "models" || parts[2] === "routers")) {
+        return { baseId, vendor: undefined, leaf: parts[3].toLowerCase(), routeHint };
+    }
+    if (parts.length === 3 && parts[0] === "@cf") {
+        return { baseId, vendor: parts[1].toLowerCase(), leaf: parts[2].toLowerCase(), routeHint };
+    }
+    if (parts.length >= 2) {
+        return {
+            baseId,
+            vendor: parts[parts.length - 2].toLowerCase(),
+            leaf: parts[parts.length - 1].toLowerCase(),
+            routeHint,
+        };
+    }
+    return { baseId, vendor: undefined, leaf: baseId.toLowerCase(), routeHint };
 };
 
 const BUILTIN_PROVIDER_SLUG = /^[a-z0-9-]+$/u;
@@ -53,26 +102,103 @@ const loadPiBuiltinModels = (providerSlug: string): Promise<Readonly<Record<stri
     return cached;
 };
 
+type PiBuiltinCompat = Pick<
+    NonNullable<ProviderModel["compat"]>,
+    "requiresReasoningContentOnAssistantMessages" | "zaiToolStream"
+>;
+
+const findBuiltinEntry = (
+    models: Readonly<Record<string, unknown>>,
+    keysLower: ReadonlySet<string>,
+    exactId: string,
+): Readonly<Record<string, unknown>> | undefined => {
+    const direct = models[exactId];
+    if (isRecord(direct) && typeof direct.id === "string" && direct.id === exactId) {
+        return direct;
+    }
+    for (const candidate of Object.values(models)) {
+        if (isRecord(candidate) && typeof candidate.id === "string" && keysLower.has(candidate.id.toLowerCase())) {
+            return candidate;
+        }
+    }
+    return undefined;
+};
+
 export const lookupPiBuiltinCompat = async (
     providerId: string,
     modelId: string,
-): Promise<Pick<NonNullable<ProviderModel["compat"]>, "requiresReasoningContentOnAssistantMessages" | "zaiToolStream">> => {
-    const targetProvider = PI_BUILTIN_PROVIDER_ALIASES[providerId] ?? providerId;
-    const models = await loadPiBuiltinModels(targetProvider);
-    if (models === null) return {};
-    const direct = models[modelId];
-    const builtin = isRecord(direct) && direct.id === modelId
-        ? direct
-        : Object.values(models).find((candidate) => isRecord(candidate) && candidate.id === modelId);
-    const rawCompat: unknown = isRecord(builtin) ? builtin.compat : undefined;
-    const compat = isRecord(rawCompat) ? rawCompat : undefined;
+): Promise<PiBuiltinCompat> => {
+    const normalizedProvider = providerId.trim().toLowerCase();
+    const { baseId, vendor, leaf, routeHint } = parseRoutedModelId(modelId);
+    const allowZaiToolStream =
+        ZAI_IDS.has(normalizedProvider) || routeHint === undefined || ZAI_IDS.has(routeHint);
+
+    const candidateProviders: string[] = [];
+    const pushProvider = (rawSlug: string | undefined): void => {
+        if (rawSlug === undefined || rawSlug.length === 0) return;
+        const slug = PI_BUILTIN_PROVIDER_ALIASES[rawSlug] ?? rawSlug;
+        if (slug === "zai" && !allowZaiToolStream) return;
+        if (!candidateProviders.includes(slug)) candidateProviders.push(slug);
+    };
+    pushProvider(normalizedProvider);
+    pushProvider(routeHint);
+    pushProvider(vendor);
+    for (const fallback of ["deepseek", "zai", "qwen-token-plan", "together", "openrouter"]) {
+        pushProvider(fallback);
+    }
+
+    const keysLower = new Set<string>([
+        modelId.trim().toLowerCase(),
+        baseId.toLowerCase(),
+        `~${baseId.toLowerCase()}`,
+        leaf,
+    ]);
+
+    let requiresReasoningContentOnAssistantMessages: boolean | undefined;
+    let zaiToolStream: boolean | undefined;
+
+    for (const slug of candidateProviders) {
+        const models = await loadPiBuiltinModels(slug);
+        if (models === null) continue;
+        const entry = findBuiltinEntry(models, keysLower, modelId);
+        const compat = isRecord(entry?.compat) ? entry.compat : undefined;
+        if (
+            requiresReasoningContentOnAssistantMessages === undefined
+            && typeof compat?.requiresReasoningContentOnAssistantMessages === "boolean"
+        ) {
+            requiresReasoningContentOnAssistantMessages = compat.requiresReasoningContentOnAssistantMessages;
+        }
+        if (allowZaiToolStream && zaiToolStream === undefined && typeof compat?.zaiToolStream === "boolean") {
+            zaiToolStream = compat.zaiToolStream;
+        }
+        if (
+            requiresReasoningContentOnAssistantMessages !== undefined
+            && (!allowZaiToolStream || zaiToolStream !== undefined)
+        ) {
+            break;
+        }
+    }
+
+    const isDeepSeekFamily =
+        DEEPSEEK_IDS.has(normalizedProvider)
+        || (vendor !== undefined && DEEPSEEK_IDS.has(vendor))
+        || (routeHint !== undefined && DEEPSEEK_IDS.has(routeHint))
+        || leaf.startsWith("deepseek-");
+    if (isDeepSeekFamily && requiresReasoningContentOnAssistantMessages === undefined) {
+        const catalogHit =
+            resolveModel(normalizedProvider, baseId)
+            ?? resolveModel("deepseek", leaf)
+            ?? resolveModel("huggingface", baseId);
+        if (catalogHit?.info.reasoning !== false) {
+            requiresReasoningContentOnAssistantMessages = true;
+        }
+    }
+
     return {
-        ...(typeof compat?.requiresReasoningContentOnAssistantMessages === "boolean"
-            ? { requiresReasoningContentOnAssistantMessages: compat.requiresReasoningContentOnAssistantMessages }
-            : {}),
-        ...(typeof compat?.zaiToolStream === "boolean"
-            ? { zaiToolStream: compat.zaiToolStream }
-            : {}),
+        ...(requiresReasoningContentOnAssistantMessages === undefined
+            ? {}
+            : { requiresReasoningContentOnAssistantMessages }),
+        ...(zaiToolStream === undefined ? {} : { zaiToolStream }),
     };
 };
 
