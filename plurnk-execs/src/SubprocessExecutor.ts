@@ -6,6 +6,7 @@ import { Results } from "@plurnk/plurnk-schemes";
 import BaseExecutor from "./BaseExecutor.ts";
 import Shell from "./Shell.ts";
 import SpawnAccounts from "./SpawnAccount.ts";
+import SpawnLauncher from "./SpawnLauncher.ts";
 import { CommandSyntaxError, tokenizeArgv } from "./tokenizeArgv.ts";
 import type { ChannelDecl, Effect, ExecArgs, ExecResult, RuntimeAvailability, SpawnArgs } from "./types.ts";
 
@@ -80,6 +81,7 @@ export default class SubprocessExecutor extends BaseExecutor {
         const bin = this.binary;
         if (bin === null) return { available: true };
         if (signal?.aborted) return { available: false };
+        const wrapped = SpawnLauncher.wrap(bin, ["--version"], false, process.env, Shell.SYSTEM);
         // No internal deadline — the per-probe timeout is the consumer's
         // ({§executor-results}), handed in as `signal`. We pass it to spawn so a
         // resolved or
@@ -90,8 +92,8 @@ export default class SubprocessExecutor extends BaseExecutor {
             let settled = false;
             const done = (r: RuntimeAvailability): void => { if (!settled) { settled = true; resolve(r); } };
             let out = "";
-            // {§executor-policy} — probed as the account the runtime will run as.
-            const child = spawn(bin, ["--version"], { signal, stdio: ["ignore", "pipe", "ignore"], ...SpawnAccounts.options() });
+            // {§executor-policy} — probed as the account and launcher the runtime will run under.
+            const child = spawn(wrapped.cmd, wrapped.args, { signal, stdio: ["ignore", "pipe", "ignore"], ...SpawnAccounts.options() });
             child.stdout?.on("data", (chunk: Buffer) => { out += chunk.toString("utf8"); });
             child.on("error", (err) => done(errnoCode(err) === "ABORT_ERR"
                 ? { available: false }
@@ -174,10 +176,18 @@ export default class SubprocessExecutor extends BaseExecutor {
             // the exec obligation never resolves: the loop hangs until a client
             // cancel. /dev/null delivers immediate EOF, so it fails fast instead.
             // (The probe path already uses this discipline; matches it.)
-            // {§executor-policy} — the child runs as the configured account, with its name in its environment.
-            const child = spawn(cmd, args, {
+            // {§executor-policy} — the child runs under the host-configured launcher and account,
+            // never trusting per-statement `env` to alter host confinement.
+            const wrapped = SpawnLauncher.wrap(
+                cmd,
+                args,
+                useShell,
+                process.env,
+                Shell.current().path,
+            );
+            const child = spawn(wrapped.cmd, wrapped.args, {
                 stdio: [stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
-                shell: useShell, cwd: cwd ?? undefined, env: SpawnAccounts.environment(env ?? process.env), detached: true,
+                shell: wrapped.useShell, cwd: cwd ?? undefined, env: SpawnAccounts.environment(env ?? process.env), detached: true,
                 ...SpawnAccounts.options(),
             });
 

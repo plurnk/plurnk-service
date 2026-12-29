@@ -9,10 +9,10 @@ Framework and author contract for first-party `@plurnk/plurnk-execs-*` runtime p
 
 | Slice | Exports |
 | --- | --- |
-| Base classes & helpers | `BaseExecutor`, `SubprocessExecutor`, `Shell`, `SpawnAccounts`, `tokenizeArgv`, `CommandSyntaxError`, `Results`, `renderJsonResult` |
+| Base classes & helpers | `BaseExecutor`, `SubprocessExecutor`, `Shell`, `SpawnAccounts`, `SpawnLauncher`, `tokenizeArgv`, `CommandSyntaxError`, `Results`, `renderJsonResult` |
 | Runtime declarations & schemas | `RuntimeTag`, `RuntimeDeclaration`, `RuntimeInvocation`, `RuntimeSummary`, `ToolInputSchema`, `DocFile` |
 | Discovery & module seam | `discover`, `Policy` (`Policy.isKey`, `Policy.enabledAcross`), `RuntimeRegistrationSeam`, `RuntimeRegistration`, `Executor` |
-| Knob constants & error bounds | `ERROR_DETAIL_LIMIT` (`"PLURNK_EXECS_ERROR_DETAIL_LIMIT"`), `ErrorDetail`, `SPAWN_USER` (`"PLURNK_EXECS_SPAWN_USER"`) |
+| Knob constants & error bounds | `ERROR_DETAIL_LIMIT` (`"PLURNK_EXECS_ERROR_DETAIL_LIMIT"`), `ErrorDetail`, `SPAWN_USER` (`"PLURNK_EXECS_SPAWN_USER"`), `SPAWN_LAUNCHER` (`"PLURNK_EXECS_LAUNCHER"`) |
 
 ## Environment (`.env.defaults`)
 
@@ -22,6 +22,7 @@ Framework and author contract for first-party `@plurnk/plurnk-execs-*` runtime p
 | `PLURNK_EXECS_ONLY=<list>` | Admits only the listed comma-separated tags (empty admits none). |
 | `PLURNK_EXECS_ERROR_DETAIL_LIMIT` | Maximum diagnostic characters in model-facing errors (default `512`). |
 | `PLURNK_EXECS_SPAWN_USER` | Optional host account name or `uid[:gid]` subprocess runtimes spawn as. |
+| `PLURNK_EXECS_LAUNCHER` | Optional host argv prefix prepended to every subprocess runtime probe and spawn (`bwrap --die-with-parent ... --`, `sandbox-exec -f ... --`). |
 | `PAGER`, `GIT_PAGER`, `NO_COLOR`, `CI` | Subprocess non-interactive floors (`cat`, `cat`, `1`, `1`) applied when unset. |
 
 See [`SPEC.md`](SPEC.md) and [`.env.defaults`](.env.defaults).

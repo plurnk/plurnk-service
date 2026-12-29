@@ -4,6 +4,8 @@ import Discover from "./discover.ts";
 export { default as BaseExecutor } from "./BaseExecutor.ts";
 export { default as SubprocessExecutor, ErrorDetail, ERROR_DETAIL_LIMIT } from "./SubprocessExecutor.ts";
 export { default as SpawnAccounts, SPAWN_USER } from "./SpawnAccount.ts";
+export { default as SpawnLauncher, SPAWN_LAUNCHER } from "./SpawnLauncher.ts";
+export type { WrappedSpawn } from "./SpawnLauncher.ts";
 export { default as Shell } from "./Shell.ts";
 export type { ShellChoice } from "./Shell.ts";
 export type { SpawnAccount } from "./SpawnAccount.ts";

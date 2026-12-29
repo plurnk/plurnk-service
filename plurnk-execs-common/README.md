@@ -29,7 +29,7 @@ Passing `--permission` via `NODE_OPTIONS` confines `js` child processes (`ERR_AC
 | --- | --- | --- |
 | Unregister shell/Python | `PLURNK_EXECS_ONLY=js` | Restricts registered subprocess tags to `js` ({§executor-policy}). |
 | Confine `js` children | `NODE_OPTIONS="--permission --allow-fs-read=<dir> --allow-fs-write=<dir>"` | Applies to `js` + Node MCP stdio servers at `scope: "workspace"`, or `js` children only at `scope: "session"` (`env` tool). |
-| OS boundary | `PLURNK_EXECS_SPAWN_USER` / container / VM | Required for adversarial isolation (Node `--permission` is same-UID accident containment). |
+| OS boundary | `PLURNK_EXECS_LAUNCHER` / `PLURNK_EXECS_SPAWN_USER` / container / VM | Required for adversarial isolation (Node `--permission` is same-UID accident containment). |
 
 ## Tests
 

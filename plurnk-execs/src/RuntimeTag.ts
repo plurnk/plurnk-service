@@ -7,6 +7,7 @@ const RESERVED = new Map([
     ["only", "PLURNK_EXECS_ONLY"],
     ["error_detail_limit", "PLURNK_EXECS_ERROR_DETAIL_LIMIT"],
     ["spawn_user", "PLURNK_EXECS_SPAWN_USER"],
+    ["launcher", "PLURNK_EXECS_LAUNCHER"],
     ["exec", "the execution scheme"],
     ...[...INTERNAL_ROW_OPS].map((op) => [op, `${op} rows`] as const),
     ...PLURNK_OPS.map((op) => [op, `core operation '${op}'`] as const),

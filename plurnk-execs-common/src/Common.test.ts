@@ -248,3 +248,27 @@ test("{§executor-subprocess} {§executor-contract} env is passed to sh, js, and
         assert.equal(pyTarget.out.stdout, "tests.settings:ok");
     }
 });
+
+test("{§executor-policy} {§execs-common-subprocess} Common.probe() probes js inside PLURNK_EXECS_LAUNCHER instead of trusting host process.version", async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "common-launcher-"));
+    const prev = process.env.PLURNK_EXECS_LAUNCHER;
+    t.after(async () => {
+        if (prev === undefined) delete process.env.PLURNK_EXECS_LAUNCHER;
+        else process.env.PLURNK_EXECS_LAUNCHER = prev;
+        await fs.rm(dir, { recursive: true, force: true });
+    });
+
+    process.env.PLURNK_EXECS_LAUNCHER = path.join(dir, "missing-sandbox-launcher");
+    const brokenProbe = await make("js").probe();
+    assert.equal(brokenProbe.available, false);
+
+    const passthrough = path.join(dir, "passthrough.mjs");
+    await fs.writeFile(
+        passthrough,
+        `import { spawnSync } from "node:child_process"; const r = spawnSync(process.argv[2], process.argv.slice(3), { stdio: "inherit" }); process.exit(r.status ?? 1);\n`,
+        "utf8",
+    );
+    process.env.PLURNK_EXECS_LAUNCHER = `"${process.execPath}" "${passthrough}"`;
+    const okProbe = await make("js").probe();
+    assert.equal(okProbe.available, true);
+});
