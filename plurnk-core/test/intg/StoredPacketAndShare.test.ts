@@ -1,5 +1,6 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import EvidenceReader from "@plurnk/plurnk-service/evidence";
 import Engine from "../../src/loop/Engine.ts";
 import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
@@ -7,6 +8,7 @@ import Turn from "../../src/session/Turn.ts";
 import StoredPacket from "../../src/packet/StoredPacket.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import HttpListener from "../../src/server/HttpListener.ts";
+import { runShareCli } from "../../src/server/ServiceCliCommands.ts";
 import { extractTarGzStream } from "@plurnk/plurnk-contracts/port";
 import { mkdtemp, readFile, rm, access, mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -21,7 +23,7 @@ import { tmpdir } from "node:os";
 import { type KillStatement } from "@plurnk/plurnk-contracts";
 import { urlPath } from "./_dsl.ts";
 import { missingDigestDirs, recoverDigest } from "../../bin/digest-missing.ts";
-import { rpcCall, connect } from "./_rpc.ts";
+import { rpcCall, connect, runLoopToTerminal } from "./_rpc.ts";
 
 
 describe("Digest.wire-evidence", () => {
@@ -797,6 +799,147 @@ test("{§share} {§http-host} {§storage-quota}: GET /share streams sqlite and d
         (err: { result?: { status?: number; problem?: { type?: string } } }) =>
             err?.result?.status === 403 && Boolean(err?.result?.problem?.type?.endsWith("/share-folder-forbidden")),
     );
+});
+
+test("{§share} {§http-host} {§atif-trajectory-export}: GET /share?format=atif and runShareCli export Harbor ATIF-v1.7 trajectories preserving kill-curated tool outputs and work subagents", { timeout: 30_000 }, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-http-atif-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const dbPath = join(root, "plurnk.db");
+
+    const provider = new Mock({
+        contextWindow: 32768,
+        responses: [
+            mcpMockTurn([
+                'await plurnk.edit({"path":"workspace:///audit.txt","content":"PRE_CURATION_FORENSIC_PAYLOAD"});',
+                'await plurnk.read({"path":"workspace:///audit.txt"});',
+                'await plurnk.work({"target":"session://subworker","prompt":"Confirm audit entry"});',
+                'await plurnk.note({"text":"Created audit.txt and delegated to subworker."});',
+                "await plurnk.wait({});",
+            ].join("\n")),
+            mcpMockTurn('await plurnk.done({"text":"Subworker confirmed audit entry."});'),
+            mcpMockTurn([
+                'await plurnk.kill({"path":"log:///1/2/*/read"});',
+                'await plurnk.done({"text":"Completed ATIF verification."});',
+            ].join("\n")),
+        ],
+    });
+
+    const db = await openMigrated(dbPath);
+    const listener = await HttpListener.bind({ host: "127.0.0.1", port: 0 });
+    const daemon = new Daemon({
+        db,
+        dbPath,
+        http: listener,
+        provider,
+    });
+    t.after(async () => {
+        await daemon.stop();
+        await listener.close();
+        await db.close();
+    });
+    await daemon.start();
+
+    const seam = await connect({ daemon });
+    try {
+        const createdWs = await rpcCall(seam, 1, "workspace.create", { name: "atif-bench" });
+        const { id: workspaceId } = createdWs.result as { id: number };
+        const { sessionId } = await daemon.createSession({ workspaceId, name: "solver" });
+        const term = await runLoopToTerminal(seam, 2, {
+            sessionId,
+            prompt: "Create audit.txt, read it, delegate to subworker, curate the read, and conclude.",
+            maxTurns: 6,
+        });
+        assert.equal(term.finalStatus, 200, JSON.stringify(term.result));
+    } finally {
+        seam.close();
+    }
+
+    const addr = listener.httpAddress();
+    const baseUrl = `http://${addr.host}:${addr.port}`;
+
+    // Query parameter validation: `session` rejected on `sqlite` and `digest-tar`, `404` on unknown session.
+    const badSqliteSession = await fetch(`${baseUrl}/share?format=sqlite&session=solver`);
+    assert.equal(badSqliteSession.status, 400);
+    const badTarSession = await fetch(`${baseUrl}/share?format=digest-tar&workspace=atif-bench&session=solver`);
+    assert.equal(badTarSession.status, 400);
+    const missingSession = await fetch(`${baseUrl}/share?format=atif&workspace=atif-bench&session=nonexistent`);
+    assert.equal(missingSession.status, 404);
+
+    // Stream ATIF-v1.7 trajectory over GET /share?format=atif&workspace=atif-bench&session=solver
+    const atifRes = await fetch(`${baseUrl}/share?format=atif&workspace=atif-bench&session=solver`);
+    assert.equal(atifRes.status, 200);
+    assert.equal(atifRes.headers.get("content-type"), "application/json; charset=utf-8");
+    assert.equal(atifRes.headers.get("content-disposition"), 'attachment; filename="trajectory.json"');
+    assert.equal(atifRes.headers.get("x-plurnk-share-data"), "unredacted");
+
+    const rawJson = await atifRes.text();
+    const trajectory = JSON.parse(rawJson) as {
+        schema_version: string;
+        extra?: { partial?: boolean };
+        steps: Array<{
+            source: string;
+            message: string;
+            observation?: {
+                results: Array<{
+                    content?: string;
+                    extra?: { active_in_final_packet?: boolean };
+                    subagent_trajectory_ref?: Array<{ trajectory_id?: string }>;
+                }>;
+            };
+        }>;
+        subagent_trajectories?: Array<{ trajectory_id?: string; extra?: { partial?: boolean } }>;
+    };
+    assert.equal(trajectory.schema_version, "ATIF-v1.7");
+    assert.equal(trajectory.extra?.partial, false);
+    assert.equal(trajectory.subagent_trajectories?.length, 1);
+    assert.equal(trajectory.subagent_trajectories?.[0]?.extra?.partial, false);
+
+    // Verify the kill-curated READ observation still retains `PRE_CURATION_FORENSIC_PAYLOAD` in ATIF!
+    const allObs = trajectory.steps.flatMap((s) => s.observation?.results ?? []);
+    const curatedObs = allObs.find((o) => (o.content ?? "").includes("PRE_CURATION_FORENSIC_PAYLOAD"));
+    assert.ok(curatedObs, "kill-curated READ payload must survive in ATIF ObservationResult.content");
+    assert.equal(curatedObs.extra?.active_in_final_packet, false);
+
+    // Verify final agent message carries `Completed ATIF verification.`
+    const agentMessages = trajectory.steps.filter((s) => s.source === "agent" && s.message.trim().length > 0);
+    assert.equal(agentMessages.at(-1)?.message, "Completed ATIF verification.");
+
+    // Validate against Harbor Pydantic `Trajectory.model_validate` + `hlb/trajectory_validation.py` when present.
+    const harborPy = "/home/hyzen/.local/share/uv/tools/harbor/bin/python";
+    if (existsSync(harborPy)) {
+        const verdict = execFileSync(
+            harborPy,
+            [
+                "-c",
+                [
+                    "import json, sys",
+                    "from harbor.models.trajectories.trajectory import Trajectory",
+                    "t = Trajectory.model_validate(json.loads(sys.stdin.read()))",
+                    "assert (t.extra or {}).get('partial') is False",
+                    "assert all((s.extra or {}).get('partial') is False for s in (t.subagent_trajectories or []))",
+                    "print('VALID')",
+                ].join("; "),
+            ],
+            { input: rawJson, encoding: "utf8" },
+        ).trim();
+        assert.equal(verdict, "VALID");
+    }
+
+    // Verify CLI `runShareCli` writes `<logsDir>/trajectory.json` from a live WAL database snapshot.
+    const logsDir = join(root, "harbor-logs");
+    await mkdir(logsDir, { recursive: true });
+    await writeFile(join(logsDir, "agent.log"), "existing log\n", "utf8");
+    await runShareCli({
+        dbPath,
+        folder: logsDir,
+        format: "atif",
+        workspace: "atif-bench",
+        session: "solver",
+        agentVersion: "14.9.0",
+        requiem: false,
+    });
+    const cliTrace = JSON.parse(await readFile(join(logsDir, "trajectory.json"), "utf8")) as { schema_version: string };
+    assert.equal(cliTrace.schema_version, "ATIF-v1.7");
 });
 });
 

@@ -135,7 +135,7 @@ export const PERSONAS_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze
 ]);
 
 export const ARCHIVED_FILTER_VALUES: readonly string[] = Object.freeze(["exclude", "include", "only"]);
-export const SHARE_FORMAT_VALUES: readonly string[] = Object.freeze(["sqlite", "digest-tar"]);
+export const SHARE_FORMAT_VALUES: readonly string[] = Object.freeze(["sqlite", "digest-tar", "atif"]);
 
 export const SESSION_LIFECYCLE_SUBCOMMANDS: readonly FamilySubcommandSpec[] = Object.freeze([
     { value: "archive", description: "Archive the current or named session" },
@@ -175,7 +175,7 @@ export const INTERACTIVE_COMMANDS: readonly (InteractiveCommandSpec & {
     { name: "theme", usage: "/theme [auto|dark|light]", summary: "Inspect or select the terminal color theme.", category: "policy", clientOnly: "term" },
     { name: "workspace", usage: "/workspace [name|create|archive|unarchive]", summary: "Open, create, archive, or restore a workspace.", category: "workspace", settingsSection: "workspace" },
     { name: "rename", usage: "/rename <name>", summary: "Rename this workspace's mutable handle.", category: "workspace", settingsSection: "workspace" },
-    { name: "share", usage: "/share [folder] [--format sqlite|digest-tar]", summary: "Write a workspace share bundle for a bug report.", category: "workspace" },
+    { name: "share", usage: "/share [destination] [--format sqlite|digest-tar|atif]", summary: "Write a workspace share bundle or ATIF trajectory.", category: "workspace" },
     { name: "rewind", usage: "/rewind <cursor>", summary: "Rewind the bound session's history and file mutations to a cursor.", category: "workspace" },
     { name: "session", usage: "/session [name|archive|unarchive|title]", summary: "Show, switch, create, archive, restore, or title a session.", category: "workspace", settingsSection: "session" },
     { name: "title", usage: "/title <title>", summary: "Set or update this session's human-readable title.", category: "workspace", settingsSection: "session" },

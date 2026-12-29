@@ -163,7 +163,7 @@ export interface WorkspaceFileLiveSession {
 }
 
 /** {§share} Supported archive formats for authenticated HTTP `GET /share` exports. */
-export type ShareExportFormat = "sqlite" | "digest-tar";
+export type ShareExportFormat = "sqlite" | "digest-tar" | "atif";
 
 /** {§share} Streamed export descriptor returned by `ApplicationPort.openShareExport`. */
 export interface ShareExportDownload {
@@ -653,11 +653,12 @@ export interface ApplicationPort extends HttpHost {
         readonly isFullWorkspaceAuthority?: boolean;
         readonly peer: WorkspaceFileLivePeer;
     }): Promise<WorkspaceFileLiveSession>;
-    /** {§share} Prepare a consistent WAL-safe whole-database or workspace export archive for streaming download. */
+    /** {§share} Prepare a consistent WAL-safe whole-database, workspace, or ATIF trajectory export for streaming download. */
     openShareExport?(args: {
         readonly format: ShareExportFormat;
         readonly workspaceId?: number;
         readonly workspaceName?: string;
+        readonly session?: string;
         readonly signal?: AbortSignal;
     }): Promise<ShareExportDownload>;
 }

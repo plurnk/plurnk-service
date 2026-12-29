@@ -964,6 +964,8 @@ export default class Service {
                 secret: { type: "boolean" },
                 json: { type: "boolean" },
                 workspace: { type: "string" },
+                session: { type: "string" },
+                format: { type: "string" },
                 requiem: { type: "boolean" },
                 ...flagOptions,
             },
@@ -1160,11 +1162,40 @@ export default class Service {
         } else if (command === "share") {
             if (positionals.length > 3) Service.#die(64, `unexpected arguments: ${positionals.slice(3).join(" ")}`);
             const workspace = values.workspace;
-            if (workspace !== undefined && (typeof workspace !== "string" || !/^[1-9]\d*$/u.test(workspace))) Service.#die(64, "--workspace takes a workspace id");
+            if (workspace !== undefined && (typeof workspace !== "string" || workspace.trim().length === 0)) {
+                Service.#die(64, "--workspace takes a workspace name or id");
+            }
+            const session = values.session;
+            if (session !== undefined && (typeof session !== "string" || session.trim().length === 0)) {
+                Service.#die(64, "--session takes a session name");
+            }
+            const rawFormat = values.format;
+            let shareFormat: "digest" | "atif" | undefined;
+            if (rawFormat !== undefined) {
+                const trimmed = typeof rawFormat === "string" ? rawFormat.trim() : "";
+                if (trimmed === "digest" || trimmed === "digest-tar") {
+                    shareFormat = "digest";
+                } else if (trimmed === "atif") {
+                    shareFormat = "atif";
+                } else {
+                    Service.#die(64, "--format must be 'digest' or 'atif'");
+                }
+            }
+            const destArg = typeof positionals[2] === "string" ? positionals[2] : Service.#hostPaths.shareFolder();
+            const effectiveFormat = shareFormat ?? (/\.json$/iu.test(destArg.trim()) ? "atif" : "digest");
+            if (effectiveFormat === "atif" && values.requiem === true) {
+                Service.#die(64, "--requiem cannot be combined with --format=atif");
+            }
+            if (effectiveFormat !== "atif" && session !== undefined) {
+                Service.#die(64, "--session requires --format=atif");
+            }
             handler = () => runShareCli({
                 dbPath: typeof positionals[1] === "string" ? positionals[1] : Service.#hostPaths.configuredDatabasePath(),
-                folder: typeof positionals[2] === "string" ? positionals[2] : Service.#hostPaths.shareFolder(),
-                workspace: typeof workspace === "string" ? workspace : undefined,
+                folder: destArg,
+                format: effectiveFormat,
+                workspace: typeof workspace === "string" ? workspace.trim() : undefined,
+                session: typeof session === "string" ? session.trim() : undefined,
+                agentVersion: buildInfo.version,
                 requiem: values.requiem === true,
             });
         } else if (command === "requiem") {

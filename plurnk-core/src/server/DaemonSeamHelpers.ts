@@ -386,6 +386,8 @@ export const openDaemonShareExport = async (
         readonly format: ShareExportFormat;
         readonly workspaceId?: number;
         readonly workspaceName?: string;
+        readonly session?: string;
+        readonly serviceVersion?: string;
         readonly signal?: AbortSignal;
     },
 ): Promise<ShareExportDownload> => {
@@ -401,13 +403,25 @@ export const openDaemonShareExport = async (
             ),
         );
     }
-    if (args.format === "sqlite" && args.workspaceId !== undefined) {
+    if (args.format === "sqlite" && (args.workspaceId !== undefined || args.session !== undefined)) {
         throw new OperationFailureError(
             Results.failure(
                 "daemon:share",
                 "query-invalid",
                 400,
-                "format='sqlite' exports the whole database and cannot be combined with workspaceId.",
+                "format='sqlite' exports the whole database and cannot be combined with workspaceId or session.",
+                {},
+                { retryable: false },
+            ),
+        );
+    }
+    if (args.format === "digest-tar" && args.session !== undefined) {
+        throw new OperationFailureError(
+            Results.failure(
+                "daemon:share",
+                "query-invalid",
+                400,
+                "session is only supported with format='atif'.",
                 {},
                 { retryable: false },
             ),
@@ -428,9 +442,14 @@ export const openDaemonShareExport = async (
         }
         const artifactPath = join(
             scratchDir,
-            args.format === "sqlite" ? "snapshot.db" : "digest.tar.gz",
+            args.format === "sqlite"
+                ? "snapshot.db"
+                : args.format === "atif"
+                  ? "trajectory.json"
+                  : "digest.tar.gz",
         );
         const workerUrl = new URL(`./share-worker${extname(import.meta.filename)}`, import.meta.url);
+        let workerSelectionError: { code: string; status: number; detail: string } | null = null;
         await new Promise<void>((resolveWorker, rejectWorker) => {
             const worker = new Worker(workerUrl, {
                 workerData: {
@@ -439,7 +458,21 @@ export const openDaemonShareExport = async (
                     scratchDir,
                     format: args.format,
                     ...(args.workspaceId === undefined ? {} : { workspaceId: args.workspaceId }),
+                    ...(args.session === undefined ? {} : { session: args.session }),
+                    ...(args.serviceVersion === undefined ? {} : { agentVersion: args.serviceVersion }),
                 },
+            });
+            worker.on("message", (msg: unknown) => {
+                if (isRecord(msg) && isRecord(msg.selectionError)) {
+                    const sel = msg.selectionError;
+                    if (
+                        typeof sel.code === "string"
+                        && typeof sel.status === "number"
+                        && typeof sel.detail === "string"
+                    ) {
+                        workerSelectionError = { code: sel.code, status: sel.status, detail: sel.detail };
+                    }
+                }
             });
             let settled = false;
             const onAbort = (): void => {
@@ -463,6 +496,19 @@ export const openDaemonShareExport = async (
                 args.signal?.removeEventListener("abort", onAbort);
                 if (code === 0) {
                     resolveWorker();
+                } else if (workerSelectionError !== null) {
+                    rejectWorker(
+                        new OperationFailureError(
+                            Results.failure(
+                                "daemon:share",
+                                workerSelectionError.code,
+                                workerSelectionError.status,
+                                workerSelectionError.detail,
+                                {},
+                                { retryable: false },
+                            ),
+                        ),
+                    );
                 } else {
                     rejectWorker(new Error(`Share export worker exited with code ${code}.`));
                 }
@@ -471,12 +517,20 @@ export const openDaemonShareExport = async (
 
         const st = await stat(artifactPath);
         const stamp = shareTimestampSlug();
-        const filename = args.format === "sqlite"
-            ? `plurnk-${stamp}.db`
-            : args.workspaceName !== undefined
-                ? `plurnk-share-${sanitizeFilenameSlug(args.workspaceName)}-${stamp}.tar.gz`
-                : `plurnk-share-${stamp}.tar.gz`;
-        const contentType = args.format === "sqlite" ? "application/vnd.sqlite3" : "application/gzip";
+        const filename =
+            args.format === "sqlite"
+                ? `plurnk-${stamp}.db`
+                : args.format === "atif"
+                  ? "trajectory.json"
+                  : args.workspaceName !== undefined
+                    ? `plurnk-share-${sanitizeFilenameSlug(args.workspaceName)}-${stamp}.tar.gz`
+                    : `plurnk-share-${stamp}.tar.gz`;
+        const contentType =
+            args.format === "sqlite"
+                ? "application/vnd.sqlite3"
+                : args.format === "atif"
+                  ? "application/json; charset=utf-8"
+                  : "application/gzip";
 
         return {
             format: args.format,

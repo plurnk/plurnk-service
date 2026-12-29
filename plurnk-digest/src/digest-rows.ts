@@ -2,13 +2,26 @@ import type { ChatMessage, ProviderAccounting, ProviderRequestAccounting, Provid
 import type { DigestEvidence, EvidencePacket, OpenEvidence } from "./evidence.ts";
 
 export interface WorkspaceRow { id: number; name: string }
-export interface SessionRow { id: number; workspace_id: number; name: string; provider_identity: string; owner: string }
+export interface SessionRow {
+    id: number;
+    workspace_id: number;
+    name: string;
+    provider_identity: string;
+    owner: string;
+    origin?: "model" | "client" | "_plurnk";
+    parent_session_id?: number | null;
+    created_at?: string;
+    persona?: string | null;
+    title?: string | null;
+}
 export interface LoopRow {
     id: number;
     session_id: number;
     sequence: number;
     status: number;
     prompt: string;
+    prompt_source?: string | null;
+    effort?: string | null;
     terminated_by: string | null;
     terminal_result: string | null;
     claimed_at: string | null;
@@ -93,14 +106,24 @@ export interface ProviderRequestRow extends ProviderRequestStorageColumns<
     started_at: string;
     completed_at: string | null;
 }
+export interface LogToolCallProjection {
+    readonly server: string;
+    readonly tool: string;
+    readonly aside: string;
+    readonly arguments: Readonly<Record<string, unknown>>;
+}
 export interface LogRow {
     target: string | null;
     id: number; session_id: number; loop_id: number; turn_id: number; sequence: number;
+    at?: string;
     origin: string; source: string | null; model_call_id: number | null; attrs: string;
     inherited_history?: 0 | 1; ambient_event_id?: number | null;
     op: string | null; scheme: string | null; hostname: string | null; port: number | null;
     pathname: string | null; query: string | null; fragment: string | null;
+    tx?: string | null; mimetype_tx?: string;
     rx: string | null; mimetype_rx: string; status_rx: number; state: string; outcome: string | null;
+    body?: string;
+    toolCall?: LogToolCallProjection | null;
     payloads_purged_at?: string | null;
     initial_folded: string; projection_active: 0 | 1; projection_folded: string;
     proposalDecision?: {
@@ -130,6 +153,14 @@ export interface EditCensus {
 }
 // {§execution-output-identity} — one output's recorded environment; `stream` is the log row's stream address.
 export interface ExecutionEnvironmentRow { workspace_id: number; stream: string; env: string }
+export interface ExecutionOutputRow {
+    workspace_id: number;
+    stream: string;
+    channel: string;
+    content: string;
+    state: string;
+    producer_result: string | null;
+}
 export interface LogCurationEffectRow {
     operation_log_entry_id: number;
     target_log_entry_id: number;

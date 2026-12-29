@@ -397,7 +397,10 @@ export const runConfigEdit = async (configFile: string): Promise<void> => {
 export const runShareCli = async (args: {
     readonly dbPath: string;
     readonly folder: string;
+    readonly format?: "digest" | "atif";
     readonly workspace: string | undefined;
+    readonly session?: string | undefined;
+    readonly agentVersion?: string | undefined;
     readonly requiem: boolean;
 }): Promise<void> => {
     const provider = args.requiem
@@ -408,12 +411,33 @@ export const runShareCli = async (args: {
         import("@plurnk/plurnk-digest"),
         import("@plurnk/plurnk-service/evidence"),
     ]);
+    if (args.format === "atif") {
+        const shared = Share.atif({
+            openEvidence: EvidenceReader.open,
+            dbPath: args.dbPath,
+            dest: args.folder,
+            ...(typeof args.workspace === "string"
+                ? (/^[1-9]\d*$/u.test(args.workspace)
+                    ? { workspaceId: Number(args.workspace) }
+                    : { workspace: args.workspace })
+                : {}),
+            ...(typeof args.session === "string" ? { session: args.session } : {}),
+            ...(typeof args.agentVersion === "string" ? { agentVersion: args.agentVersion } : {}),
+        });
+        process.stdout.write(`${shared.path}\n`);
+        process.stderr.write("share: this holds what the models saw and wrote, unredacted; review it before sending.\n");
+        return;
+    }
     const shared = await Share.write({
         openEvidence: EvidenceReader.open,
         dbPath: args.dbPath,
         folder: args.folder,
         requiem: provider,
-        ...(typeof args.workspace === "string" ? { workspaceId: Number(args.workspace) } : {}),
+        ...(typeof args.workspace === "string"
+            ? (/^[1-9]\d*$/u.test(args.workspace)
+                ? { workspaceId: Number(args.workspace) }
+                : { workspace: args.workspace })
+            : {}),
     });
     process.stdout.write(`${shared.folder}\n`);
     process.stderr.write("share: this holds what the models saw and wrote, unredacted; review it before sending.\n");

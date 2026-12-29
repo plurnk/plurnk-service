@@ -1,6 +1,7 @@
 // {§http-host} {§share} — authenticated read-only HTTP GET /share endpoint streaming consistent
-// WAL-safe SQLite snapshots (`format=sqlite`) or `.tar.gz` forensic digests (`format=digest-tar`),
-// keeping `idleSince` intact when idle while blocking premature hibernation during active exports.
+// WAL-safe SQLite snapshots (`format=sqlite`), `.tar.gz` forensic digests (`format=digest-tar`),
+// or Harbor ATIF-v1.7 trajectories (`format=atif`), keeping `idleSince` intact when idle while
+// blocking premature hibernation during active exports.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
@@ -31,7 +32,7 @@ const shareProblem = (
         ...fields,
     });
 
-const ALLOWED_QUERY_KEYS = new Set(["format", "workspace", "workspaceId", "access_token", "assume_scope"]);
+const ALLOWED_QUERY_KEYS = new Set(["format", "workspace", "workspaceId", "session", "access_token", "assume_scope"]);
 
 export default class ShareEndpoint implements DaemonModule {
     readonly mounts: readonly string[] = Object.freeze(["/share"]);
@@ -168,10 +169,12 @@ export default class ShareEndpoint implements DaemonModule {
         const formatValues = url.searchParams.getAll("format");
         const workspaceValues = url.searchParams.getAll("workspace");
         const workspaceIdValues = url.searchParams.getAll("workspaceId");
+        const sessionValues = url.searchParams.getAll("session");
         if (
             formatValues.length > 1
             || workspaceValues.length > 1
             || workspaceIdValues.length > 1
+            || sessionValues.length > 1
             || (workspaceValues.length > 0 && workspaceIdValues.length > 0)
         ) {
             writeHttpProblem(
@@ -182,6 +185,23 @@ export default class ShareEndpoint implements DaemonModule {
                 }),
             );
             return;
+        }
+
+        let sessionName: string | undefined;
+        if (sessionValues.length === 1) {
+            const rawSession = (sessionValues[0] ?? "").trim();
+            if (rawSession.length === 0) {
+                writeHttpProblem(
+                    res,
+                    shareProblem("query-invalid", 400, "Query parameter 'session' must not be empty.", {
+                        parameter: "session",
+                        stage: "query",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+            sessionName = rawSession;
         }
 
         let workspaceId: number | undefined;
@@ -247,16 +267,16 @@ export default class ShareEndpoint implements DaemonModule {
 
         let format: ShareExportFormat;
         if (formatValues.length === 0) {
-            format = workspaceId === undefined ? "sqlite" : "digest-tar";
+            format = sessionName !== undefined ? "atif" : workspaceId === undefined ? "sqlite" : "digest-tar";
         } else {
             const rawFormat = (formatValues[0] ?? "").trim();
-            if (rawFormat !== "sqlite" && rawFormat !== "digest-tar") {
+            if (rawFormat !== "sqlite" && rawFormat !== "digest-tar" && rawFormat !== "atif") {
                 writeHttpProblem(
                     res,
                     shareProblem(
                         "query-invalid",
                         400,
-                        "Query parameter 'format' must be 'sqlite' or 'digest-tar'.",
+                        "Query parameter 'format' must be 'sqlite', 'digest-tar', or 'atif'.",
                         {
                             parameter: "format",
                             stage: "query",
@@ -269,13 +289,13 @@ export default class ShareEndpoint implements DaemonModule {
             format = rawFormat;
         }
 
-        if (format === "sqlite" && workspaceId !== undefined) {
+        if (format === "sqlite" && (workspaceId !== undefined || sessionName !== undefined)) {
             writeHttpProblem(
                 res,
                 shareProblem(
                     "query-invalid",
                     400,
-                    "Query parameter 'format=sqlite' exports the whole database and cannot be combined with 'workspace' or 'workspaceId'; use 'format=digest-tar' for workspace exports.",
+                    "Query parameter 'format=sqlite' exports the whole database and cannot be combined with 'workspace', 'workspaceId', or 'session'; use 'format=digest-tar' or 'format=atif' for scoped exports.",
                     {
                         parameter: "format",
                         stage: "query",
@@ -284,6 +304,47 @@ export default class ShareEndpoint implements DaemonModule {
                 ),
             );
             return;
+        }
+
+        if (format === "digest-tar" && sessionName !== undefined) {
+            writeHttpProblem(
+                res,
+                shareProblem(
+                    "query-invalid",
+                    400,
+                    "Query parameter 'session' is only supported with 'format=atif'.",
+                    {
+                        parameter: "session",
+                        stage: "query",
+                        retryable: false,
+                    },
+                ),
+            );
+            return;
+        }
+
+        if (format === "atif" && workspaceId !== undefined && sessionName !== undefined && typeof this.#seam.readSession === "function") {
+            const matchedSession = await this.#seam.readSession({
+                workspaceId,
+                identity: { name: sessionName },
+            });
+            if (matchedSession === null || matchedSession.origin !== "model") {
+                writeHttpProblem(
+                    res,
+                    shareProblem(
+                        "session-not-found",
+                        404,
+                        `Session '${sessionName}' does not exist in workspace '${workspaceName ?? String(workspaceId)}'.`,
+                        {
+                            ...(workspaceName === undefined ? { workspaceId } : { workspace: workspaceName }),
+                            session: sessionName,
+                            stage: "query",
+                            retryable: false,
+                        },
+                    ),
+                );
+                return;
+            }
         }
 
         if (typeof this.#seam.openShareExport !== "function") {
@@ -332,6 +393,7 @@ export default class ShareEndpoint implements DaemonModule {
                 format,
                 ...(workspaceId === undefined ? {} : { workspaceId }),
                 ...(workspaceName === undefined ? {} : { workspaceName }),
+                ...(sessionName === undefined ? {} : { session: sessionName }),
                 signal: abortController.signal,
             });
             // {§http-host} Release the single-flight generation lease once the worker has

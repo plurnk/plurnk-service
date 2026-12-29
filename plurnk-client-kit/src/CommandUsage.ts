@@ -207,10 +207,10 @@ Render loop <n> (1..N) in full, or the current loop when <n> is omitted.
 
 Read canonical SQLite/ACP log entries for the bound session without waking a model turn.
 `,
-    share: `usage: {{CMD}} [destination] [--format sqlite|digest-tar]
+    share: `usage: {{CMD}} [destination] [--format sqlite|digest-tar|atif]
 
-Export an unredacted forensic share bundle (consistent SQLite snapshot or digest tarball) for bug reports.
-When [destination] is omitted, writes a timestamped bundle in the current directory (or downloads in Web).
+Export an unredacted forensic share bundle (consistent SQLite snapshot, digest tarball, or Harbor ATIF-v1.7 trajectory.json).
+When [destination] is omitted, writes a timestamped bundle or trajectory.json in the current directory (or downloads in Web).
 `,
     rewind: `usage: {{CMD}} <cursor>
 

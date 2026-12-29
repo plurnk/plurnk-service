@@ -79,8 +79,11 @@ const runClientOutcome = (file, args, options) => new Promise((accept, reject) =
     const child = spawn(file, args, {
         cwd: options.cwd,
         env: options.env,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [options.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
     });
+    if (options.input !== undefined) {
+        child.stdin.end(options.input);
+    }
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -332,6 +335,40 @@ try {
     ], { cwd: install, env: clientEnv, timeout: 30_000 });
     if (!/CONFORMANCE_VAR\s+active\s+admitted_from_cli/u.test(envInspected.stdout)) {
         throw new Error(`installed CLI did not persist --env on session admission: ${envInspected.stdout}`);
+    }
+
+    // `plurnk render`: piped stdout with default `--color=auto` (and no NO_COLOR override) emits plain text,
+    // while `--color=always` emits 16-color ANSI SGR styling (#1826).
+    const renderEnv = { ...clientEnv };
+    delete renderEnv.NO_COLOR;
+    const renderSample = "# Heading\n\n```ts\nconst answer = 42;\n```\n";
+    const plainRender = await runClient(clientBin, ["render", "--width", "60"], {
+        cwd: install, env: renderEnv, input: renderSample, timeout: 15_000,
+    });
+    if (plainRender.stdout.includes("\x1b[") || !plainRender.stdout.includes("Heading")) {
+        throw new Error(`piped plurnk render emitted unexpected ANSI styling or omitted text:\n${plainRender.stdout}`);
+    }
+    const colorRender = await runClient(clientBin, ["render", "--width", "60", "--color", "always"], {
+        cwd: install, env: renderEnv, input: renderSample, timeout: 15_000,
+    });
+    if (!colorRender.stdout.includes("\x1b[") || colorRender.stdout.includes("\x1b[38;5;")) {
+        throw new Error(`plurnk render --color=always did not emit 16-color ANSI SGR sequences:\n${colorRender.stdout}`);
+    }
+
+    // `plurnk share --format atif`: exports Harbor ATIF-v1.7 `trajectory.json` into a non-empty logs folder (#1830).
+    const atifLogsDir = join(temp, "harbor-agent-logs");
+    await mkdir(atifLogsDir, { recursive: true });
+    await writeFile(join(atifLogsDir, "stdout.txt"), "existing benchmark stdout\n", "utf8");
+    const sharedAtif = await runClient(clientBin, [
+        "share", atifLogsDir, "--format", "atif", "--workspace", "installed-cli", "--session", "Cli_Session",
+    ], { cwd: install, env: clientEnv, timeout: 30_000 });
+    const expectedTrajectoryPath = join(atifLogsDir, "trajectory.json");
+    if (sharedAtif.stdout.trim() !== expectedTrajectoryPath) {
+        throw new Error(`plurnk share --format atif printed wrong path: ${sharedAtif.stdout}`);
+    }
+    const exportedAtif = JSON.parse(await readFile(expectedTrajectoryPath, "utf8"));
+    if (exportedAtif.schema_version !== "ATIF-v1.7" || exportedAtif.extra?.partial !== false) {
+        throw new Error(`plurnk share --format atif exported invalid ATIF trajectory:\n${JSON.stringify(exportedAtif)}`);
     }
 
     // Pre-admission startup refusals (--model, --effort, --env) must exit 1 cleanly without hanging in CLI or PTY Term.
