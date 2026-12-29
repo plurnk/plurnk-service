@@ -1400,6 +1400,121 @@ test("{§atif-trajectory-export} {§digest-evidence-reader}: Atif.project preser
     assert.equal(validateWithHarborAndHlb(serialized), "ok");
 });
 
+test("{§atif-trajectory-export}: settled cancelled/failed Turn-1 subagents without agent output stay extra.partial=false while unsettled subagents mark root partial", () => {
+    const cancelledTreeEvidence = makeEvidence({
+        workspaces: [{ id: 1, name: "cancel-ws" }],
+        sessions: [
+            { id: 1, workspace_id: 1, name: "root", provider_identity: "1111", owner: "_plurnk", origin: "model", parent_session_id: null },
+            { id: 2, workspace_id: 1, name: "cancelled-child", provider_identity: "2222", owner: "_plurnk", origin: "model", parent_session_id: 1 },
+            { id: 3, workspace_id: 1, name: "unused-child", provider_identity: "3333", owner: "_plurnk", origin: "model", parent_session_id: 1 },
+        ],
+        loops: [
+            {
+                id: 10,
+                session_id: 1,
+                sequence: 1,
+                status: 499,
+                prompt: "Decode image",
+                terminated_by: "cancel",
+                terminal_result: null,
+                claimed_at: "2026-12-29T12:00:00.000Z",
+                terminated_at: "2026-12-29T12:05:00.000Z",
+            },
+            {
+                id: 20,
+                session_id: 2,
+                sequence: 1,
+                status: 499,
+                prompt: "Run glyph OCR",
+                terminated_by: "cancel",
+                terminal_result: null,
+                claimed_at: "2026-12-29T12:01:00.000Z",
+                terminated_at: "2026-12-29T12:05:00.000Z",
+            },
+        ],
+        turns: [
+            {
+                id: 101,
+                loop_id: 10,
+                sequence: 1,
+                kind: "inference",
+                producer: "model",
+                model: "test/model",
+                status: 202,
+                finish_reason: "tool_calls",
+                timestamp: "2026-12-29T12:00:01.000Z",
+                completed_at: "2026-12-29T12:01:00.000Z",
+            },
+            {
+                id: 201,
+                loop_id: 20,
+                sequence: 1,
+                kind: "inference",
+                producer: "model",
+                model: "test/model",
+                status: 499,
+                finish_reason: null,
+                timestamp: "2026-12-29T12:01:01.000Z",
+                completed_at: "2026-12-29T12:05:00.000Z",
+            },
+        ],
+        logEntries: [
+            {
+                id: 1,
+                session_id: 1,
+                turn_id: 101,
+                sequence: 1,
+                origin: "_plurnk",
+                source: "acp://operator",
+                op: "send",
+                scheme: "session",
+                hostname: "root",
+                target: "session://root",
+                status_rx: 200,
+                state: "applied",
+                projection_active: 1,
+                inherited_history: 0,
+                attrs: JSON.stringify({ kind: "message" }),
+                tx: JSON.stringify({ body: "Decode image" }),
+                rx: JSON.stringify({}),
+                at: "2026-12-29T12:00:01.000Z",
+                model_call_id: null,
+                toolCall: null,
+            },
+            {
+                id: 2,
+                session_id: 1,
+                turn_id: 101,
+                sequence: 2,
+                origin: "model",
+                source: null,
+                op: "work",
+                scheme: "session",
+                hostname: "cancelled-child",
+                target: "session://cancelled-child",
+                status_rx: 202,
+                state: "applied",
+                projection_active: 1,
+                inherited_history: 0,
+                attrs: JSON.stringify({ session: "cancelled-child" }),
+                tx: JSON.stringify({ body: "Run glyph OCR" }),
+                rx: JSON.stringify({}),
+                at: "2026-12-29T12:01:00.000Z",
+                model_call_id: null,
+                toolCall: null,
+            },
+        ],
+    });
+
+    const settledCancelledTrace = Atif.project(cancelledTreeEvidence);
+    assert.equal(settledCancelledTrace.extra?.partial, false);
+    assert.equal(settledCancelledTrace.subagent_trajectories?.length, 2);
+    for (const sub of settledCancelledTrace.subagent_trajectories ?? []) {
+        assert.equal(sub.extra?.partial, false, `settled subagent ${String(sub.trajectory_id)} must not report partial`);
+    }
+    assert.equal(validateWithHarborAndHlb(Atif.stringify(settledCancelledTrace)), "ok");
+});
+
 test("{§atif-trajectory-export}: interrupted/unsettled runs set extra.partial=true, selection errors classify 400/404, and Share.atif writes WAL-safe trajectory.json", async (t) => {
     const partialEvidence = makeEvidence({
         workspaces: [{ id: 1, name: "timeout-ws" }],

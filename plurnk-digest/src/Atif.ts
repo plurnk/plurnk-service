@@ -1024,7 +1024,9 @@ export default class Atif {
             }
 
             if (rawSteps.length === 0) {
-                hasUnsettledWork = true;
+                if (!isSubagent) {
+                    hasUnsettledWork = true;
+                }
                 const ts = normalizeIsoTimestamp(session.created_at);
                 rawSteps.push({
                     ...(ts !== undefined ? { timestamp: ts } : {}),
@@ -1041,7 +1043,7 @@ export default class Atif {
 
             const hasAgentWork = steps.some(isSubstantiveAgentStep);
             const subagentsPartial = subagentTrajectories.some((sub) => sub.extra?.partial === true);
-            const partial = hasUnsettledWork || !hasAgentWork || subagentsPartial;
+            const partial = hasUnsettledWork || (!isSubagent && !hasAgentWork) || subagentsPartial;
 
             // Aggregate FinalMetrics across steps (+ recursive subagent cost per ATIF FinalMetrics spec).
             let totalPromptTokens = 0;
