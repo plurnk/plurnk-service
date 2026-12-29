@@ -8,6 +8,16 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.9.0 — 2026-12-29
+
+Features:
+
+- digest: export Harbor ATIF-v1.7 trajectories across share and HTTP (#1826, #1830)
+
+Fixes:
+
+- core: fall back to bounded polling when HostResourceCache watch hits EMFILE (#1712)
+
 ## 14.8.0 — 2026-12-28
 
 Features:

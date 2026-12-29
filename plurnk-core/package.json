@@ -158,7 +158,7 @@
         "@plurnk/plurnk-mimetypes-text-ini": "14.9.0",
         "@plurnk/plurnk-otel": "14.9.0",
         "@plurnk/plurnk-schemes-http": "14.9.0",
-        "@plurnk/plurnk-web": "^14.4.0"
+        "@plurnk/plurnk-web": "^14.5.0"
     },
     "devDependencies": {
         "@modelcontextprotocol/server": "2.6.0",
