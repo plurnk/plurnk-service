@@ -1,5 +1,28 @@
 # @plurnk/plurnk-parser
 
+## 14.10.0
+
+### Minor Changes
+
+- a89237a: Unify 5-layer `host -> service -> workspace -> persona -> session` catalog
+  opt-in, outbound egress confinement, and `host.db` v2 caching across models,
+  personas, MCP servers, and skills (#1840); add `PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS`
+  (#1838), custom `openai-compatible` DeepSeek/Z.ai compat and declared
+  `PLURNK_PROVIDERS_REASONING_EFFORTS` support (#1839, #1843), `PLURNK_EXECS_LAUNCHER`
+  and `sh.md` pipe-closure settlement documentation (#1841, #1842), release-stamped
+  `install.sh` assets (#1844), cancelled-subtree drain and ATIF `extra.partial`
+  settlement (#1845), 8 MiB search-index parsing bounds with streaming CSV
+  validation and header extraction (#1847), `StorageAccounting` virtual/unreadable
+  filesystem resilience with unlimited-quota per-turn fast-path (#1848),
+  model-tier whole-body `note://` `edit` RENO lowering to `plurnk.note` (#1849),
+  and untracked subdirectory rollups in shallow `find` with `autoAdd` surfaced on
+  `read` (#1850).
+
+### Patch Changes
+
+- Updated dependencies [a89237a]
+  - @plurnk/plurnk-contracts@14.10.0
+
 ## 14.9.1
 
 No changes in this release.

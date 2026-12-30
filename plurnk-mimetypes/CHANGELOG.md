@@ -1,5 +1,13 @@
 # @plurnk/plurnk-mimetypes
 
+## 14.10.0
+
+### Patch Changes
+
+- Updated dependencies [a89237a]
+  - @plurnk/plurnk-contracts@14.10.0
+  - @plurnk/plurnk-meta@14.10.0
+
 ## 14.9.1
 
 ### Patch Changes

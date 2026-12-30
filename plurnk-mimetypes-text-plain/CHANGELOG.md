@@ -1,5 +1,9 @@
 # @plurnk/plurnk-mimetypes-text-plain
 
+## 14.10.0
+
+No changes in this release.
+
 ## 14.9.1
 
 No changes in this release.
