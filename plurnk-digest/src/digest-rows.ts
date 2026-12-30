@@ -161,6 +161,12 @@ export interface ExecutionOutputRow {
     state: string;
     producer_result: string | null;
 }
+export interface ReferenceEntryRow {
+    workspace_id: number;
+    scheme: string;
+    pathname: string;
+    content: string;
+}
 export interface LogCurationEffectRow {
     operation_log_entry_id: number;
     target_log_entry_id: number;

@@ -2,7 +2,7 @@ import type { ChatMessage } from "@plurnk/plurnk-providers";
 import type {
     DerivationStateRow, DispositionCountRow, DispositionRow, EditRow, EmissionRow,
     ExecutionEnvironmentRow, ExecutionOutputRow, InferenceCallRow, LogCurationEffectRow, LogRow, LoopRow,
-    ModelCallRow, OpMixRow, PacketEvidence, ProviderRequestRow,
+    ModelCallRow, OpMixRow, PacketEvidence, ProviderRequestRow, ReferenceEntryRow,
     SearchStateRow, StorageRow, StorageTableRow, TurnAttemptRow, TurnRow, SessionRollupRow,
     SessionRow, WorkspaceRow,
 } from "./digest-rows.ts";
@@ -39,6 +39,7 @@ export interface EvidenceRows {
     opMixRows: OpMixRow[];
     environmentRows: ExecutionEnvironmentRow[];
     executionOutputs?: ExecutionOutputRow[];
+    referenceEntries?: ReferenceEntryRow[];
     searchState: SearchStateRow;
     derivationState: DerivationStateRow;
     dispositionCounts: DispositionCountRow[];

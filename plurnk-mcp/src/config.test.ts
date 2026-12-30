@@ -9,6 +9,7 @@ import { ConfigurationError } from "@plurnk/plurnk-meta";
 import type { Notice } from "@plurnk/plurnk-contracts";
 import {
     allowOrigin,
+    expandReferences,
     serviceDefinitions,
     configuredDefinitions,
     connectTimeoutMs,
@@ -666,4 +667,166 @@ test("{§mcp-configuration} {§mcp-module} {§mcp-open-work} mcp adapter declare
         "plurnkWorkspace mismatch forces posture to 'disabled' even when configured as opt-in",
     );
     assert.equal(otherAvail.find((d) => d.alias === "pinned")?.enabled, false);
+});
+
+test("{§mcp-configuration} {§mcp-server-definition} portable .mcp.json files, type:'http', and ${env:VAR} references normalize across configuration and definitions", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-mcp-portable-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const dotAgents = join(root, ".agents");
+    const globalDir = join(root, "global");
+    await mkdir(join(dotAgents, "mcp.d"), { recursive: true });
+    await mkdir(globalDir, { recursive: true });
+    const portableFile = join(root, ".mcp.json");
+
+    await writeFile(
+        join(dotAgents, "mcp.json"),
+        JSON.stringify({
+            mcpServers: {
+                shared: { type: "http", url: "https://agents.example.com/mcp" },
+            },
+        }),
+    );
+    await writeFile(
+        join(dotAgents, "mcp.d", "10-dropin.json"),
+        JSON.stringify({
+            mcpServers: {
+                dropin: { type: "http", url: "https://dropin.example.com/mcp" },
+            },
+        }),
+    );
+    await writeFile(
+        portableFile,
+        JSON.stringify({
+            mcpServers: {
+                shared: { type: "http", url: "https://portable-shadowed.example.com/mcp" },
+                dropin: { type: "http", url: "https://portable-shadowed-dropin.example.com/mcp" },
+                portable: {
+                    type: "http",
+                    url: "https://portable.example.com/mcp",
+                    headers: { "X-Api-Key": "${env:PORTABLE_KEY}", "X-Region": "region-${env:REGION}-${ZONE}" },
+                    authorization: { type: "bearer", token: "${env:PORTABLE_BEARER}" },
+                },
+            },
+        }),
+    );
+    await writeFile(
+        join(globalDir, "mcp.json"),
+        JSON.stringify({
+            mcpServers: {
+                portable: { command: "shadowed-global" },
+            },
+        }),
+    );
+
+    const resolved = await configuredDefinitions([dotAgents, portableFile, globalDir], floor);
+    assert.deepEqual(resolved, [
+        {
+            alias: "dropin",
+            enabled: true,
+            posture: "active",
+            definition: { type: "streamable-http", url: "https://dropin.example.com/mcp" },
+            provenance: { kind: "file", source: join(dotAgents, "mcp.d", "10-dropin.json"), reference: "/mcpServers/dropin" },
+        },
+        {
+            alias: "portable",
+            enabled: true,
+            posture: "active",
+            definition: {
+                type: "streamable-http",
+                url: "https://portable.example.com/mcp",
+                headers: { "X-Api-Key": "${env:PORTABLE_KEY}", "X-Region": "region-${env:REGION}-${ZONE}" },
+                authorization: { type: "bearer", token: "${PORTABLE_BEARER}" },
+            },
+            provenance: { kind: "file", source: portableFile, reference: "/mcpServers/portable" },
+        },
+        {
+            alias: "shared",
+            enabled: true,
+            posture: "active",
+            definition: { type: "streamable-http", url: "https://agents.example.com/mcp" },
+            provenance: { kind: "file", source: join(dotAgents, "mcp.json"), reference: "/mcpServers/shared" },
+        },
+    ]);
+
+    // `serviceDefinitions` and `readDefinition` also normalize `"type": "http"` and `${env:VAR}` authorization fields.
+    const envDefs = serviceDefinitions({
+        ...floor,
+        PLURNK_MCP_http_env: JSON.stringify({
+            type: "http",
+            url: "https://env.example.com/mcp",
+            authorization: {
+                type: "client-credentials",
+                clientId: "svc",
+                clientSecret: "${env:SVC_SECRET}",
+            },
+        }),
+    });
+    assert.deepEqual(envDefs, [
+        {
+            alias: "http-env",
+            enabled: true,
+            posture: "active",
+            definition: {
+                type: "streamable-http",
+                url: "https://env.example.com/mcp",
+                authorization: {
+                    type: "client-credentials",
+                    clientId: "svc",
+                    clientSecret: "${SVC_SECRET}",
+                },
+            },
+            provenance: { kind: "environment", source: "PLURNK_MCP_http_env" },
+        },
+    ]);
+
+    const emaDef = readDefinition({
+        type: "http",
+        url: "https://ema.example.com/mcp",
+        authorization: {
+            type: "enterprise-managed",
+            idpIssuer: "https://idp.example.com",
+            idpClientId: "idp-client",
+            idpClientSecret: "${env:IDP_SECRET}",
+            clientId: "mcp-client",
+            clientSecret: "${env:MCP_SECRET}",
+            idToken: "${env:CALLER_ID_TOKEN}",
+        },
+    });
+    assert.equal(emaDef.type, "streamable-http");
+    if (emaDef.type === "streamable-http" && emaDef.authorization?.type === "enterprise-managed") {
+        assert.equal(emaDef.authorization.idpClientSecret, "${IDP_SECRET}");
+        assert.equal(emaDef.authorization.clientSecret, "${MCP_SECRET}");
+        assert.equal(emaDef.authorization.idToken, "${CALLER_ID_TOKEN}");
+    } else {
+        assert.fail("expected enterprise-managed streamable-http definition");
+    }
+
+    // `expandReferences` expands both `${VAR}` and `${env:VAR}` and reports missing variable names identically.
+    const sampleEnv = { PORTABLE_KEY: "k-123", REGION: "us-east", ZONE: "1a" };
+    assert.equal(
+        expandReferences("Bearer ${env:PORTABLE_KEY}@${env:REGION}-${ZONE}", sampleEnv, "headers.Authorization"),
+        "Bearer k-123@us-east-1a",
+    );
+    assert.throws(
+        () => expandReferences("${env:MISSING_TOKEN}", sampleEnv, "headers.Authorization"),
+        /headers\.Authorization references missing environment variable MISSING_TOKEN\./u,
+    );
+
+    // `PLURNK_MCP_REGISTRY_AUTH` accepts `${env:MCP_REGISTRY_TOKEN}` both bare and in JSON bearer form.
+    const regBase = {
+        ...floor,
+        PLURNK_MCP_REGISTRY_URL: "https://registry.example/mcp",
+        PLURNK_MCP_REGISTRY_LIMIT: "20",
+    };
+    assert.deepEqual(
+        registrySettings({ ...regBase, PLURNK_MCP_REGISTRY_AUTH: "${env:MCP_REGISTRY_TOKEN}" }).auth,
+        { type: "bearer", token: "${env:MCP_REGISTRY_TOKEN}" },
+    );
+    assert.deepEqual(
+        registrySettings({
+            ...regBase,
+            PLURNK_MCP_REGISTRY_AUTH: JSON.stringify({ type: "bearer", token: "${env:MCP_REGISTRY_TOKEN}" }),
+        }).auth,
+        { type: "bearer", token: "${env:MCP_REGISTRY_TOKEN}" },
+    );
 });

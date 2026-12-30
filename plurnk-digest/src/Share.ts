@@ -1,11 +1,13 @@
-import { errnoCode } from "@plurnk/plurnk-contracts";
+import { errnoCode, isRecord } from "@plurnk/plurnk-contracts";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import SqlRiteCore from "@possumtech/sqlrite/core";
 import SqlRiteSync from "@possumtech/sqlrite/sync";
 import Atif, { type AtifProjectOptions, type AtifTrajectory } from "./Atif.ts";
 import Digest from "./Digest.ts";
+import type { ReferenceEntryRow } from "./digest-rows.ts";
 import type { Provider } from "@plurnk/plurnk-providers";
-import type { OpenEvidence } from "./evidence.ts";
+import type { DigestEvidence, OpenEvidence } from "./evidence.ts";
 import type { SqlRiteSync as ShareSqlRite } from "../SqlRite.js";
 
 type ShareDb = Pick<ShareSqlRite, "share_snapshot" | "close" | typeof Symbol.dispose>;
@@ -26,6 +28,57 @@ export interface ShareAtifOptions extends AtifProjectOptions {
     readonly dbPath: string;
     readonly dest: string;
 }
+
+const readSnapshotReferenceEntries = (snapshotPath: string): ReferenceEntryRow[] => {
+    using db = SqlRiteCore.openDb({ path: snapshotPath, readOnly: true });
+    const objects = new Set(
+        db
+            .prepare("SELECT name FROM sqlite_schema WHERE type IN ('table', 'view')")
+            .all()
+            .flatMap((row) => (isRecord(row) && typeof row.name === "string" ? [row.name] : [])),
+    );
+    if (!objects.has("entries")) return [];
+    const rawRows = objects.has("entry_channels")
+        ? db
+              .prepare(
+                  `SELECT e.workspace_id, e.scheme, e.pathname, ec.content
+                   FROM entries e
+                   JOIN entry_channels ec ON ec.entry_id = e.id AND ec.name = 'body'
+                   WHERE e.scheme = 'mcp' AND e.authority = '' AND e.output = 0
+                     AND e.pathname LIKE '/%.json' AND ec.content IS NOT NULL
+                   ORDER BY e.workspace_id, e.pathname`,
+              )
+              .all()
+        : objects.has("entry_channel_rows") && objects.has("contents")
+          ? db
+                .prepare(
+                    `SELECT e.workspace_id, e.scheme, e.pathname, c.content
+                     FROM entries e
+                     JOIN entry_channel_rows ec ON ec.entry_id = e.id AND ec.name = 'body'
+                     JOIN contents c ON c.id = ec.content_id
+                     WHERE e.scheme = 'mcp' AND e.authority = '' AND e.output = 0
+                       AND e.pathname LIKE '/%.json' AND c.content IS NOT NULL
+                     ORDER BY e.workspace_id, e.pathname`,
+                )
+                .all()
+          : [];
+    return rawRows.flatMap((row) =>
+        isRecord(row)
+        && typeof row.workspace_id === "number"
+        && typeof row.scheme === "string"
+        && typeof row.pathname === "string"
+        && typeof row.content === "string"
+            ? [
+                  {
+                      workspace_id: row.workspace_id,
+                      scheme: row.scheme,
+                      pathname: row.pathname,
+                      content: row.content,
+                  },
+              ]
+            : [],
+    );
+};
 
 // {§share}: a share is the digest of a consistent copy of the database.
 export default class Share {
@@ -132,7 +185,25 @@ export default class Share {
             const copy = join(scratch, "plurnk.db");
             Share.snapshot(source, copy);
             using evidence = openEvidence(copy);
-            const trajectory = Atif.project(evidence, {
+            const snapshotReferenceEntries = readSnapshotReferenceEntries(copy);
+            const enrichedEvidence: DigestEvidence =
+                snapshotReferenceEntries.length === 0
+                    ? evidence
+                    : {
+                          rows: () => {
+                              const base = evidence.rows();
+                              return base.referenceEntries !== undefined
+                                  ? base
+                                  : { ...base, referenceEntries: snapshotReferenceEntries };
+                          },
+                          packet: (turn) => evidence.packet(turn),
+                          response: (modelCallId) => evidence.response(modelCallId),
+                          request: (requestId) => evidence.request(requestId),
+                          reasoning: (turn) => evidence.reasoning(turn),
+                          textWeight: (text) => evidence.textWeight(text),
+                          [Symbol.dispose]: () => {},
+                      };
+            const trajectory = Atif.project(enrichedEvidence, {
                 ...(workspaceId === undefined ? {} : { workspaceId }),
                 ...(workspace === undefined ? {} : { workspace }),
                 ...(sessionId === undefined ? {} : { sessionId }),

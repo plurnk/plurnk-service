@@ -4,7 +4,7 @@ Outbound [Model Context Protocol](https://modelcontextprotocol.io/) host and inb
 
 ## Outbound host & configuration
 
-Definitions resolve by whole-entry precedence: `workspace.mcp` > `service.mcp` > `PLURNK_MCP_<alias>` > `<project>/.agents/{mcp.json,mcp.d/*.json}` > `$XDG_CONFIG_HOME/plurnk/{mcp.json,mcp.d/*.json}` > `$XDG_CONFIG_HOME/agents/{mcp.json,mcp.d/*.json}` > `~/.agents/{mcp.json,mcp.d/*.json}` > `$XDG_CONFIG_DIRS/{plurnk,agents}/{mcp.json,mcp.d/*.json}`.
+Definitions resolve by whole-entry precedence: `workspace.mcp` > `service.mcp` > `PLURNK_MCP_<alias>` > `<project>/{.agents/mcp.json,.agents/mcp.d/*.json,.mcp.json}` > `$XDG_CONFIG_HOME/plurnk/{mcp.json,mcp.d/*.json}` > `$XDG_CONFIG_HOME/agents/{mcp.json,mcp.d/*.json}` > `~/.agents/{mcp.json,mcp.d/*.json}` > `$XDG_CONFIG_DIRS/{plurnk,agents}/{mcp.json,mcp.d/*.json}`.
 
 ```dotenv
 PLURNK_MCP_forge={"type":"streamable-http","url":"https://forge.example/mcp","authorization":{"type":"bearer","token":"${FORGE_TOKEN}"}}

@@ -11,6 +11,8 @@ export {
     type AtifStep,
     type AtifSubagentTrajectoryRef,
     type AtifToolCall,
+    type AtifToolDefinition,
+    type AtifToolFunctionDefinition,
     type AtifTrajectory,
 } from "./Atif.ts";
 export { default as Digest } from "./Digest.ts";

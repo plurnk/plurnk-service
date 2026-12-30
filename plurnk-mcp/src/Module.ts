@@ -3,7 +3,7 @@
 // complete connection definitions, preparation with OAuth
 // continuation, tool/resource publication, catalog refresh, and teardown. The coordinator owns the lifecycle, durable workspace state, atomic
 // publication, and both the client and model projections.
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { readDefinition } from "./definition.ts";
@@ -576,14 +576,24 @@ export default class Module implements DaemonModule<SetupSeam> {
         const { workspaceId } = identity;
         const notices: Notice[] = [];
         this.#configurationNotices.set(workspaceId, notices);
-        const { configurationRoots, workspaceName } = await this.#paths(workspaceId);
+        const { configurationRoots, workspaceName, projectRoot } = await this.#paths(workspaceId);
+        const portableProjectFiles = new Set<string>();
+        const discoverySources = configurationRoots.flatMap(({ scope, directory }) => {
+            if (scope !== "project") return [directory];
+            const portable = join(projectRoot ?? dirname(directory), ".mcp.json");
+            portableProjectFiles.add(portable);
+            return [directory, portable];
+        });
         const definitions = await configuredDefinitions(
-            configurationRoots.map(({ directory }) => directory),
+            discoverySources,
             this.#env,
             (notice) => notices.push(notice),
         );
         const projectRoots = configurationRoots.filter(({ scope }) => scope === "project");
-        const projectFiles = new Set(projectRoots.map(({ directory }) => join(directory, "mcp.json")));
+        const projectFiles = new Set([
+            ...projectRoots.map(({ directory }) => join(directory, "mcp.json")),
+            ...portableProjectFiles,
+        ]);
         const projectDropInPrefixes = projectRoots.map(({ directory }) => `${join(directory, "mcp.d")}${sep}`);
         const isProjectSource = (source: string): boolean =>
             projectFiles.has(source) || projectDropInPrefixes.some((prefix) => source.startsWith(prefix));
@@ -988,7 +998,11 @@ export default class Module implements DaemonModule<SetupSeam> {
             // {§mcp-module} — a configured server inherits the operator's environment beneath the
             // workspace layer, as every MCP client launches one; the model's command ceiling is not its base.
             const needsDefaultCwd = candidate === undefined && definition.type === "stdio" && definition.cwd === undefined;
-            const needsStateDir = needsDefaultCwd || (candidate === undefined && JSON.stringify(definition).includes("${PLURNK_STATE_DIR}"));
+            const symbolic = JSON.stringify(definition);
+            const needsStateDir = needsDefaultCwd || (
+                candidate === undefined
+                && (symbolic.includes("${PLURNK_STATE_DIR}") || symbolic.includes("${env:PLURNK_STATE_DIR}"))
+            );
             const stateDir = needsStateDir ? await this.#stateDirectory(workspaceId, `${OWNER}/${alias}`) : undefined;
             const cwd = needsDefaultCwd ? stateDir : undefined;
             signal?.throwIfAborted();
@@ -1017,11 +1031,10 @@ export default class Module implements DaemonModule<SetupSeam> {
             const expansionEnv = Object.keys(serverSecrets).length === 0
                 ? baseExpansionEnv
                 : { ...baseExpansionEnv, ...serverSecrets };
-            const symbolic = JSON.stringify(definition);
             redactValues = [
                 ...Object.values(serverSecrets),
                 ...Object.entries(expansionEnv).flatMap(([name, value]) =>
-                    value !== undefined && symbolic.includes(`\${${name}}`) ? [value] : []),
+                    value !== undefined && (symbolic.includes(`\${${name}}`) || symbolic.includes(`\${env:${name}}`)) ? [value] : []),
             ];
             if (!operatorScoped) {
                 await assertWorkspaceDefinitionPolicy(this.#env, alias, definition);

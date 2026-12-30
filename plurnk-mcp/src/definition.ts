@@ -1,10 +1,42 @@
 import { isRecord, Validator, type McpServerDefinition } from "@plurnk/plurnk-contracts";
 
+const ENV_PREFIXED_REFERENCE = /^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/u;
+
+const normalizeSymbolicReference = (value: unknown): unknown => {
+    if (typeof value !== "string") return value;
+    const match = ENV_PREFIXED_REFERENCE.exec(value);
+    return match === null ? value : `\${${match[1]}}`;
+};
+
+const normalizeAuthorizationReferences = (authorization: unknown): unknown => {
+    if (!isRecord(authorization)) return authorization;
+    const normalized: Record<string, unknown> = { ...authorization };
+    for (const key of ["token", "clientSecret", "idpClientSecret", "idToken"] as const) {
+        if (Object.hasOwn(normalized, key)) {
+            normalized[key] = normalizeSymbolicReference(normalized[key]);
+        }
+    }
+    return normalized;
+};
+
 // {§mcp-server-definition} One admission path for configuration and live additions.
 export const readDefinition = (input: unknown, alias?: string): McpServerDefinition => {
-    const candidate = isRecord(input) && !Object.hasOwn(input, "type") && (Object.hasOwn(input, "command") || Object.hasOwn(input, "url"))
-        ? { ...input, type: Object.hasOwn(input, "command") ? "stdio" : "streamable-http" }
-        : input;
+    let candidate = input;
+    if (isRecord(input)) {
+        const inferredType = !Object.hasOwn(input, "type") && (Object.hasOwn(input, "command") || Object.hasOwn(input, "url"))
+            ? (Object.hasOwn(input, "command") ? "stdio" : "streamable-http")
+            : (input.type === "http" ? "streamable-http" : undefined);
+        const normalizedAuth = Object.hasOwn(input, "authorization")
+            ? normalizeAuthorizationReferences(input.authorization)
+            : undefined;
+        if (inferredType !== undefined || normalizedAuth !== input.authorization) {
+            candidate = {
+                ...input,
+                ...(inferredType === undefined ? {} : { type: inferredType }),
+                ...(normalizedAuth === undefined ? {} : { authorization: normalizedAuth }),
+            };
+        }
+    }
     const label = alias === undefined ? "MCP server" : `MCP server '${alias}'`;
     if (isRecord(candidate) && Array.isArray(candidate.plurnkSkills)) {
         const seen = new Set<string>();

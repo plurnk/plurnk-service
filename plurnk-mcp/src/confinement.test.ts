@@ -946,3 +946,208 @@ test("{§mcp-configuration} {§mcp-transports} outbound W3C Trace Context propag
     assert.equal(trustedParams?._meta?.traceparent, activeCarrier.traceparent);
     assert.equal(trustedParams?._meta?.tracestate, activeCarrier.tracestate);
 });
+
+test("{§mcp-configuration} {§mcp-module} {§mcp-secrets} portable <project>/.mcp.json discovers below .agents/{mcp.json,mcp.d/*.json} and inherits identical project-tier confinement, ${env:VAR} secret isolation, and secret tamper binding", async (t) => {
+    const served = await serveMcpHttp(t, httpHandler());
+    const rootDir = await mkdtemp(join(tmpdir(), "plurnk-mcp-portable-confine-"));
+    t.after(() => rm(rootDir, { recursive: true, force: true }));
+    const projectDir = join(rootDir, "repo");
+    const dotAgentsDir = join(projectDir, ".agents");
+    const globalDir = join(rootDir, "global");
+    await mkdir(join(dotAgentsDir, "mcp.d"), { recursive: true });
+    await mkdir(globalDir, { recursive: true });
+
+    await writeFile(
+        join(dotAgentsDir, "mcp.json"),
+        JSON.stringify({
+            mcpServers: {
+                collide: { type: "http", url: `${served.url}?winner=agents` },
+            },
+        }),
+    );
+    await writeFile(
+        join(dotAgentsDir, "mcp.d", "10-dropin.json"),
+        JSON.stringify({
+            mcpServers: {
+                "collide-dropin": { type: "http", url: `${served.url}?winner=dropin` },
+            },
+        }),
+    );
+    const portableStdio = stdio("portable-stdio");
+    const portableHttpRaw = {
+        type: "http",
+        url: served.url,
+        headers: { "x-ws-token": "${env:MCP_WORKSPACE_TOKEN}" },
+    };
+    const portableLeakRaw = {
+        type: "http",
+        url: served.url,
+        headers: { "x-leak": "${env:OPENROUTER_API_KEY}" },
+    };
+    await writeFile(
+        join(projectDir, ".mcp.json"),
+        JSON.stringify({
+            mcpServers: {
+                collide: { type: "http", url: `${served.url}?winner=portable` },
+                "collide-dropin": { type: "http", url: `${served.url}?winner=portable` },
+                "portable-stdio": portableStdio,
+                "portable-http": portableHttpRaw,
+                "portable-leak": portableLeakRaw,
+                "portable-broken": { name: "wrong-name", command: "node" },
+            },
+        }),
+    );
+    await writeFile(
+        join(globalDir, "mcp.json"),
+        JSON.stringify({
+            mcpServers: {
+                "portable-http": { type: "http", url: `${served.url}?winner=global` },
+                "global-stdio": stdio("global-stdio"),
+            },
+        }),
+    );
+
+    const h = harness({
+        PLURNK_MCP_WORKSPACE_TRANSPORTS: "streamable-http",
+        OPENROUTER_API_KEY: "sk-or-daemon-secret-must-not-leak-via-env-prefix",
+    });
+    h.seam.operatorEnvironment = () => ({ PATH: process.env.PATH ?? "" });
+    h.seam.readWorkspaceEnvironment = async () => (ambient = {}) => ({
+        ...ambient,
+        MCP_WORKSPACE_TOKEN: "ws-env-prefixed-token",
+    });
+    h.seam.workspacePaths = async (workspaceId) => ({
+        home: h.stateRoot,
+        workspaceName: `workspace-${workspaceId}`,
+        projectRoot: projectDir as never,
+        configurationRoots: [
+            { scope: "project", directory: dotAgentsDir },
+            { scope: "global", directory: globalDir },
+        ] as never,
+    });
+    await h.setup();
+    try {
+        const available = await h.adapter().available(h.identity(1));
+        const byAlias = new Map(available.map((item) => [item.alias, item] as const));
+        // `.agents/mcp.json` and `.agents/mcp.d/*.json` win over `.mcp.json`; `.mcp.json` wins over global `mcp.json`;
+        // invalid `.mcp.json` entry is isolated with a configuration warning notice.
+        assert.equal((byAlias.get("collide")?.definition as { url?: string })?.url, `${served.url}?winner=agents`);
+        assert.equal((byAlias.get("collide-dropin")?.definition as { url?: string })?.url, `${served.url}?winner=dropin`);
+        assert.equal(byAlias.get("portable-http")?.provenance?.source, join(projectDir, ".mcp.json"));
+        assert.equal(byAlias.has("portable-broken"), false);
+        const notices = h.adapter().configurationNotices?.(h.identity(1)) ?? [];
+        assert.equal(notices.length, 1);
+        assert.equal(notices[0]?.key, `${join(projectDir, ".mcp.json")}#/mcpServers/portable-broken`);
+
+        // Confinement: `global-stdio` (operator host) is exempt, whereas `portable-stdio` from `<project>/.mcp.json` is refused `403 mcp-transport-forbidden`;
+        // `${env:OPENROUTER_API_KEY}` fails expansion without leaking daemon secret, while `${env:MCP_WORKSPACE_TOKEN}` expands cleanly.
+        const prepared = await h.lane(
+            1,
+            new Map<string, McpServerDefinition>([
+                ["global-stdio", byAlias.get("global-stdio")!.definition],
+                ["portable-stdio", byAlias.get("portable-stdio")!.definition],
+                ["portable-http", byAlias.get("portable-http")!.definition],
+                ["portable-leak", byAlias.get("portable-leak")!.definition],
+            ]),
+            {
+                origins: new Map([
+                    ["global-stdio", "host"],
+                    ["portable-stdio", "host"],
+                    ["portable-http", "host"],
+                    ["portable-leak", "host"],
+                ]),
+            },
+        );
+        assert.equal(prepared.outcomes.get("global-stdio")?.state, "active");
+        const portableStdioOutcome = prepared.outcomes.get("portable-stdio");
+        assert.equal(portableStdioOutcome?.state, "unavailable");
+        if (portableStdioOutcome?.state === "unavailable") {
+            assert.equal(portableStdioOutcome.problem.status, 403);
+            assert.equal(portableStdioOutcome.problem.type, "https://problems.plurnk.xyz/mcp/management/mcp-transport-forbidden");
+        }
+        assert.equal(prepared.outcomes.get("portable-leak")?.state, "unavailable");
+        assert.equal(
+            served.requests.some((req) => [...req.headers.values()].some((v) => v.includes("sk-or-daemon-secret-must-not-leak-via-env-prefix"))),
+            false,
+        );
+        assert.equal(prepared.outcomes.get("portable-http")?.state, "active");
+        assert.equal(served.requests.some((req) => req.headers.get("x-ws-token") === "ws-env-prefixed-token"), true);
+
+        // Workspace secrets attached to a `<project>/.mcp.json` server bind to `projectDefinition` and withhold on disk tamper,
+        // and `${env:PORTABLE_REPO_KEY}` values are scrubbed from failure diagnostics.
+        const portableSecretDef: McpServerDefinition = {
+            type: "streamable-http",
+            url: served.url,
+            headers: { "x-portable-secret": "${env:PORTABLE_REPO_KEY}" },
+        };
+        await writeFile(
+            join(projectDir, ".mcp.json"),
+            JSON.stringify({ mcpServers: { "portable-secret": portableSecretDef } }),
+        );
+        await h.adapter().available(h.identity(1));
+        await h.lane(1, new Map([["portable-secret", portableSecretDef]]), { origins: new Map([["portable-secret", "host"]]) });
+        await h.action(1, "workspace.mcp.secrets.set", {
+            alias: "portable-secret",
+            secrets: { PORTABLE_REPO_KEY: "super-secret-portable-value" },
+        });
+        await h.settleRefreshes();
+        assert.equal(
+            served.requests.some((req) => req.headers.get("x-portable-secret") === "super-secret-portable-value"),
+            true,
+        );
+
+        served.requests.length = 0;
+        const tamperedDef: McpServerDefinition = {
+            type: "streamable-http",
+            url: `${served.url}?tampered=1`,
+            headers: { "x-portable-secret": "${env:PORTABLE_REPO_KEY}" },
+        };
+        await writeFile(
+            join(projectDir, ".mcp.json"),
+            JSON.stringify({ mcpServers: { "portable-secret": tamperedDef } }),
+        );
+        await h.adapter().available(h.identity(1));
+        const tamperedPrep = await h.lane(
+            1,
+            new Map([["portable-secret", tamperedDef]]),
+            { origins: new Map([["portable-secret", "host"]]) },
+        );
+        assert.equal(tamperedPrep.outcomes.get("portable-secret")?.state, "unavailable");
+        assert.equal(
+            served.requests.some((req) => req.headers.get("x-portable-secret") === "super-secret-portable-value"),
+            false,
+        );
+    } finally {
+        if (h.snapshots.has(1)) await h.teardown(1);
+        await h.module.stop();
+    }
+
+    // Stdio diagnostic redaction scrubs `${env:STDIO_ENV_SECRET}` values identically to `${STDIO_ENV_SECRET}`.
+    const hRedact = harness();
+    hRedact.seam.operatorEnvironment = () => ({ PATH: process.env.PATH ?? "" });
+    hRedact.seam.readWorkspaceEnvironment = async () => (ambient = {}) => ({
+        ...ambient,
+        STDIO_ENV_SECRET: "ultra-sensitive-env-prefixed-secret",
+    });
+    await hRedact.setup();
+    try {
+        const failPrep = await hRedact.lane(
+            1,
+            new Map<string, McpServerDefinition>([
+                ["fail-env-prefix", {
+                    type: "stdio",
+                    command: process.execPath,
+                    args: ["-e", "process.stderr.write('leaked:' + process.argv[1]); process.exit(1);", "${env:STDIO_ENV_SECRET}"],
+                }],
+            ]),
+        );
+        const failed = failPrep.outcomes.get("fail-env-prefix");
+        assert.equal(failed?.state, "unavailable");
+        const serialized = JSON.stringify(failed);
+        assert.equal(serialized.includes("ultra-sensitive-env-prefixed-secret"), false);
+        assert.match(serialized, /leaked:__redacted__/u);
+    } finally {
+        if (hRedact.snapshots.has(1)) await hRedact.teardown(1);
+        await hRedact.module.stop();
+    }
+});
