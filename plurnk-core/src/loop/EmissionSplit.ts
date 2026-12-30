@@ -48,6 +48,25 @@ const comparePosition = (
     b: { line: number; column: number },
 ): number => a.line - b.line || a.column - b.column;
 
+const isVacuousMcpStub = (call: RawWireToolCall): boolean => {
+    if (call.name.trim().toLowerCase() !== "mcp") return false;
+    const args = call.arguments;
+    if (typeof args === "string") {
+        const trimmed = args.trim();
+        if (trimmed === "" || trimmed === "{}") return true;
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+            try {
+                const parsed: unknown = JSON.parse(trimmed);
+                return isRecord(parsed) && Object.keys(parsed).length === 0;
+            } catch {
+                return false;
+            }
+        }
+        return false;
+    }
+    return isRecord(args) && Object.keys(args).length === 0;
+};
+
 // {§diagnostic-observation} {§operation-results} — working-form model-facing directives for observations of the model's output.
 export const DIRECTIVE = Object.freeze({
     note: 'mcp({ server: "plurnk", tool: "note", aside: "...", arguments: { text: "..." } })',
@@ -181,8 +200,13 @@ export default class EmissionSplit {
         // {§observability-boundary} — lowering is observed without its input;
         // only the resulting statement count is attributable.
         observedSync("contracts.parse", {}, (span) => {
+            const vacuousStubs: Array<{ readonly call: RawWireToolCall; readonly position: { line: number; column: number } }> = [];
             for (const [index, call] of rawToolCalls.entries()) {
                 const position = { line: index + 1, column: 0 };
+                if (isVacuousMcpStub(call)) {
+                    vacuousStubs.push({ call, position });
+                    continue;
+                }
                 const lowered = PlurnkParser.lowerMcpCall(
                     { name: call.name, arguments: call.arguments },
                     {
@@ -195,9 +219,27 @@ export default class EmissionSplit {
                     if (item.kind === "statement") {
                         ops.push(item.statement);
                     } else if (item.kind === "error") {
-                        operationOmitted ||= EmissionSplit.#admitParseError(item, parseErrors, position);
+                        if (EmissionSplit.#admitParseError(item, parseErrors, position)) operationOmitted = true;
                     }
                 }
+            }
+            if (ops.length === 0 && vacuousStubs.length > 0) {
+                for (const { call, position } of vacuousStubs) {
+                    const lowered = PlurnkParser.lowerMcpCall(
+                        { name: call.name, arguments: call.arguments },
+                        {
+                            executors,
+                            ...(executorTargets === undefined ? {} : { executorTargets }),
+                            position,
+                        },
+                    );
+                    for (const item of lowered.items) {
+                        if (item.kind === "error") {
+                            if (EmissionSplit.#admitParseError(item, parseErrors, position)) operationOmitted = true;
+                        }
+                    }
+                }
+                parseErrors.sort(comparePosition);
             }
             span.setAttribute("statements", ops.length);
         });

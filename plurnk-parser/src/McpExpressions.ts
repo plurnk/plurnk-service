@@ -51,13 +51,22 @@ export const lowerToolCall = (
     args?: unknown,
     options: LowerToolCallOptions = {},
 ): ParseResult => {
+    let resolvedService = service;
+    let resolvedTool = tool;
+    if (options.tier === "model" && resolvedTool.trim().length === 0 && resolvedService.trim().length > 0) {
+        const implicit = resolveImplicitTarget(resolvedService, options);
+        if (implicit !== null) {
+            resolvedService = implicit.server;
+            resolvedTool = implicit.tool;
+        }
+    }
     const dispatcher = createCallDispatcher(options, options.tier ?? "statements");
     const position: Position = options.position ?? { line: 1, column: 0 };
     const normalizedArgs = options.tier === "model" && isRecord(args)
         ? trimShallowRecordKeys(args)
         : args;
     const callArgs = normalizedArgs === undefined ? [] : [normalizedArgs];
-    const callText = `${service}${propAccess(tool)}(${args === undefined ? "" : JSON.stringify(args)})`;
+    const callText = `${resolvedService}${propAccess(resolvedTool)}(${args === undefined ? "" : JSON.stringify(args)})`;
     const attempt: ParseAttempt = {
         verb: attemptVerbOf(callText),
         text: callText,
@@ -66,7 +75,7 @@ export const lowerToolCall = (
         ? options.aside.trim()
         : null;
     const items = dispatcher.lowerCalls(
-        () => [{ chain: [service, tool], args: callArgs, position, ...(aside === null ? {} : { aside }) }],
+        () => [{ chain: [resolvedService, resolvedTool], args: callArgs, position, ...(aside === null ? {} : { aside }) }],
         position,
         aside,
         attempt,
@@ -195,8 +204,17 @@ const resolveImplicitTarget = (
     const externalCollision = (options.executors ?? []).some((exec) => {
         const execLower = exec.toLowerCase();
         return execLower === lower && execLower !== "plurnk" && !BUILTIN_STANDALONE_EXECUTORS.has(execLower);
-    });
+    }) || (
+        options.executorTargets !== undefined
+        && Object.keys(options.executorTargets).some((exec) => {
+            const execLower = exec.toLowerCase();
+            return execLower === lower && execLower !== "plurnk" && !BUILTIN_STANDALONE_EXECUTORS.has(execLower);
+        })
+    );
     if (externalCollision) return null;
+    if (lower === "notes") {
+        return { server: "notes", tool: "note" };
+    }
     const mappedExec = executorSpellings.get(lower);
     if (
         CORE_OP_MAP.has(lower)
@@ -205,7 +223,7 @@ const resolveImplicitTarget = (
         || MODEL_PLURNK_EDIT_TOOLS.has(lower)
         || MODEL_PLURNK_INTROSPECTION_TOOLS.has(lower)
         || MODEL_PLURNK_SEARCH_TOOLS.has(lower)
-        || (mappedExec !== undefined && (mappedExec === "plurnk" || BUILTIN_STANDALONE_EXECUTORS.has(mappedExec)))
+        || (mappedExec !== undefined && BUILTIN_STANDALONE_EXECUTORS.has(mappedExec))
     ) {
         return { server: "plurnk", tool: trimmed };
     }
@@ -266,7 +284,7 @@ export const lowerMcpCall = (
             }
         }
     }
-    if (call.name !== "mcp") {
+    if (call.name.trim().toLowerCase() !== "mcp") {
         const recovered = resolveImplicitTarget(call.name, options);
         if (recovered === null) {
             return {
@@ -368,6 +386,12 @@ export const lowerMcpCall = (
     }
     if (server.length === 0 && tool.length > 0) {
         const implicit = resolveImplicitTarget(tool, options);
+        if (implicit !== null) {
+            server = implicit.server;
+            tool = implicit.tool;
+        }
+    } else if (tool.length === 0 && server.length > 0) {
+        const implicit = resolveImplicitTarget(server, options);
         if (implicit !== null) {
             server = implicit.server;
             tool = implicit.tool;

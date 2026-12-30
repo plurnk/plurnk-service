@@ -1450,4 +1450,80 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
         );
         assert.equal(strictLocalRemote.op === "kill" ? strictLocalRemote.remote : null, true);
     });
+
+    test("{§reno}: model-tier omitted or empty tool promotes unshadowed verb and runtime servers while respecting shadowed external servers (#1861)", () => {
+        const cases: ReadonlyArray<{
+            readonly raw: Record<string, unknown>;
+            readonly expectedMcp: ReturnType<typeof PlurnkParser.toMcpCall>;
+            readonly expectedOps: string;
+        }> = [
+            {
+                raw: { server: "read", aside: "read source", arguments: { path: "src/index.ts", range: "1,20" } },
+                expectedMcp: { server: "plurnk", tool: "read", aside: "read source", arguments: { path: "src/index.ts", range: "1,20" } },
+                expectedOps: 'plurnk.read({"path":"src/index.ts","range":"1,20"}) // read source',
+            },
+            {
+                raw: { server: "grep", tool: "", aside: "search foo", arguments: { path: "src/**", pattern: "foo" } },
+                expectedMcp: { server: "plurnk", tool: "find", aside: "search foo", arguments: { path: "src/**", pattern: "foo" } },
+                expectedOps: 'plurnk.find({"path":"src/**","pattern":"foo"}) // search foo',
+            },
+            {
+                raw: { server: "write", tool: "   ", aside: "seed file", arguments: { path: "a.txt", text: "hello" } },
+                expectedMcp: { server: "plurnk", tool: "edit", aside: "seed file", arguments: { path: "a.txt", range: "1,-1", text: "hello" } },
+                expectedOps: 'plurnk.edit({"path":"a.txt","range":"1,-1","text":"hello"}) // seed file',
+            },
+            {
+                raw: { server: "note", aside: "record plan", arguments: { text: "Step 1 complete." } },
+                expectedMcp: { server: "plurnk", tool: "note", aside: "record plan", arguments: { text: "Step 1 complete." } },
+                expectedOps: 'plurnk.note({"text":"Step 1 complete."}) // record plan',
+            },
+            {
+                raw: { server: "done", aside: "conclude", arguments: { text: "Finished." } },
+                expectedMcp: { server: "plurnk", tool: "done", aside: "conclude", arguments: { text: "Finished." } },
+                expectedOps: 'plurnk.done({"text":"Finished."}) // conclude',
+            },
+            {
+                raw: { server: "sh", aside: "run test", arguments: { text: "npm test" } },
+                expectedMcp: { server: "plurnk", tool: "sh", aside: "run test", arguments: { text: "npm test" } },
+                expectedOps: 'plurnk.sh({"text":"npm test"}) // run test',
+            },
+            {
+                raw: { server: "bash", tool: "", aside: "run bash", arguments: { text: "pwd" } },
+                expectedMcp: { server: "plurnk", tool: "sh", aside: "run bash", arguments: { text: "pwd" } },
+                expectedOps: 'plurnk.sh({"text":"pwd"}) // run bash',
+            },
+            {
+                raw: { server: "python", aside: "eval python", arguments: { text: "print(42)" } },
+                expectedMcp: { server: "plurnk", tool: "python3", aside: "eval python", arguments: { text: "print(42)" } },
+                expectedOps: 'plurnk.python3({"text":"print(42)"}) // eval python',
+            },
+        ];
+
+        for (const c of cases) {
+            const stmt = singleStatement(
+                PlurnkParser.lowerMcpCall(
+                    { name: "mcp", arguments: c.raw },
+                    { executors: ["sh", "js", "python3"], executorTargets: { plurnk: ["mcp", "skills"] } },
+                ),
+            );
+            assert.deepEqual(PlurnkParser.toMcpCall(stmt), c.expectedMcp);
+            assert.equal(PlurnkParser.stringify([stmt]), c.expectedOps);
+        }
+
+        // Shadowed by `executorTargets` or `executors`, or bare `server: "plurnk"` without `tool`, must NOT promote.
+        for (const [raw, opts] of [
+            [{ server: "read", arguments: { path: "a.txt" } }, { executorTargets: { read: ["fetch_doc"] } }],
+            [{ server: "grep", arguments: { pattern: "x" } }, { executors: ["grep"] }],
+            [{ server: "python", arguments: { text: "1" } }, { executorTargets: { python: ["run_cell"] } }],
+            [{ server: "gitea", arguments: {} }, { executors: ["gitea"], executorTargets: { gitea: ["list_issues"] } }],
+            [{ server: "plurnk", arguments: { path: "a.txt" } }, { executors: ["sh"] }],
+        ] as const) {
+            const res = PlurnkParser.lowerMcpCall({ name: "mcp", arguments: raw }, opts);
+            assert.equal(res.items[0]?.kind, "error", `expected refusal for ${JSON.stringify(raw)}`);
+        }
+
+        // Direct `"statements"`-tier `lowerToolCall` preserves strict refusal when `tool` is empty.
+        const strictEmptyTool = PlurnkParser.lowerToolCall("read", "", { path: "a.txt" });
+        assert.equal(strictEmptyTool.items[0]?.kind, "error");
+    });
 });
