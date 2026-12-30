@@ -5,13 +5,13 @@
 SELECT value FROM meta WHERE key = $key;
 
 -- PREP: catalog_lookup_provider
-SELECT id, name, adapter, env, api FROM providers WHERE id = $id;
+SELECT id, name, adapter, env, api, shape FROM providers WHERE id = $id;
 
 -- PREP: catalog_list_providers
-SELECT id, name, adapter, env, api FROM providers ORDER BY id;
+SELECT id, name, adapter, env, api, shape FROM providers ORDER BY id;
 
 -- PREP: catalog_list_populated_providers
-SELECT p.id, p.name, p.adapter, p.env, p.api
+SELECT p.id, p.name, p.adapter, p.env, p.api, p.shape
 FROM providers p
 WHERE EXISTS (
     SELECT 1 FROM models m
@@ -38,6 +38,46 @@ WHERE provider_id = $provider_id
   AND substr(id, length(id) - length($slash_suffix) + 1) = $slash_suffix
 LIMIT 2;
 
+-- PREP: catalog_lookup_model_by_lower_selector
+SELECT * FROM models
+WHERE lower(provider_id || '/' || id) = $selector_lower
+ORDER BY provider_id ASC, id ASC
+LIMIT 1;
+
+-- PREP: catalog_lookup_model_by_lower_canonical
+SELECT * FROM models
+WHERE canonical_model_id IS NOT NULL
+  AND lower(canonical_model_id) = $canonical_lower
+ORDER BY
+  (provider_id = $preferred_provider) DESC,
+  (provider_id NOT IN ('openrouter', 'synthetic', 'nano-gpt', 'venice', 'poe', 'requesty', 'helicone', 'vercel')) DESC,
+  provider_id ASC,
+  id ASC
+LIMIT 1;
+
+-- PREP: catalog_lookup_model_by_lower_id
+SELECT * FROM models
+WHERE lower(id) = $id_lower
+ORDER BY
+  (provider_id = $preferred_provider) DESC,
+  (canonical_model_id IS NOT NULL AND lower(canonical_model_id) = $id_lower) DESC,
+  (provider_id NOT IN ('openrouter', 'synthetic', 'nano-gpt', 'venice', 'poe', 'requesty', 'helicone', 'vercel')) DESC,
+  provider_id ASC,
+  id ASC
+LIMIT 1;
+
+-- PREP: catalog_lookup_model_by_lower_suffix
+SELECT * FROM models
+WHERE suffix IS NOT NULL
+  AND lower(suffix) = $suffix_lower
+ORDER BY
+  (provider_id = $preferred_provider) DESC,
+  (canonical_model_id IS NOT NULL AND lower(canonical_model_id) LIKE '%/' || $suffix_lower) DESC,
+  (provider_id NOT IN ('openrouter', 'synthetic', 'nano-gpt', 'venice', 'poe', 'requesty', 'helicone', 'vercel')) DESC,
+  provider_id ASC,
+  id ASC
+LIMIT 1;
+
 -- PREP: catalog_list_models
 SELECT * FROM models ORDER BY provider_id, id;
 
@@ -52,7 +92,8 @@ SELECT m.*,
        p.name AS provider_name,
        p.adapter AS provider_adapter,
        p.env AS provider_env,
-       p.api AS provider_api
+       p.api AS provider_api,
+       p.shape AS provider_shape
 FROM models m
 JOIN providers p ON p.id = m.provider_id
 WHERE m.provider_id IN (SELECT value FROM json_each($providers))

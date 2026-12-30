@@ -705,7 +705,51 @@ test("{§provider-monetary-evidence} openai-compatible and llama-server gateways
             () => normalizer({ usage: { estimated_cost: "0.01" }, response: {} }),
             /OpenAI-compatible usage\.estimated_cost must be numeric/,
         );
+
+        // LiteLLM x-litellm-response-cost header parses when finite non-negative USD and no cost override is active (#1863).
+        assert.deepEqual(normalizer({
+            usage: { prompt_tokens: 100, completion_tokens: 50 },
+            response: { headers: { "X-LiteLLM-Response-Cost": "0.00075" } },
+        }), {
+            kind: "charged",
+            amount: { amount: "0.00075", currency: "USD" },
+            source: "LiteLLM response x-litellm-response-cost header",
+        });
+        assert.equal(normalizer({
+            usage: { prompt_tokens: 100, completion_tokens: 50 },
+            response: { headers: { "x-litellm-response-cost": "None" } },
+        }), undefined);
+        const overriddenNormalizer = providerCostNormalizer(adapter, { hasCostOverride: true })!;
+        assert.equal(overriddenNormalizer({
+            usage: { prompt_tokens: 100, completion_tokens: 50 },
+            response: { headers: { "x-litellm-response-cost": "0.00075" } },
+        }), undefined, "explicit operator COST_* override suppresses x-litellm-response-cost header");
     }
+
+    // Tiered context pricing selects the highest exceeded contextOver tier (#1863).
+    const tieredRates = {
+        input: 3,
+        output: 15,
+        tiers: [
+            { contextOver: 200_000, input: 6, output: 22.5 },
+            { contextOver: 500_000, input: 12, output: 45 },
+        ],
+    };
+    assert.equal(calculateCostUsdDecimal({
+        inputTokens: 200_000,
+        outputTokens: 1_000,
+        totalTokens: 201_000,
+    }, tieredRates), "0.615");
+    assert.equal(calculateCostUsdDecimal({
+        inputTokens: 250_000,
+        outputTokens: 1_000,
+        totalTokens: 251_000,
+    }, tieredRates), "1.5225");
+    assert.equal(calculateCostUsdDecimal({
+        inputTokens: 600_000,
+        outputTokens: 1_000,
+        totalTokens: 601_000,
+    }, tieredRates), "7.245");
 });
 
 test("{§provider-monetary-evidence} stream forensics preserve additive cache hits and omitted-zero details across Anthropic, Bedrock, OpenAI Responses, and llama-server", () => {

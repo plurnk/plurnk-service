@@ -223,21 +223,27 @@ test("{§provider-configuration}: operator-declared unauthenticated compatible e
     });
 });
 
-test("{§provider-configuration}: an authenticated operator declaration reports its missing credential-name configuration", () => {
+test("{§provider-configuration}: an authenticated operator declaration defaults to <ID>_API_KEY when _API_KEY_ENV and _API_KEY_FILE are omitted (#1856)", () => {
     const env = {
         PLURNK_PROVIDERS_PROVIDER_ACME_ADAPTER: "openai",
     };
     assert.deepEqual(providerReadiness("acme", env), {
         ready: false,
         causes: [{
-            kind: "configuration",
-            alternatives: [["PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_ENV"]],
+            kind: "credential",
+            alternatives: [["ACME_API_KEY"]],
         }],
     });
     assert.throws(
         () => createProviderModel("acme", "model", env),
-        /PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_ENV must be set/,
+        /ACME_API_KEY must be set/,
     );
+    assert.deepEqual(providerReadiness("acme", { ...env, ACME_API_KEY: "sk-acme-default" }), {
+        ready: true,
+        causes: [],
+    });
+    const configured = createProviderModel("acme", "gpt-5.4", { ...env, ACME_API_KEY: "sk-acme-default" });
+    assert.equal(configured?.providerModel?.apiKey, "sk-acme-default");
 });
 
 test("{§provider-configuration}: routeReadiness validates configured model routes while exempting uncataloged local openai/ollama routes", () => {
@@ -419,6 +425,39 @@ test("{§provider-sdk-boundary} explicit prompt-cache breakpoints exist only whe
     assert.equal(breakpoints("openrouter", "openai/gpt-5", { OPENROUTER_API_KEY: "key" }), undefined);
     assert.equal(breakpoints("deepseek", "deepseek-v4-flash", { DEEPSEEK_API_KEY: "key" }), undefined);
     assert.equal(breakpoints("subconscious", "subconscious/glm-5.3-marathon", { SUBCONSCIOUS_API_KEY: "key" }), undefined, "another provider on the Anthropic adapter declares none");
+
+    // Custom operator-declared proxy providers retain prompt-cache breakpoints and affinity by catalog.adapter (#1863).
+    assert.equal(breakpoints("corp-claude", "claude-sonnet-4-6", {
+        PLURNK_PROVIDERS_PROVIDER_CORP_CLAUDE_ADAPTER: "anthropic",
+        PLURNK_PROVIDERS_PROVIDER_CORP_CLAUDE_BASE_URL: "https://anthropic.corp.test",
+        CORP_CLAUDE_API_KEY: "sk-corp-anth",
+    }), "ephemeral");
+    assert.equal(breakpoints("corp-bedrock", "us.anthropic.claude-sonnet-4-6", {
+        PLURNK_PROVIDERS_PROVIDER_CORP_BEDROCK_ADAPTER: "amazon-bedrock",
+        PLURNK_PROVIDERS_PROVIDER_CORP_BEDROCK_BASE_URL: "https://bedrock.corp.test",
+        AWS_BEARER_TOKEN_BEDROCK: "tok",
+    }), "ephemeral");
+    const corpOpenAI = createProviderModel("corp-openai", "gpt-5.6", withProviderDefaults({
+        PLURNK_PROVIDERS_PROVIDER_CORP_OPENAI_ADAPTER: "openai",
+        PLURNK_PROVIDERS_PROVIDER_CORP_OPENAI_BASE_URL: "https://openai.corp.test/v1",
+        CORP_OPENAI_API_KEY: "sk-corp-oai",
+    }));
+    assert.equal(corpOpenAI?.promptCacheBreakpoints, "openai-explicit");
+    assert.deepEqual(corpOpenAI?.cacheAffinity, { target: "body", name: "prompt_cache_key" });
+
+    // OpenAI shape === "responses" (from catalog provider.shape or PLURNK_PROVIDERS_PROVIDER_<ID>_SHAPE=responses) routes to openai-responses (#1863).
+    const catalogResponses = createProviderModel("aixy", "openai/gpt-6-luna", withProviderDefaults({
+        AIXY_API_KEY: "sk-aixy",
+    }));
+    assert.equal(catalogResponses?.providerModel?.api, "openai-responses");
+    const customResponses = createProviderModel("corp-oai-resp", "gpt-5.4", withProviderDefaults({
+        PLURNK_PROVIDERS_PROVIDER_CORP_OAI_RESP_ADAPTER: "openai",
+        PLURNK_PROVIDERS_PROVIDER_CORP_OAI_RESP_SHAPE: "responses",
+        PLURNK_PROVIDERS_PROVIDER_CORP_OAI_RESP_BASE_URL: "https://openai.corp.test/v1",
+        CORP_OAI_RESP_API_KEY: "sk-resp",
+    }));
+    assert.equal(customResponses?.providerModel?.api, "openai-responses");
+    assert.equal(customResponses?.providerModel?.baseUrl, "https://openai.corp.test/v1");
 });
 
 test("{§provider-sdk-boundary} an operator-declared compatible provider receives no guessed cache extension", () => {
@@ -1288,6 +1327,65 @@ test("{§model-fact-resolution} {§provider-configuration} custom providers bind
         credentialKeys: [],
         baseUrlKey: "PLURNK_PROVIDERS_PROVIDER_MY_GATEWAY_BASE_URL",
     });
+
+    // Omitting _ADAPTER when _BASE_URL is declared defaults ADAPTER to openai-compatible, and setting <ID>_API_KEY authenticates automatically (#1856).
+    const baseUrlOnlyEnv: NodeJS.ProcessEnv = {
+        PLURNK_PROVIDERS_PROVIDER_VLLM_BOX_BASE_URL: "http://127.0.0.1:8000",
+    };
+    assert.deepEqual(providerReadiness("vllm-box", baseUrlOnlyEnv), { ready: true, causes: [] });
+    assert.equal(resolveCompatibleEndpoint("vllm-box", baseUrlOnlyEnv).url, "http://127.0.0.1:8000/v1/chat/completions");
+    assert.deepEqual(resolveCompatibleEndpoint("vllm-box", baseUrlOnlyEnv).headers, {});
+    const baseUrlWithDefaultKey: NodeJS.ProcessEnv = {
+        ...baseUrlOnlyEnv,
+        VLLM_BOX_API_KEY: "sk-vllm-default",
+    };
+    assert.deepEqual(providerCredentialSpecs("vllm-box", baseUrlWithDefaultKey), {
+        credentialKeys: ["VLLM_BOX_API_KEY"],
+        baseUrlKey: "PLURNK_PROVIDERS_PROVIDER_VLLM_BOX_BASE_URL",
+    });
+    assert.equal(resolveCompatibleEndpoint("vllm-box", baseUrlWithDefaultKey).headers.Authorization, "Bearer sk-vllm-default");
+
+    // GOOGLE_GEMINI_BASE_URL normalizes bare origins to /v1beta and preserves explicit paths (#1856).
+    const googleBareProxy = createProviderModel("google", "gemini-2.5-flash", {
+        GEMINI_API_KEY: "gem-secret",
+        GOOGLE_GEMINI_BASE_URL: "https://gemini-proxy.example.test",
+    });
+    assert.equal(googleBareProxy?.providerModel?.baseUrl, "https://gemini-proxy.example.test/v1beta");
+    assert.equal(googleBareProxy?.endpoint, "https://gemini-proxy.example.test/v1beta");
+    const googlePathProxy = createProviderModel("google", "gemini-2.5-flash", {
+        GEMINI_API_KEY: "gem-secret",
+        GOOGLE_GEMINI_BASE_URL: "https://gemini-proxy.example.test/gateway/v1beta/",
+    });
+    assert.equal(googlePathProxy?.providerModel?.baseUrl, "https://gemini-proxy.example.test/gateway/v1beta");
+
+    // <CRED>_FILE secret-file convention works across cataloged and custom providers and rejects dual <CRED> + <CRED>_FILE (#1856).
+    const secretDir = mkdtempSync(join(tmpdir(), "plurnk-cred-file-"));
+    try {
+        const keyFile = join(secretDir, "openai.key");
+        writeFileSync(keyFile, "sk-from-cred-file\n", "utf8");
+        assert.deepEqual(providerReadiness("openai", { OPENAI_API_KEY_FILE: keyFile }), { ready: true, causes: [] });
+        assert.deepEqual(providerCredentialSpecs("openai", { OPENAI_API_KEY_FILE: keyFile }), {
+            credentialKeys: ["OPENAI_API_KEY_FILE"],
+            baseUrlKey: "OPENAI_BASE_URL",
+        });
+        const fromFile = createProviderModel("openai", "gpt-5.4", { OPENAI_API_KEY_FILE: keyFile });
+        assert.equal(fromFile?.providerModel?.apiKey, "sk-from-cred-file");
+        assert.throws(
+            () => providerReadiness("openai", { OPENAI_API_KEY: "sk-inline", OPENAI_API_KEY_FILE: keyFile }),
+            /OPENAI_API_KEY and OPENAI_API_KEY_FILE are mutually exclusive/u,
+        );
+        assert.deepEqual(providerReadiness("openai", { OPENAI_API_KEY_FILE: join(secretDir, "missing.key") }), {
+            ready: false,
+            causes: [{ kind: "credential", alternatives: [["OPENAI_API_KEY_FILE"]] }],
+        });
+        // OPENAI_API_BASE stays intact for v14.x compatibility (#1854).
+        assert.equal(
+            resolveCompatibleEndpoint("openai", { OPENAI_API_BASE: "http://127.0.0.1:8001", OPENAI_API_KEY_FILE: keyFile }).url,
+            "http://127.0.0.1:8001/v1/chat/completions",
+        );
+    } finally {
+        rmSync(secretDir, { recursive: true, force: true });
+    }
 
     const customEnvKeyed: NodeJS.ProcessEnv = {
         ...customEnvKeyless,

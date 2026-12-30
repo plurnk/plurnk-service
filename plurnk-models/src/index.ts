@@ -29,6 +29,12 @@ export type ModelCost = {
     readonly cacheWritePer1M?: number;
 };
 
+export type ModelCostTier = ModelCost & {
+    readonly contextOver: number;       // threshold input token count above which this tier's rates apply
+};
+
+export type ModelApiShape = "responses" | "completions";
+
 export type ModelEffort =
     | null
     | "none"
@@ -45,6 +51,50 @@ export type ModelReasoningOption =
     | { readonly type: "effort"; readonly values: readonly ModelEffort[] }
     | { readonly type: "budget_tokens"; readonly min?: number; readonly max?: number };
 
+export type ModelInterleavedField = "reasoning_content" | "reasoning_details";
+
+export type ModelInterleaved = true | { readonly field: ModelInterleavedField };
+
+export interface ParsedRoutedModelId {
+    readonly baseId: string;
+    readonly vendor: string | undefined;
+    readonly leaf: string;
+    readonly routeHint: string | undefined;
+}
+
+export const parseRoutedModelId = (modelId: string): ParsedRoutedModelId => {
+    const stripped = modelId.trim().replace(/^~+/u, "");
+    const lastSlash = stripped.lastIndexOf("/");
+    const tail = stripped.slice(lastSlash + 1);
+    let sepIdx = -1;
+    for (let i = 1; i < tail.length; i += 1) {
+        const ch = tail[i];
+        if (ch === ":" || ch === "@") {
+            sepIdx = i;
+            break;
+        }
+    }
+    const baseId = sepIdx > 0 ? `${stripped.slice(0, lastSlash + 1)}${tail.slice(0, sepIdx)}` : stripped;
+    const rawHint = sepIdx > 0 ? tail.slice(sepIdx + 1).trim().toLowerCase() : "";
+    const routeHint = rawHint.length > 0 ? rawHint : undefined;
+    const parts = baseId.split("/").filter((part) => part.length > 0);
+    if (parts.length === 4 && parts[0] === "accounts" && (parts[2] === "models" || parts[2] === "routers")) {
+        return { baseId, vendor: undefined, leaf: parts[3].toLowerCase(), routeHint };
+    }
+    if (parts.length === 3 && parts[0] === "@cf") {
+        return { baseId, vendor: parts[1].toLowerCase(), leaf: parts[2].toLowerCase(), routeHint };
+    }
+    if (parts.length >= 2) {
+        return {
+            baseId,
+            vendor: parts[parts.length - 2].toLowerCase(),
+            leaf: parts[parts.length - 1].toLowerCase(),
+            routeHint,
+        };
+    }
+    return { baseId, vendor: undefined, leaf: baseId.toLowerCase(), routeHint };
+};
+
 type ModelInfoBase = {
     readonly name: string;
     readonly contextWindow: number;     // tokens
@@ -54,11 +104,15 @@ type ModelInfoBase = {
     readonly toolCall: boolean;
     readonly structuredOutput?: boolean;
     readonly temperature?: boolean;
+    readonly interleaved?: ModelInterleaved;
+    readonly canonicalModelId?: string;
+    readonly shape?: ModelApiShape;
     readonly modalities: {
         readonly input: readonly string[];
         readonly output: readonly string[];
     };
     readonly cost?: ModelCost;          // absent without complete input and output rates
+    readonly costTiers?: readonly ModelCostTier[];
 };
 
 export type ModelInfo = ModelInfoBase & (
@@ -78,6 +132,7 @@ export type ProviderInfo = {
     readonly adapter: string;
     readonly env: readonly string[];
     readonly api?: string;
+    readonly shape?: ModelApiShape;
 };
 
 export type CatalogUpdateReport = {
@@ -271,6 +326,100 @@ export const resolveModel = (
         : null;
 };
 
+const CANONICAL_VENDOR_ALIASES: Readonly<Record<string, string>> = {
+    "alibaba-cn": "alibaba",
+    "baichuan-inc": "baichuan",
+    "deepseek-ai": "deepseek",
+    "google-deepmind": "google",
+    "kimi": "moonshotai",
+    "kimi-coding": "moonshotai",
+    "meta-llama": "meta",
+    "minimax-cn": "minimax",
+    "minimaxai": "minimax",
+    "mistralai": "mistral",
+    "moonshot": "moonshotai",
+    "moonshotai-cn": "moonshotai",
+    "qwen": "alibaba",
+    "thudm": "zai",
+    "x-ai": "xai",
+    "z-ai": "zai",
+    "zai-coding-cn": "zai",
+    "zai-coding-plan": "zai",
+    "zai-org": "zai",
+};
+
+const QUANT_SUFFIX_RE =
+    /[-._](?:fp4|fp8|fp16|bf16|int4|int8|nvfp4|awq|gptq|gguf|mlx|exl2|w4a16|w8a8|q[2-8]_[01k](?:_[sml])?|iq[1-4]_(?:xxs|xs|s|m|nl))(?:[-._](?:dynamic|[0-9]+bit|[0-9]+g))*$/iu;
+const DATE_SUFFIX_RE = /-(?:20\d{2}-\d{2}-\d{2}|20\d{6})$/u;
+
+const stemModelVariants = (rawLower: string): readonly string[] => {
+    const out: string[] = [];
+    const push = (candidate: string): void => {
+        if (candidate.length > 0 && !out.includes(candidate)) out.push(candidate);
+    };
+    push(rawLower);
+    const noExt = rawLower.replace(/\.gguf$/iu, "");
+    push(noExt);
+    let noQuant = noExt;
+    while (QUANT_SUFFIX_RE.test(noQuant)) {
+        const next = noQuant.replace(QUANT_SUFFIX_RE, "");
+        if (next === noQuant || next.length === 0) break;
+        noQuant = next;
+    }
+    push(noQuant);
+    const noDate = noQuant.replace(DATE_SUFFIX_RE, "");
+    push(noDate);
+    return out;
+};
+
+// {§model-catalog-projection} Offline canonical/stem model fact lookup across cataloged
+// providers for uncataloged BYO OpenAI-compatible endpoints (never pricing authority).
+export const lookupCanonicalModel = (modelId: string): ModelInfo | null => {
+    const trimmed = modelId.trim();
+    if (trimmed.length === 0) return null;
+    const { baseId, vendor, leaf } = parseRoutedModelId(trimmed);
+    if (baseId.length === 0) return null;
+    const preferredProvider = vendor !== undefined ? (CANONICAL_VENDOR_ALIASES[vendor] ?? vendor) : "";
+    const db = getActiveDb();
+
+    for (const variant of stemModelVariants(baseId.toLowerCase())) {
+        if (variant.includes("/")) {
+            const slash = variant.indexOf("/");
+            const head = variant.slice(0, slash);
+            const tail = variant.slice(slash + 1);
+            if (preferredProvider.length > 0 && preferredProvider !== head && tail.length > 0) {
+                const aliased = `${preferredProvider}/${tail}`;
+                const byAliasedSelector = db.lookupModelByLowerSelector(aliased);
+                if (byAliasedSelector !== undefined) return rowToModelInfo(byAliasedSelector);
+                const byAliasedCanonical = db.lookupModelByLowerCanonical(aliased, preferredProvider);
+                if (byAliasedCanonical !== undefined) return rowToModelInfo(byAliasedCanonical);
+            }
+            const bySelector = db.lookupModelByLowerSelector(variant);
+            if (bySelector !== undefined) return rowToModelInfo(bySelector);
+            const byCanonical = db.lookupModelByLowerCanonical(variant, preferredProvider);
+            if (byCanonical !== undefined) return rowToModelInfo(byCanonical);
+            const byId = db.lookupModelByLowerId(variant, preferredProvider);
+            if (byId !== undefined) return rowToModelInfo(byId);
+        }
+    }
+
+    for (const leafVar of stemModelVariants(leaf)) {
+        if (preferredProvider.length > 0) {
+            const aliased = `${preferredProvider}/${leafVar}`;
+            const bySelector = db.lookupModelByLowerSelector(aliased);
+            if (bySelector !== undefined) return rowToModelInfo(bySelector);
+            const byCanonical = db.lookupModelByLowerCanonical(aliased, preferredProvider);
+            if (byCanonical !== undefined) return rowToModelInfo(byCanonical);
+        }
+        const byId = db.lookupModelByLowerId(leafVar, preferredProvider);
+        if (byId !== undefined) return rowToModelInfo(byId);
+        const bySuffix = db.lookupModelByLowerSuffix(leafVar, preferredProvider);
+        if (bySuffix !== undefined) return rowToModelInfo(bySuffix);
+    }
+
+    return null;
+};
+
 export const lookupProvider = (provider: string): ProviderInfo | null => {
     const row = getActiveDb().lookupProvider(provider);
     return row === undefined ? null : rowToProviderInfo(row);
@@ -308,6 +457,7 @@ export const queryCatalog = (query: CatalogModelQuery): CatalogModelQueryResult 
                 adapter: row.provider_adapter,
                 env: row.provider_env,
                 api: row.provider_api,
+                shape: row.provider_shape,
             }),
             id: row.id,
             info: rowToModelInfo(row),

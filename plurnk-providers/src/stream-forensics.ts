@@ -188,12 +188,6 @@ export const normalizeStopReason = (
     }
 };
 
-const RAW_OPENAI_REASONING_FIELD_SIGNATURES: ReadonlySet<string> = new Set([
-    "reasoning_content",
-    "reasoning",
-    "reasoning_text",
-]);
-
 export interface ExtractedAssistantMessage {
     readonly content: string;
     readonly reasoning: string;
@@ -246,8 +240,7 @@ export const extractFromAssistantMessage = (message: AssistantMessage | undefine
                 }
             }
             const hasReplaySignature = typeof block.thinkingSignature === "string"
-                && block.thinkingSignature.trim().length > 0
-                && !RAW_OPENAI_REASONING_FIELD_SIGNATURES.has(block.thinkingSignature);
+                && block.thinkingSignature.trim().length > 0;
             if (block.redacted === true
                 || hasReplaySignature
                 || ((message.api === "google-generative-ai" || message.api === "google-vertex") && block.thinking.trim().length > 0)) {

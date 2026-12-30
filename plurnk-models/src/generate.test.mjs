@@ -23,13 +23,25 @@ const model = {
     modalities: { input: ["text", "image"], output: ["text"] },
     structured_output: false,
     temperature: true,
-    cost: { input: 1, output: 2, reasoning: 3, cache_read: 0.1, cache_write: 1.2 },
+    interleaved: { field: "reasoning_content" },
+    canonical_model_id: "example/example",
+    provider: { shape: "responses" },
+    cost: {
+        input: 1,
+        output: 2,
+        reasoning: 3,
+        cache_read: 0.1,
+        cache_write: 1.2,
+        tiers: [
+            { input: 2, output: 4, cache_read: 0.2, tier: { type: "context", size: 200_000 } },
+        ],
+    },
 };
 
 const source = (entry = model) => ({
     example: {
         id: "example", name: "Example Provider", npm: "@ai-sdk/openai-compatible",
-        api: "https://example.invalid/v1", env: ["EXAMPLE_API_KEY"],
+        api: "https://example.invalid/v1", env: ["EXAMPLE_API_KEY"], shape: "completions",
         models: { example: entry },
     },
 });
@@ -39,7 +51,7 @@ test("{§model-catalog-projection} catalog projection preserves independent mode
         providers: {
             example: {
                 id: "example", name: "Example Provider", adapter: "openai-compatible",
-                api: "https://example.invalid/v1", env: ["EXAMPLE_API_KEY"],
+                api: "https://example.invalid/v1", env: ["EXAMPLE_API_KEY"], shape: "completions",
             },
         },
         catalog: {
@@ -50,7 +62,11 @@ test("{§model-catalog-projection} catalog projection preserves independent mode
                     reasoningOptions: model.reasoning_options,
                     toolCall: true, modalities: model.modalities,
                     structuredOutput: false, temperature: true,
+                    interleaved: { field: "reasoning_content" },
+                    canonicalModelId: "example/example",
+                    shape: "responses",
                     cost: { inputPer1M: 1, outputPer1M: 2, reasoningPer1M: 3, cacheReadPer1M: 0.1, cacheWritePer1M: 1.2 },
+                    costTiers: [{ contextOver: 200_000, inputPer1M: 2, outputPer1M: 4, cacheReadPer1M: 0.2 }],
                 },
             },
         },
@@ -75,7 +91,12 @@ test("{§model-catalog-build} {§model-catalog-projection} catalog projection pr
             env: ["EXAMPLE_API_KEY"],
             models: {
                 "qwen-vl-max": { ...model, name: "Qwen-VL Max", modalities: { input: ["text", "image"], output: ["text"] } },
-                "gpt-4o": { ...model, name: "GPT-4o", modalities: { input: ["text", "image"], output: ["text"] } },
+                "gpt-4o": { ...model, name: "GPT-4o", type: "chat", modalities: { input: ["text", "image"], output: ["text"] } },
+                "typed-embed": { ...model, name: "MiniLM", type: "embedding", modalities: { input: ["text"], output: ["text"] } },
+                "typed-rerank": { ...model, name: "CrossEncoder", type: "reranking", modalities: { input: ["text"], output: ["text"] } },
+                "typed-image": { ...model, name: "Flash Image", type: "image", modalities: { input: ["text", "image"], output: ["text", "image"] } },
+                "typed-moderation": { ...model, name: "Guardrail", type: "decision", modalities: { input: ["text"], output: ["text"] } },
+                "typed-realtime": { ...model, name: "Live Audio", type: "realtime", modalities: { input: ["text", "audio"], output: ["text", "audio"] } },
                 "image-gen": { ...model, name: "Image Gen", modalities: { input: ["text", "image"], output: ["image"] } },
                 "asr-only": { ...model, name: "ASR Flash", modalities: { input: ["audio"], output: ["text"] } },
                 "qwen-vl-ocr": { ...model, name: "Qwen-VL OCR", tool_call: false },
@@ -97,6 +118,8 @@ test("{§model-catalog-build} {§model-catalog-projection} catalog projection pr
     assert.equal(upstreamProjected.catalog.alibaba?.["qwen-vl-ocr"], undefined);
     assert.equal(upstreamProjected.catalog.openai?.["text-embedding-3-large"], undefined);
     assert.equal(upstreamProjected.catalog["nano-gpt"]?.["lightonai/LightOnOCR-2-1B"], undefined);
+    assert.equal(upstreamProjected.catalog.digitalocean?.["all-mini-lm-l6-v2"], undefined);
+    assert.equal(upstreamProjected.catalog["cloudflare-workers-ai"]?.["@cf/cloudflare/clef"], undefined);
     for (const providerModels of Object.values(upstreamProjected.catalog)) {
         for (const info of Object.values(providerModels)) {
             assert.ok(info.modalities.input.includes("text"));
@@ -108,12 +131,20 @@ test("{§model-catalog-build} {§model-catalog-projection} catalog projection pr
 test("{§model-catalog-projection} catalog projection does not invent missing optional limits, controls, or rates", () => {
     const result = projectCatalog(source({
         ...model, reasoning: false, reasoning_options: undefined,
+        interleaved: undefined, canonical_model_id: undefined, provider: undefined,
         limit: { context: 1024 }, cost: { input: 1 },
     })).catalog.example.example;
     assert.equal(result.reasoning, false);
-    for (const name of ["reasoningOptions", "maxInputTokens", "maxOutputTokens", "cost"]) {
+    for (const name of ["reasoningOptions", "maxInputTokens", "maxOutputTokens", "interleaved", "canonicalModelId", "shape", "cost", "costTiers"]) {
         assert.equal(Object.hasOwn(result, name), false, name);
     }
+    const booleanInterleaved = projectCatalog(source({
+        ...model,
+        interleaved: true,
+        cost: { input: 1, output: 2, context_over_200k: { input: 2.5, output: 5 } },
+    })).catalog.example.example;
+    assert.equal(booleanInterleaved.interleaved, true);
+    assert.deepEqual(booleanInterleaved.costTiers, [{ contextOver: 200_000, inputPer1M: 2.5, outputPer1M: 5 }]);
 });
 
 for (const [change, message] of [
@@ -124,6 +155,7 @@ for (const [change, message] of [
     [{ reasoning_options: undefined }, "has no reasoning_options capability facts"],
     [{ reasoning_options: [{ type: "effort", values: ["imaginary"] }] }, "has invalid reasoning effort values"],
     [{ reasoning_options: [{ type: "unknown" }] }, "has an unknown reasoning option"],
+    [{ interleaved: { field: "bogus" } }, "has invalid interleaved fact"],
 ]) {
     test(`{§model-catalog-projection} catalog projection rejects invalid upstream facts: ${message}`, () => {
         assert.throws(() => projectCatalog(source({ ...model, ...change })), {

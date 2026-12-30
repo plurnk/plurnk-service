@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { lookupPiBuiltinCompat, parseRoutedModelId } from "./context.ts";
+import { lookupPiBuiltinCompat, parseRoutedModelId, toPiContext } from "./context.ts";
 
 test("{§provider-sdk-boundary} parseRoutedModelId decomposes router suffixes and vendor prefixes deterministically", () => {
     assert.deepEqual(parseRoutedModelId("deepseek-ai/DeepSeek-V4.1-Flash:deepinfra"), {
@@ -29,7 +29,7 @@ test("{§provider-sdk-boundary} parseRoutedModelId decomposes router suffixes an
     });
 });
 
-test("{§provider-sdk-boundary} lookupPiBuiltinCompat preserves DeepSeek and Z.ai compat across custom openai-compatible proxies", async () => {
+test("{§provider-sdk-boundary} lookupPiBuiltinCompat and toPiContext preserve DeepSeek, Moonshot/Kimi, and Z.ai reasoning_content compat across custom proxies (#1856)", async () => {
     assert.deepEqual(await lookupPiBuiltinCompat("hlb", "deepseek-ai/DeepSeek-V4.1-Flash:deepinfra"), {
         requiresReasoningContentOnAssistantMessages: true,
     });
@@ -39,12 +39,53 @@ test("{§provider-sdk-boundary} lookupPiBuiltinCompat preserves DeepSeek and Z.a
     assert.deepEqual(await lookupPiBuiltinCompat("proxy", "thinkingmachines/deepseek-r1@together"), {
         requiresReasoningContentOnAssistantMessages: true,
     });
+    assert.deepEqual(await lookupPiBuiltinCompat("hlb", "moonshotai/Kimi-K2.5"), {
+        requiresReasoningContentOnAssistantMessages: true,
+    });
+    assert.deepEqual(await lookupPiBuiltinCompat("moonshotai", "kimi-k2.6"), {
+        requiresReasoningContentOnAssistantMessages: true,
+    });
     assert.deepEqual(await lookupPiBuiltinCompat("hlb", "zai-org/GLM-5.3-Flash:zai-org"), {
+        requiresReasoningContentOnAssistantMessages: true,
         zaiToolStream: true,
     });
     assert.deepEqual(await lookupPiBuiltinCompat("hlb", "zai-org/GLM-5.3-Flash"), {
+        requiresReasoningContentOnAssistantMessages: true,
         zaiToolStream: true,
     });
-    assert.deepEqual(await lookupPiBuiltinCompat("hlb", "zai-org/GLM-5.3-Flash:deepinfra"), {});
+    assert.deepEqual(await lookupPiBuiltinCompat("hlb", "zai-org/GLM-5.3-Flash:deepinfra"), {
+        requiresReasoningContentOnAssistantMessages: true,
+    });
+    assert.deepEqual(await lookupPiBuiltinCompat("deepinfra", "zai-org/GLM-5.3-Flash"), {
+        requiresReasoningContentOnAssistantMessages: true,
+    });
     assert.deepEqual(await lookupPiBuiltinCompat("openai", "gpt-5.4"), {});
+
+    const ctx = toPiContext(
+        [
+            { role: "user", content: "Check files" },
+            {
+                role: "assistant",
+                content: "",
+                replay: {
+                    api: "openai-completions",
+                    provider: "moonshotai",
+                    model: "kimi-k2.6",
+                    thinking: [{ thinking: "Need to inspect package.json.", thinkingSignature: "reasoning" }],
+                },
+                toolCalls: [{ id: "c1", name: "mcp", arguments: { tool: "read" } }],
+            },
+            { role: "tool", toolCallId: "c1", toolName: "mcp", content: "{}" },
+        ],
+        { api: "openai-completions", provider: "moonshotai", id: "kimi-k2.6" },
+        "emission",
+    );
+    const assistantMsg = ctx.messages.find((m) => m.role === "assistant");
+    assert.ok(assistantMsg && assistantMsg.role === "assistant");
+    const thinkingBlock = assistantMsg.content.find((b) => b.type === "thinking");
+    assert.deepEqual(thinkingBlock, {
+        type: "thinking",
+        thinking: "Need to inspect package.json.",
+        thinkingSignature: "reasoning_content",
+    });
 });

@@ -179,22 +179,32 @@ test("{§provider-effort}: catalog discovery and construction agree on native an
     assert.equal(fetch.mock.callCount(), 0);
 });
 
-test("{§provider-effort}: discovery never offers a fixed effort the installed transport rejects", () => {
+test("{§provider-effort}: discovery admits max on native adapters supporting it while excluding max on Google transports (#1863)", () => {
     const info = resolveModel("deepseek", "deepseek-v4-flash")?.info;
     assert.ok(info);
     const declared = withProviderDefaults({
         ...env,
         PLURNK_PROVIDERS_EFFORT: "adaptive",
-        PLURNK_PROVIDERS_PROVIDER_OPENAI_REASONING_EFFORTS: "medium,xhigh",
+        PLURNK_PROVIDERS_PROVIDER_GOOGLE_REASONING_EFFORTS: "medium,xhigh",
     });
-    const catalog = lookupProvider("openai");
-    assert.ok(catalog);
-    assert.deepEqual(catalogEfforts(catalog, info, declared), ["off", "adaptive", "low", "medium", "high", "xhigh"]);
+    const googleCatalog = lookupProvider("google");
+    assert.ok(googleCatalog);
+    assert.deepEqual(catalogEfforts(googleCatalog, info, declared), ["off", "adaptive", "low", "medium", "high", "xhigh"]);
     assert.throws(() => providerFromModelAdapter({
+        name: "google", model: "fixture", contextWindow: 32_768, info,
+        env: { ...declared, PLURNK_PROVIDERS_EFFORT: "max" },
+        providerModel: createProviderModel("google", "fixture", { GEMINI_API_KEY: "test-key" })!.providerModel!,
+    }), UnsupportedEffortError);
+
+    const openaiCatalog = lookupProvider("openai");
+    assert.ok(openaiCatalog);
+    assert.deepEqual(catalogEfforts(openaiCatalog, info, declared), ["off", "adaptive", "low", "high", "max"]);
+    const openaiMax = providerFromModelAdapter({
         name: "openai", model: "fixture", contextWindow: 32_768, info,
         env: { ...declared, PLURNK_PROVIDERS_EFFORT: "max" },
         providerModel: createProviderModel("openai", "fixture", { OPENAI_API_KEY: "test-key" })!.providerModel!,
-    }), UnsupportedEffortError);
+    });
+    assert.ok(openaiMax.supportedEfforts.includes("max"));
 });
 
 test("{§provider-effort} Models.dev controls Cloudflare's exact effort vocabulary", async () => {
@@ -371,7 +381,8 @@ test("{§provider-effort} native OpenAI adapter owns the request while PLURNK ow
     assert.equal(calls[0]?.body.temperature, 0.2);
     assert.equal(calls[0]?.body.top_p, 0.8);
     assert.equal(calls[0]?.body.seed, 7);
-    assert.equal(calls[0]?.body.max_tokens, 64);
+    assert.equal(calls[0]?.body.max_completion_tokens, 64);
+    assert.equal("max_tokens" in (calls[0]?.body ?? {}), false);
     assert.equal(calls[0]?.body.prompt_cache_key, "session", "the OpenAI adapter projects the documented affinity key");
 });
 
@@ -487,7 +498,7 @@ test("{§provider-effort} native graded requests use only the supported configur
         [["low", "medium", "high", "xhigh", "max"], "high", "high"],
         [["low", "medium", "xhigh"], "high", undefined],
         [["low", "medium", "high", "xhigh"], "medium", "medium"],
-        [["high", "max"], "max", undefined],
+        [["high", "max"], "max", "max"],
         [["high", "xhigh"], "", undefined],
     ] as const) {
         const provider = providerFromModelAdapter({
@@ -1611,15 +1622,23 @@ test("{§provider-request-authority} cataloged openai-compatible providers proje
     for (const row of cases) {
         await t.test(`{§provider-request-authority} ${row.provider}`, async (t) => {
             const sentBodies: Record<string, unknown>[] = [];
-            t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+            t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+                if (requestUrl(url as string | URL | Request).endsWith("/models")) {
+                    return Response.json({ data: [] });
+                }
                 sentBodies.push(JSON.parse(requestBody(init)) as Record<string, unknown>);
                 return response("chat");
             });
-            const provider = catalogProviderFromEnv(row.provider, withProviderDefaults({
+            const scopedEnv = withProviderDefaults({
                 ...row.env,
                 PLURNK_PROVIDERS_CONTEXT_WINDOW: "32768",
                 PLURNK_PROVIDERS_EFFORT: "off",
-            }), "fixture-model", "https://fixture.test/v1");
+                PLURNK_PROVIDERS_PROBE_ATTEMPTS: "1",
+                PLURNK_PROVIDERS_PROBE_DELAY_MS: "0",
+            });
+            const { compatibleProviderFromEnv } = await import("./compatibleProvider.ts");
+            const provider = catalogProviderFromEnv(row.provider, scopedEnv, "fixture-model", "https://fixture.test/v1")
+                ?? await compatibleProviderFromEnv(scopedEnv, "fixture-model", "https://fixture.test/v1", row.provider);
             assert.ok(provider);
             for (const callKind of ["emission", "bare"] as const) {
                 const result = await provider.generate({
@@ -2630,15 +2649,42 @@ test("{§model-fact-resolution} PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS tightens cata
     }, "gpt-4.1-mini");
     assert.equal(clampedToCatalog?.maxOutputTokens, 32_768);
 
-    const staticUncataloged = catalogProviderFromEnv("hlb", {
+    const staticUncataloged = catalogProviderFromEnv("fireworks-ai", {
         ...env,
-        PLURNK_PROVIDERS_PROVIDER_HLB_ADAPTER: "openai-compatible",
-        PLURNK_PROVIDERS_PROVIDER_HLB_BASE_URL: "http://127.0.0.1:8787/v1",
+        FIREWORKS_API_KEY: "fw-secret",
         PLURNK_PROVIDERS_CONTEXT_WINDOW: "1048576",
         PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "131072",
-    }, "zai-org/GLM-5.3-Flash:zai-org");
+    }, "accounts/fireworks/models/custom-uncataloged-model");
     assert.equal(staticUncataloged?.contextWindow, 1_048_576);
     assert.equal(staticUncataloged?.maxOutputTokens, 131_072);
     assert.equal(staticUncataloged?.outputBudget, 131_072);
+
+    // Custom openai-compatible providers defer to compatibleProviderFromEnv even when CONTEXT_WINDOW is set (#1856).
+    assert.equal(catalogProviderFromEnv("hlb", {
+        ...env,
+        PLURNK_PROVIDERS_PROVIDER_HLB_ADAPTER: "openai-compatible",
+        PLURNK_PROVIDERS_PROVIDER_HLB_BASE_URL: "http://127.0.0.1:8787",
+        PLURNK_PROVIDERS_CONTEXT_WINDOW: "1048576",
+        PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "131072",
+    }, "zai-org/GLM-5.3-Flash:zai-org"), null);
+});
+
+test("{§model-fact-resolution} catalogProviderFromEnv resolves router-decorated model suffixes while preserving the decorated wire model id (#1856)", () => {
+    for (const suffix of [":fastest", ":cheapest", ":nitro", ":floor", ":online", ":thinking", ":free", ":exacto", "@bedrock", ":anthropic"]) {
+        const decorated = catalogProviderFromEnv("openrouter", {
+            ...env,
+            OPENROUTER_API_KEY: "or-secret",
+        }, `anthropic/claude-sonnet-4.6${suffix}`);
+        assert.ok(decorated !== null, `expected openrouter to resolve suffix ${suffix}`);
+        assert.equal(decorated.model, `anthropic/claude-sonnet-4.6${suffix}`);
+        assert.ok((decorated.contextWindow ?? 0) > 0);
+    }
+    const tildeDecorated = catalogProviderFromEnv("openrouter", {
+        ...env,
+        OPENROUTER_API_KEY: "or-secret",
+        PLURNK_PROVIDERS_EFFORT: "adaptive",
+    }, "~openai/gpt-sol-latest:nitro");
+    assert.ok(tildeDecorated !== null);
+    assert.equal(tildeDecorated.model, "~openai/gpt-sol-latest:nitro");
 });
 }

@@ -1,7 +1,9 @@
 import { EFFORTS, isRecord, type Effort } from "@plurnk/plurnk-contracts";
 import { GuardBlockedError } from "@plurnk/plurnk-meta";
+import { lookupCanonicalModel, parseRoutedModelId } from "@plurnk/plurnk-models";
 import ModelProvider, { type ProviderFetch, type ReasoningStyle } from "./ModelProvider.ts";
 import { providerCostNormalizer } from "./accounting.ts";
+import { inputModalitiesOf } from "./catalogProvider.ts";
 import { estimateProviderCost } from "./cost.ts";
 import {
     assertProviderEgressTarget,
@@ -42,13 +44,25 @@ import { adaptiveEffortFromEnv } from "./reasoning-effort.ts";
 
 type EndpointProbe = {
     nCtx: number | null;
+    maxOutputTokens: number | null;
     llamaServer: boolean;
     servedModel: string | null;
     inputModalities: ReadonlySet<InputModality>;
+    hasModalities: boolean;
     failed: boolean;
 };
 
 const EMPTY_MODALITIES: ReadonlySet<InputModality> = new Set();
+
+const FAILED_PROBE: EndpointProbe = {
+    nCtx: null,
+    maxOutputTokens: null,
+    llamaServer: false,
+    servedModel: null,
+    inputModalities: EMPTY_MODALITIES,
+    hasModalities: false,
+    failed: true,
+};
 
 const collectProbedModalities = (out: Set<InputModality>, candidate: unknown): void => {
     if (Array.isArray(candidate)) {
@@ -90,18 +104,40 @@ const probeModels = async (
             ...(timeout > 0 ? { signal: AbortSignal.timeout(timeout) } : {}),
         });
         if (!response.ok) {
-            return { nCtx: null, llamaServer: false, servedModel: null, inputModalities: EMPTY_MODALITIES, failed: true };
+            return FAILED_PROBE;
         }
         const data: unknown = await response.json();
         const rows = isRecord(data) && Array.isArray(data.data) ? data.data.filter(isRecord) : [];
-        const row = rows.find((candidate) => candidate.id === model) ?? rows.at(0);
+        const { baseId } = parseRoutedModelId(model);
+        const modelLower = model.toLowerCase();
+        const baseLower = baseId.toLowerCase();
+        const row =
+            rows.find((candidate) => candidate.id === model)
+            ?? (baseId !== model ? rows.find((candidate) => candidate.id === baseId) : undefined)
+            ?? rows.find((candidate) => typeof candidate.id === "string" && candidate.id.toLowerCase() === modelLower)
+            ?? (baseLower !== modelLower
+                ? rows.find((candidate) => typeof candidate.id === "string" && candidate.id.toLowerCase() === baseLower)
+                : undefined)
+            ?? (rows.length === 1 ? rows[0] : undefined);
         const meta = row?.meta;
+        const topProvider = isRecord(row?.top_provider) ? row.top_provider : undefined;
         const nCtx =
             (isRecord(meta) ? meta.n_ctx : undefined)
             ?? row?.n_ctx
             ?? row?.max_model_len
-            ?? row?.context_length;
+            ?? row?.context_length
+            ?? topProvider?.context_length;
+        const maxOut =
+            topProvider?.max_completion_tokens
+            ?? row?.max_completion_tokens
+            ?? row?.max_output_tokens;
         const modalities = new Set<InputModality>();
+        const hasModalities = row !== undefined && (
+            row.input_modalities !== undefined
+            || row.architecture !== undefined
+            || row.modalities !== undefined
+            || (isRecord(meta) && meta.modalities !== undefined)
+        );
         if (row !== undefined) {
             collectProbedModalities(modalities, row.input_modalities);
             collectProbedModalities(modalities, row.architecture);
@@ -110,14 +146,16 @@ const probeModels = async (
         }
         return {
             nCtx: typeof nCtx === "number" && nCtx > 0 ? nCtx : null,
+            maxOutputTokens: typeof maxOut === "number" && maxOut > 0 ? maxOut : null,
             llamaServer: row?.meta !== undefined,
             servedModel: typeof row?.id === "string" && row.id.length > 0 ? row.id : null,
             inputModalities: modalities,
+            hasModalities,
             failed: false,
         };
     } catch (cause) {
         if (cause instanceof ProviderError || cause instanceof GuardBlockedError) throw cause;
-        return { nCtx: null, llamaServer: false, servedModel: null, inputModalities: EMPTY_MODALITIES, failed: true };
+        return FAILED_PROBE;
     }
 };
 
@@ -130,7 +168,7 @@ const probeModelsRetrying = async (
     delay: number,
     fetchFn: ProviderFetch,
 ): Promise<EndpointProbe> => {
-    let result: EndpointProbe = { nCtx: null, llamaServer: false, servedModel: null, inputModalities: EMPTY_MODALITIES, failed: true };
+    let result: EndpointProbe = FAILED_PROBE;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
         if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, delay * 2 ** (attempt - 1)));
         result = await probeModels(url, headers, model, timeout, fetchFn);
@@ -200,10 +238,20 @@ export const compatibleProviderFromEnv = async (
         parseRequiredInt(env.PLURNK_PROVIDERS_PROBE_DELAY_MS, "PLURNK_PROVIDERS_PROBE_DELAY_MS", provider),
         fetchFn,
     );
-    const contextWindow = effectiveContextWindow(contextWindowFromEnv(env, provider), probe.nCtx);
-    const maxOutputTokens = effectiveMaxOutputTokens(maxOutputTokensFromEnv(env, provider), null, contextWindow);
     const pinned = pinRaw === undefined || pinRaw === "" ? null : pinRaw === "1";
     const llamaServer = pinned ?? (adapter === "llama-server" ? true : probe.llamaServer);
+    const canonicalInfo = llamaServer
+        ? null
+        : (lookupCanonicalModel(model) ?? (probe.servedModel !== null ? lookupCanonicalModel(probe.servedModel) : null));
+    const contextWindow = effectiveContextWindow(
+        contextWindowFromEnv(env, provider),
+        probe.nCtx ?? canonicalInfo?.contextWindow ?? null,
+    );
+    const maxOutputTokens = effectiveMaxOutputTokens(
+        maxOutputTokensFromEnv(env, provider),
+        probe.maxOutputTokens ?? canonicalInfo?.maxOutputTokens ?? null,
+        contextWindow,
+    );
     if (probe.failed && pinned === null && adapter !== "llama-server") {
         emitWarningOnce(
             `${provider} provider: llama-server detection failed after ${attempts} attempts; pin PLURNK_PROVIDERS_LLAMA_SERVER=1 when this is a llama-server`,
@@ -220,7 +268,7 @@ export const compatibleProviderFromEnv = async (
     const explicitModalities = declaredInputModalities(provider, env);
     const probedModalities = new Set<InputModality>(probe.inputModalities);
     const declaredEfforts = declaredReasoningEfforts(provider, env);
-    let reasoningStyle: ReasoningStyle = "think";
+    let reasoningStyle: ReasoningStyle = "none";
     let reasoningRequestBody: ((mode: Effort, budget: number | null) => Record<string, unknown>) | undefined;
     let slotCount: number | null = null;
     let eosText: string | undefined;
@@ -235,7 +283,6 @@ export const compatibleProviderFromEnv = async (
         tokenizeUrl = url.replace(/(?:\/v1)?\/chat\/completions$/, "/tokenize");
         promptTokensUrl = url.replace(/(?:\/v1)?\/chat\/completions$/, "/v1/chat/completions/input_tokens");
     } else if (declaredEfforts.length > 0) {
-        reasoningStyle = "none";
         const wireEffortSet = new Set<string>(declaredEfforts);
         const adaptiveWireEffort = adaptiveEffortFromEnv(withProviderDefaults(env), declaredEfforts);
         reasoningRequestBody = (mode, budget) => {
@@ -247,7 +294,10 @@ export const compatibleProviderFromEnv = async (
             return adaptiveWireEffort !== undefined ? { reasoning_effort: adaptiveWireEffort } : {};
         };
     }
-    const inputModalities: ReadonlySet<InputModality> = explicitModalities ?? probedModalities;
+    const inputModalities: ReadonlySet<InputModality> = explicitModalities
+        ?? (llamaServer || probe.hasModalities
+            ? probedModalities
+            : inputModalitiesOf(canonicalInfo?.modalities.input));
 
     if (!llamaServer) {
         emitWarningOnce(
@@ -297,7 +347,7 @@ export const compatibleProviderFromEnv = async (
         reasoningBudget: effort.budget,
         supportedEfforts,
         ...(estimateCost === undefined ? {} : { estimateCost }),
-        normalizeCost: providerCostNormalizer(adapter ?? "openai-compatible"),
+        normalizeCost: providerCostNormalizer(adapter ?? "openai-compatible", { hasCostOverride: costOverride !== null }),
         fetchTimeoutMs: timeout,
         operationTimeoutMs: parseTimeoutMs(env.PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS, "PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS", provider),
         effort,
