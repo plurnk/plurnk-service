@@ -791,11 +791,11 @@ describe("service-tier-config-and-functionality", () => {
             const allActions = new Map(daemon.listModuleActions().map((a) => [a.name, a]));
             assert.deepEqual(daemon.daemonPolicy().familyScopes, {
                 env: ["service", "workspace", "session"],
-                mcp: ["service", "workspace"],
+                mcp: ["service", "workspace", "session"],
                 members: ["workspace"],
                 personas: ["service", "workspace"],
                 schedule: ["workspace"],
-                skills: ["service", "workspace"],
+                skills: ["service", "workspace", "session"],
             });
             const standardVerbs = ["add", "disable", "discover", "enable", "list", "remove", "replace"];
             for (const family of ["mcp", "skills", "personas", "env"]) {

@@ -236,20 +236,20 @@ test("{§module-seam-slices} Daemon: module actions register once during setup a
         // module's own action.
         const families = [
             "service.config.", "workspace.config.", "session.config.",
-            "service.skills.", "workspace.skills.",
+            "service.skills.", "workspace.skills.", "session.skills.",
             "service.personas.", "workspace.personas.",
             "workspace.members.",
             "service.env.", "session.env.", "workspace.env.",
             "workspace.schedule.",
-            "service.mcp.", "workspace.mcp.",
+            "service.mcp.", "workspace.mcp.", "session.mcp.",
         ];
         assert.deepEqual(daemon.daemonPolicy().familyScopes, {
             env: ["service", "workspace", "session"],
-            mcp: ["service", "workspace"],
+            mcp: ["service", "workspace", "session"],
             members: ["workspace"],
             personas: ["service", "workspace"],
             schedule: ["workspace"],
-            skills: ["service", "workspace"],
+            skills: ["service", "workspace", "session"],
         });
         assert.deepEqual(daemon.listModuleActions().filter(({ name }) => !families.some((prefix) => name.startsWith(prefix))), [{
             name: "example.inspect",
