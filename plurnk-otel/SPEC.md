@@ -9,7 +9,7 @@ The module reads configuration in its factory ({§module-contract}) before loadi
 | Variable / Lifecycle | Contract |
 | --- | --- |
 | `OTEL_TRACES_EXPORTER` / `OTEL_METRICS_EXPORTER` | Comma-separated `otlp` or `console` per signal; missing or `none` keeps that signal off (traces-only registers no meter provider; metrics-only registers no tracer provider; OTel Logs have no provider here). Any other value is contained ({§module-contract}) naming the variable (`module:@plurnk/plurnk-otel`, {§configuration-repair-path}), registering nothing and failing offline checks. |
-| `OTEL_SERVICE_NAME` | Service resource name; defaults to `plurnk-service` when absent or blank. |
+| `OTEL_SERVICE_NAME` / `OTEL_RESOURCE_ATTRIBUTES` | Resource attributes merge `defaultResource()` with detected environment attributes (`OTEL_RESOURCE_ATTRIBUTES`, comma-separated `key=value` with percent-decoding; malformed values discarded per OTel SDK spec). `service.name` resolves by precedence: non-blank `OTEL_SERVICE_NAME` > non-blank `service.name` in `OTEL_RESOURCE_ATTRIBUTES` > `plurnk-service`. |
 | `OTEL_SDK_DISABLED` | Case-insensitive `true` registers nothing regardless of other variables. |
 | `OTEL_EXPORTER_OTLP_*` | Honored by the OTLP exporters. |
 | `stop` & unwind | Releases global meter provider, propagator, tracer provider, and context manager in that order and awaits each provider's shutdown (unwinding partial registrations the same way on midway failure); throws a single failure as itself or multiple as `AggregateError`. A second `stop` is a no-op. |

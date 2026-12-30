@@ -14,7 +14,7 @@ import StrikeRail, { isProgress, type StrikeOutcome } from "./StrikeRail.ts";
 import type Dispatcher from "./Dispatcher.ts";
 import type { DispatchResult } from "./Dispatcher.ts";
 import type { AppliedProposalResolution } from "./ProposalLifecycle.ts";
-import { genAiToolAttributes } from "../observe/genai.ts";
+import { genAiToolAttributes, genAiToolSpanName } from "../observe/genai.ts";
 import { observed } from "../observe/spans.ts";
 import { OPS_DISPATCHED, recordCounter } from "../observe/metrics.ts";
 import { scheduleTurnOps } from "./turn-scheduler.ts";
@@ -332,9 +332,10 @@ export default class AdmittedTurnExecutor {
             }
             const toolCoordinate =
                 bare !== undefined ? `${bare.loopSequence}/${bare.turnSequence}/${rowSequence}` : undefined;
+            const toolAttrs = genAiToolAttributes(statement, toolCoordinate);
             const { result, commandsExecuted, commandsOmitted } = await observed(
-                "op.dispatch",
-                { op: writtenOp(statement), ...genAiToolAttributes(statement, toolCoordinate) },
+                genAiToolSpanName(toolAttrs["gen_ai.tool.name"]),
+                { op: writtenOp(statement), ...toolAttrs },
                 async (span) => {
                     let dispatchResult: DispatchResult;
                     let executedCount = 1;
@@ -645,27 +646,39 @@ export default class AdmittedTurnExecutor {
         };
 
         try {
-            const settledFirst = await this.#dispatcher.settleRehydratedProposal(
-                {
-                    statement: proposedStatement,
-                    emissionIndex,
-                    workspaceId,
-                    sessionId,
-                    loopId,
-                    turnId,
-                    sequence: rowSequence,
-                    origin: "model",
-                    logSelectionMaxId,
-                    editSequence,
-                    remainingCommands: maxCommands - realCommands,
-                    failOnOperationError: false,
-                    ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - scheduledIndex - 1) }),
-                    onDispatch,
-                    onSettled,
+            const proposedCoordinate =
+                bare !== undefined ? `${bare.loopSequence}/${bare.turnSequence}/${rowSequence}` : undefined;
+            const proposedToolAttrs = genAiToolAttributes(proposedStatement, proposedCoordinate);
+            const settledFirst = await observed(
+                genAiToolSpanName(proposedToolAttrs["gen_ai.tool.name"]),
+                { op: writtenOp(proposedStatement), ...proposedToolAttrs },
+                async (span) => {
+                    const settled = await this.#dispatcher.settleRehydratedProposal(
+                        {
+                            statement: proposedStatement,
+                            emissionIndex,
+                            workspaceId,
+                            sessionId,
+                            loopId,
+                            turnId,
+                            sequence: rowSequence,
+                            origin: "model",
+                            logSelectionMaxId,
+                            editSequence,
+                            remainingCommands: maxCommands - realCommands,
+                            failOnOperationError: false,
+                            ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - scheduledIndex - 1) }),
+                            onDispatch,
+                            onSettled,
+                        },
+                        originalResult,
+                        proposalRow.id,
+                        resolution,
+                    );
+                    span.setAttribute("status", settled.result.status);
+                    recordCounter(OPS_DISPATCHED, { op: writtenOp(proposedStatement), status: settled.result.status });
+                    return settled;
                 },
-                originalResult,
-                proposalRow.id,
-                resolution,
             );
             const leadBatchInfo = proposedStatement.op === "edit" ? numericBatches.get(proposedStatement) : undefined;
             if (leadBatchInfo !== undefined && leadBatchInfo.index === 0) {
@@ -715,56 +728,47 @@ export default class AdmittedTurnExecutor {
                     await this.#reconcileWorkspaceFiles?.({ workspaceId, sessionId, loopId, turnId });
                     workspaceFilesDirty = hasActiveTurnSpawns();
                 }
-                let dispatchResult: DispatchResult;
-                let commandsExecuted = 1;
-                let commandsOmitted = 0;
-                if (statement.op === "bare") {
-                    if (bare === undefined) {
-                        throw new Error("model turnOps cannot execute bare without provider acquisition context");
-                    }
-                    if (!bareResults.has(statement)) {
-                        const bareStatements: BareStatement[] = [];
-                        for (const candidate of scheduled.slice(index)) {
-                            if (candidate.op !== "bare" || bareStatements.length >= maxCommands - realCommands) break;
-                            bareStatements.push(candidate);
-                        }
-                        onBeforeBare?.();
-                        const batch = await this.#bareBatch.runBareBatch({
-                            statements: bareStatements,
-                            preparePrompt: (bareStatement) => this.#dispatcher.prepareBarePrompt({
-                                statement: bareStatement, workspaceId, sessionId, loopId, turnId, origin: "model",
-                                sequence: rowSequence + bareStatements.indexOf(bareStatement),
-                            }),
-                            provider: bare.provider,
-                            turnId,
-                            workspaceId,
-                            sessionId,
-                            loopId,
-                            loopSequence: bare.loopSequence,
-                            turnSequence: bare.turnSequence,
-                            signal: bare.signal,
-                            notice: (notice) => this.#notices.push(workspaceId, sessionId, loopId, notice),
-                        });
-                        bareResults = new Map(batch.map((item) => [item.statement, item]));
-                    }
-                    const bareResult = bareResults.get(statement)!;
-                    dispatchResult = await this.#dispatcher.recordBareResult({
-                        statement,
-                        emissionIndex: nextEmissionIndex,
-                        workspaceId,
-                        sessionId,
-                        loopId,
-                        turnId,
-                        sequence: rowSequence,
-                        origin: "model",
-                        onDispatch,
-                        onSettled,
-                    }, bareResult.result, bareResult.modelCallId);
-                } else {
-                    const batchInfo = statement.op === "edit" ? numericBatches.get(statement) : undefined;
-                    const execution = batchInfo !== undefined && batchInfo.index > 0 && batchLeadResults.has(batchInfo.lead)
-                        ? await this.#dispatcher.recordBatchedEditSibling(
-                            {
+                const toolCoordinate =
+                    bare !== undefined ? `${bare.loopSequence}/${bare.turnSequence}/${rowSequence}` : undefined;
+                const toolAttrs = genAiToolAttributes(statement, toolCoordinate);
+                const { result: dispatchResult, commandsExecuted, commandsOmitted } = await observed(
+                    genAiToolSpanName(toolAttrs["gen_ai.tool.name"]),
+                    { op: writtenOp(statement), ...toolAttrs },
+                    async (span) => {
+                        let innerResult: DispatchResult;
+                        let executedCount = 1;
+                        let omittedCount = 0;
+                        if (statement.op === "bare") {
+                            if (bare === undefined) {
+                                throw new Error("model turnOps cannot execute bare without provider acquisition context");
+                            }
+                            if (!bareResults.has(statement)) {
+                                const bareStatements: BareStatement[] = [];
+                                for (const candidate of scheduled.slice(index)) {
+                                    if (candidate.op !== "bare" || bareStatements.length >= maxCommands - realCommands) break;
+                                    bareStatements.push(candidate);
+                                }
+                                onBeforeBare?.();
+                                const batch = await this.#bareBatch.runBareBatch({
+                                    statements: bareStatements,
+                                    preparePrompt: (bareStatement) => this.#dispatcher.prepareBarePrompt({
+                                        statement: bareStatement, workspaceId, sessionId, loopId, turnId, origin: "model",
+                                        sequence: rowSequence + bareStatements.indexOf(bareStatement),
+                                    }),
+                                    provider: bare.provider,
+                                    turnId,
+                                    workspaceId,
+                                    sessionId,
+                                    loopId,
+                                    loopSequence: bare.loopSequence,
+                                    turnSequence: bare.turnSequence,
+                                    signal: bare.signal,
+                                    notice: (notice) => this.#notices.push(workspaceId, sessionId, loopId, notice),
+                                });
+                                bareResults = new Map(batch.map((item) => [item.statement, item]));
+                            }
+                            const bareResult = bareResults.get(statement)!;
+                            innerResult = await this.#dispatcher.recordBareResult({
                                 statement,
                                 emissionIndex: nextEmissionIndex,
                                 workspaceId,
@@ -773,41 +777,62 @@ export default class AdmittedTurnExecutor {
                                 turnId,
                                 sequence: rowSequence,
                                 origin: "model",
-                                logSelectionMaxId,
-                                editSequence,
-                                remainingCommands: maxCommands - realCommands,
-                                failOnOperationError: false,
-                                ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - index - 1) }),
                                 onDispatch,
                                 onSettled,
-                            },
-                            batchInfo.lead,
-                            batchInfo.index,
-                            batchLeadResults.get(batchInfo.lead)!,
-                        )
-                        : await this.#dispatcher.dispatch({
-                            statement,
-                            emissionIndex: nextEmissionIndex,
-                            workspaceId,
-                            sessionId,
-                            loopId,
-                            turnId,
-                            sequence: rowSequence,
-                            origin: "model",
-                            logSelectionMaxId,
-                            editSequence,
-                            ...(batchInfo !== undefined && batchInfo.index === 0 ? { editBatchMembers: batchInfo.members } : {}),
-                            remainingCommands: maxCommands - realCommands,
-                            failOnOperationError: false,
-                            ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - index - 1) }),
-                            onDispatch,
-                            onSettled,
-                        });
-                    ({ result: dispatchResult, commandsExecuted, commandsOmitted } = execution);
-                    if (batchInfo !== undefined && batchInfo.index === 0) {
-                        recordLeadOutcome(batchInfo.lead, batchInfo.members, dispatchResult);
-                    }
-                }
+                            }, bareResult.result, bareResult.modelCallId);
+                        } else {
+                            const batchInfo = statement.op === "edit" ? numericBatches.get(statement) : undefined;
+                            const execution = batchInfo !== undefined && batchInfo.index > 0 && batchLeadResults.has(batchInfo.lead)
+                                ? await this.#dispatcher.recordBatchedEditSibling(
+                                    {
+                                        statement,
+                                        emissionIndex: nextEmissionIndex,
+                                        workspaceId,
+                                        sessionId,
+                                        loopId,
+                                        turnId,
+                                        sequence: rowSequence,
+                                        origin: "model",
+                                        logSelectionMaxId,
+                                        editSequence,
+                                        remainingCommands: maxCommands - realCommands,
+                                        failOnOperationError: false,
+                                        ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - index - 1) }),
+                                        onDispatch,
+                                        onSettled,
+                                    },
+                                    batchInfo.lead,
+                                    batchInfo.index,
+                                    batchLeadResults.get(batchInfo.lead)!,
+                                )
+                                : await this.#dispatcher.dispatch({
+                                    statement,
+                                    emissionIndex: nextEmissionIndex,
+                                    workspaceId,
+                                    sessionId,
+                                    loopId,
+                                    turnId,
+                                    sequence: rowSequence,
+                                    origin: "model",
+                                    logSelectionMaxId,
+                                    editSequence,
+                                    ...(batchInfo !== undefined && batchInfo.index === 0 ? { editBatchMembers: batchInfo.members } : {}),
+                                    remainingCommands: maxCommands - realCommands,
+                                    failOnOperationError: false,
+                                    ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - index - 1) }),
+                                    onDispatch,
+                                    onSettled,
+                                });
+                            ({ result: innerResult, commandsExecuted: executedCount, commandsOmitted: omittedCount } = execution);
+                            if (batchInfo !== undefined && batchInfo.index === 0) {
+                                recordLeadOutcome(batchInfo.lead, batchInfo.members, innerResult);
+                            }
+                        }
+                        span.setAttribute("status", innerResult.status);
+                        recordCounter(OPS_DISPATCHED, { op: writtenOp(statement), status: innerResult.status });
+                        return { result: innerResult, commandsExecuted: executedCount, commandsOmitted: omittedCount };
+                    },
+                );
                 outcomes.push({ op: writtenOp(statement), status: dispatchResult.status, problemType: dispatchResult.problem?.type ?? null });
                 progressed ||= isProgress(statement, dispatchResult.status);
                 executed.push(statement);

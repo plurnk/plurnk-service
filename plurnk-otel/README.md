@@ -13,7 +13,8 @@ OTEL_TRACES_EXPORTER=console plurnk-service start     # spans on stderr
 | Variable | Values |
 |---|---|
 | `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` | `otlp`, `console`, `none` (several, comma-separated) |
-| `OTEL_SERVICE_NAME` | the service resource name; default `plurnk-service` |
+| `OTEL_SERVICE_NAME` | the service resource name (overrides `service.name` in `OTEL_RESOURCE_ATTRIBUTES`; default `plurnk-service`) |
+| `OTEL_RESOURCE_ATTRIBUTES` | comma-separated `key=value` resource attributes merged onto `defaultResource()` |
 | `OTEL_SDK_DISABLED` | `true` registers nothing |
 | `OTEL_EXPORTER_OTLP_*` | the OTLP exporters' own settings |
 

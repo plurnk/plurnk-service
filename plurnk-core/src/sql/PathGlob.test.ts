@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import PathGlob from "./PathGlob.ts";
@@ -68,5 +68,124 @@ test("{§find} {§membership-auto-add} relative traversal crossing filesystem ro
         }
     } finally {
         await rm(temporary, { recursive: true, force: true });
+    }
+});
+
+test("{§membership} {§find} hierarchical .ignore parsing, evaluation, directory pruning, explicit staticDir targeting, and symlink-loop traversal (#1866)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-dotignore-unit-"));
+    try {
+        await mkdir(join(root, "src", "nested"), { recursive: true });
+        await mkdir(join(root, "build", "sub"), { recursive: true });
+        await mkdir(join(root, ".git", "objects"), { recursive: true });
+        await mkdir(join(root, "node_modules", "pkg"), { recursive: true });
+        await symlink("..", join(root, "src", "loop-up"));
+
+        await writeFile(
+            join(root, ".ignore"),
+            [
+                "# comment line",
+                String.raw`\#literal-hash.txt`,
+                String.raw`\!literal-bang.txt`,
+                String.raw`trailing-space.txt\ `,
+                "untrimmed.txt   ",
+                "*.log",
+                "/only-root.tmp",
+                "build/",
+                "!build/sub/never.js",
+            ].join("\n") + "\n",
+        );
+        await writeFile(
+            join(root, "src", ".ignore"),
+            [
+                "!keep.log",
+                "nested/*.ts",
+                "!nested/public.ts",
+            ].join("\n") + "\n",
+        );
+
+        const files = [
+            "#literal-hash.txt",
+            "!literal-bang.txt",
+            "trailing-space.txt ",
+            "untrimmed.txt",
+            "root.log",
+            "only-root.tmp",
+            "src/only-root.tmp",
+            "src/drop.log",
+            "src/keep.log",
+            "src/nested/keep.log",
+            "src/nested/private.ts",
+            "src/nested/public.ts",
+            "build/out.js",
+            "build/sub/never.js",
+            ".git/objects/pack",
+            "node_modules/pkg/index.js",
+        ];
+        for (const rel of files) {
+            await mkdir(dirname(join(root, rel)), { recursive: true });
+            await writeFile(join(root, rel), rel);
+        }
+
+        const scanned: string[] = [];
+        for await (const entry of PathGlob.iterate("**", root, root, { respectIgnore: true })) {
+            scanned.push(entry);
+        }
+        assert.deepEqual(
+            scanned.toSorted(),
+            [
+                ".",
+                "src",
+                "src/keep.log",
+                "src/loop-up",
+                "src/nested",
+                "src/nested/keep.log",
+                "src/nested/public.ts",
+                "src/only-root.tmp",
+            ],
+            "hierarchical .ignore filters literals, anchored/unanchored globs, pruned directories, .git, node_modules, and symlink loops while honoring nested ! re-inclusions",
+        );
+
+        // Explicit staticDir inside a pruned directory inspects that directory while honoring rules beneath it:
+        const explicitBuild: string[] = [];
+        for await (const entry of PathGlob.iterate("build/**", root, join(root, "build"), { respectIgnore: true })) {
+            explicitBuild.push(entry);
+        }
+        assert.ok(explicitBuild.includes("build/out.js"));
+        assert.ok(explicitBuild.includes("build/sub/never.js"));
+
+        const loaded = await PathGlob.loadIgnoreAncestors(root, [
+            "#literal-hash.txt",
+            "!literal-bang.txt",
+            "trailing-space.txt ",
+            "src/keep.log",
+            "src/nested/private.ts",
+            "build/sub/never.js",
+        ]);
+        assert.deepEqual(PathGlob.evaluateIgnoreSync("#literal-hash.txt", false, loaded), {
+            ignored: true,
+            source: { file: ".ignore", line: 2 },
+        });
+        assert.deepEqual(PathGlob.evaluateIgnoreSync("!literal-bang.txt", false, loaded), {
+            ignored: true,
+            source: { file: ".ignore", line: 3 },
+        });
+        assert.deepEqual(PathGlob.evaluateIgnoreSync("trailing-space.txt ", false, loaded), {
+            ignored: true,
+            source: { file: ".ignore", line: 4 },
+        });
+        assert.deepEqual(PathGlob.evaluateIgnoreSync("src/keep.log", false, loaded), {
+            ignored: false,
+            source: { file: "src/.ignore", line: 1 },
+        });
+        assert.deepEqual(PathGlob.evaluateIgnoreSync("src/nested/private.ts", false, loaded), {
+            ignored: true,
+            source: { file: "src/.ignore", line: 2 },
+        });
+        assert.deepEqual(PathGlob.evaluateIgnoreSync("build/sub/never.js", false, loaded), {
+            ignored: true,
+            source: { file: ".ignore", line: 8 },
+        });
+    } finally {
+        await rm(root, { recursive: true, force: true });
     }
 });
