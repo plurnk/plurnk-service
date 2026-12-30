@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-contracts",
-    "version": "14.9.1",
+    "version": "14.10.0",
     "description": "Session operating card, universal mcp wire-tool contract, statement AST, JSON Schemas, and RFC 9457 Problem Details for Plurnk.",
     "keywords": [
         "plurnk",
@@ -74,6 +74,6 @@
         "jsonc-parser": "^3.3.1"
     },
     "devDependencies": {
-        "json-schema-to-typescript": "^18.0.0"
+        "json-schema-to-typescript": "^18.1.0"
     }
 }

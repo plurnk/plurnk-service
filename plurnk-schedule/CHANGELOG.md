@@ -1,5 +1,11 @@
 # @plurnk/plurnk-schedule
 
+## 14.10.0
+
+### Patch Changes
+
+- @plurnk/plurnk-meta@14.10.0
+
 ## 14.9.1
 
 No changes in this release.
