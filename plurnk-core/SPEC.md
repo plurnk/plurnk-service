@@ -860,7 +860,7 @@ Storage quota governs unified physical OS footprint across daemon persistence (S
 | Knob / surface | Contract |
 |---|---|
 | `PLURNK_SERVICE_STORAGE_QUOTA_BYTES` | Host-only daemon ceiling in bytes (`-1` unlimited; positive integer activates enforcement). |
-| `PLURNK_SERVICE_STORAGE_QUOTA_SCOPE` | Host-only filesystem inclusion rule: `auto` (default: counts workspace files under confined `PLURNK_SERVICE_PROJECT_ROOT_BASE` including stray files beneath that base; excludes unconfined host directories), `state` (daemon persistence only), or `all` (includes every rooted workspace). |
+| `PLURNK_SERVICE_STORAGE_QUOTA_SCOPE` | Host-only filesystem inclusion rule: `auto` (default: counts workspace files under confined `PLURNK_SERVICE_PROJECT_ROOT_BASE` including stray files beneath that base; excludes unconfined host directories without scanning them), `state` (daemon persistence only), or `all` (includes every rooted workspace, skipping `/proc`, `/sys`, and `/dev` virtual kernel pseudo-filesystems and unpermitted/transient directory entries). |
 | `PLURNK_SERVICE_STORAGE_PRESSURE`, `PLURNK_SERVICE_STORAGE_LARGEST_ITEMS` | Pressure readout threshold (`0%..100%`, default `80%`) and top-consumer item cap (default `5`); client-configurable at service scope. |
 | `PLURNK_SERVICE_STORAGE_HEADROOM_BYTES` | Host-only reserved SQLite headroom above `quotaBytes` (default `8388608` / 8 MiB) keeping conversational turns, reads, and cleanup operations alive past `100%` without hitting `SQLITE_FULL`. |
 | `PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES` | Optional per-workspace byte ceiling (`-1` unlimited; positive integer), workspace-configurable as a monotonic ceiling (`min()`-tightened inward). |

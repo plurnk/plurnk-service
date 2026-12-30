@@ -550,6 +550,11 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             hostPaths: this.#hostPaths,
             weigh: contentWeight, // {§tokenomics}
             storageStatus: (args) => this.#storageAccounting.status(args),
+            packetStorageStatus: (workspaceId, callerSessionId) =>
+                this.#storageAccounting.packetStatus({
+                    workspaceId,
+                    ...(callerSessionId === undefined ? {} : { callerSessionId }),
+                }),
             storageInvalidateFs: (projectRoot) => this.#storageAccounting.invalidateWorkspaceFs(projectRoot),
             checkStorageAdmission: (args) => this.#storageAccounting.checkWriteAdmission(args),
             noteStorageDeletion: (args) => this.#storageAccounting.noteContentDeletion(args),
