@@ -87,6 +87,7 @@ const HOST_CONFINEMENT_EXACT = new Set<string>([
     "PLURNK_MIMETYPES_BINARY_INPUT_MAX_BYTES",
     "PLURNK_PROVIDERS_PUBLIC_ONLY",
     "PLURNK_PROVIDERS_HTTPS_ONLY",
+    "PLURNK_PROVIDERS_HOSTS",
 ]);
 
 const HOST_CONFINEMENT_PREFIXES: readonly string[] = [
@@ -296,7 +297,11 @@ export default class ConfigPolicy {
     static classifyHostOnly(key: string): HostOnlyReason | null {
         if (OperatorConfig.isBindTimeKey(key)) return { kind: "bind-time" };
         if (HOST_CONFINEMENT_EXACT.has(key)) return { kind: "confinement" };
-        if (key.startsWith("PLURNK_PROVIDERS_PUBLIC_ONLY_") || key.startsWith("PLURNK_PROVIDERS_HTTPS_ONLY_")) {
+        if (
+            key.startsWith("PLURNK_PROVIDERS_PUBLIC_ONLY_")
+            || key.startsWith("PLURNK_PROVIDERS_HTTPS_ONLY_")
+            || key.startsWith("PLURNK_PROVIDERS_HOSTS_")
+        ) {
             return { kind: "confinement" };
         }
         if (key.startsWith("PLURNK_PROVIDERS_PROVIDER_") && key.endsWith("_API_KEY_FILE")) {
