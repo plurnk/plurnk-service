@@ -30,6 +30,56 @@ const UNREACHABLE_RE = /network timeout|ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN
 
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isNonEmptyString = (value) => typeof value === "string" && value.trim().length > 0;
+const NUMERIC_COLLATOR = new Intl.Collator("en", { numeric: true, sensitivity: "variant" });
+const SEMVER_TAIL_RE = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u;
+
+const parseSemverTail = (tag) => {
+    const match = SEMVER_TAIL_RE.exec(tag);
+    if (!match) return null;
+    return {
+        major: Number(match[1]),
+        minor: Number(match[2]),
+        patch: Number(match[3]),
+        pre: match[4] ? match[4].split(".") : null,
+    };
+};
+
+const comparePreIdentifiers = (a, b) => {
+    const aNum = /^\d+$/u.test(a);
+    const bNum = /^\d+$/u.test(b);
+    if (aNum && bNum) return Number(a) - Number(b);
+    if (aNum !== bNum) return aNum ? -1 : 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+};
+
+const compareSemverDesc = (svA, svB) => {
+    if (svA.major !== svB.major) return svB.major - svA.major;
+    if (svA.minor !== svB.minor) return svB.minor - svA.minor;
+    if (svA.patch !== svB.patch) return svB.patch - svA.patch;
+    if (svA.pre === null && svB.pre === null) return 0;
+    if (svA.pre === null) return -1;
+    if (svB.pre === null) return 1;
+    const len = Math.min(svA.pre.length, svB.pre.length);
+    for (let i = 0; i < len; i += 1) {
+        const cmp = comparePreIdentifiers(svB.pre[i], svA.pre[i]);
+        if (cmp !== 0) return cmp;
+    }
+    return svB.pre.length - svA.pre.length;
+};
+
+export const selectLatestMatchingTag = (tagNames, tagPrefix) => {
+    const matching = tagNames.filter((t) => typeof t === "string" && t.startsWith(tagPrefix));
+    if (matching.length === 0) return "";
+    return matching.toSorted((a, b) => {
+        const svA = parseSemverTail(a);
+        const svB = parseSemverTail(b);
+        if (svA !== null && svB !== null) {
+            const cmp = compareSemverDesc(svA, svB);
+            if (cmp !== 0) return cmp;
+        }
+        return NUMERIC_COLLATOR.compare(b, a);
+    })[0];
+};
 
 export const collectDeclaredSpecTags = async (rootDir) => {
     const tags = new Set();
@@ -247,9 +297,14 @@ export const evaluateStandardsDrift = ({
     }
 
     for (const entry of watchedStandards.repos ?? []) {
+        if (!Object.hasOwn(upstreamPins, entry.id) || upstreamPins[entry.id] === undefined) continue;
         const live = upstreamPins[entry.id];
-        if (isNonEmptyString(live) && live !== entry.pinned) {
-            const target = entry.track === "tagPrefix" ? `${entry.tagPrefix}*` : `${entry.ref}${entry.path ? ` (${entry.path})` : ""}`;
+        const target = entry.track === "tagPrefix" ? `${entry.tagPrefix}*` : `${entry.ref}${entry.path ? ` (${entry.path})` : ""}`;
+        if (!isNonEmptyString(live)) {
+            violations.push(
+                `${entry.id} (${entry.repo} ${target}): upstream returned no matching ${entry.track === "tagPrefix" ? "release or Git tag" : "commit"} for pinned ${entry.pinned.slice(0, 24)}`,
+            );
+        } else if (live !== entry.pinned) {
             violations.push(
                 `${entry.id} (${entry.repo} ${target}): pinned ${entry.pinned.slice(0, 24)} trails upstream ${live.slice(0, 24)} — `
                 + "diff upstream changes, update adoption/issue, and refresh pinned + verifiedAt",
@@ -260,11 +315,17 @@ export const evaluateStandardsDrift = ({
     const trackedSeps = new Map((watchedStandards.seps ?? []).map((entry) => [entry.number, entry]));
     const minNumber = watchedStandards.sepTracker?.minNumber ?? 1;
     for (const sep of upstreamSeps) {
-        if (sep.number < minNumber) continue;
-        if (!trackedSeps.has(sep.number)) {
+        const tracked = trackedSeps.get(sep.number);
+        if (!tracked) {
+            if (sep.number < minNumber) continue;
             violations.push(
                 `unclassified upstream ${sep.status} SEP-${sep.number} (${sep.title}) — `
                 + "add an explicit disposition to deps-waivers.json watchedStandards.seps",
+            );
+        } else if (tracked.status !== sep.status) {
+            violations.push(
+                `SEP-${sep.number} (${sep.title}): tracked status '${tracked.status}' differs from upstream '${sep.status}' — `
+                + "review SEP diff and update status + verifiedAt in deps-waivers.json watchedStandards.seps",
             );
         }
     }
@@ -348,10 +409,10 @@ const ghApiJson = async (endpoint) => {
     return JSON.parse(stdout);
 };
 
-const queryUpstreamStandards = async (watchedStandards) => {
+export const queryUpstreamStandards = async (watchedStandards, ghApi = ghApiJson) => {
     const upstreamOrgRepos = {};
     for (const orgWatch of watchedStandards.orgs ?? []) {
-        const repos = await ghApiJson(`orgs/${orgWatch.org}/repos?per_page=100`);
+        const repos = await ghApi(`orgs/${orgWatch.org}/repos?per_page=100`);
         upstreamOrgRepos[`${orgWatch.org}/${orgWatch.repoPrefix}`] = repos
             .filter((r) => !r.archived && typeof r.name === "string" && r.name.startsWith(orgWatch.repoPrefix))
             .map((r) => r.full_name)
@@ -362,26 +423,40 @@ const queryUpstreamStandards = async (watchedStandards) => {
     for (const entry of watchedStandards.repos ?? []) {
         if (entry.track === "branch") {
             if (isNonEmptyString(entry.path)) {
-                const commits = await ghApiJson(`repos/${entry.repo}/commits?sha=${encodeURIComponent(entry.ref)}&path=${encodeURIComponent(entry.path)}&per_page=1`);
+                const commits = await ghApi(`repos/${entry.repo}/commits?sha=${encodeURIComponent(entry.ref)}&path=${encodeURIComponent(entry.path)}&per_page=1`);
                 upstreamPins[entry.id] = commits[0]?.sha ?? "";
             } else {
-                const commit = await ghApiJson(`repos/${entry.repo}/commits/${encodeURIComponent(entry.ref)}`);
+                const commit = await ghApi(`repos/${entry.repo}/commits/${encodeURIComponent(entry.ref)}`);
                 upstreamPins[entry.id] = commit?.sha ?? "";
             }
         } else if (entry.track === "tagPrefix") {
-            const releases = await ghApiJson(`repos/${entry.repo}/releases?per_page=50`);
-            const match = releases.find((r) => typeof r.tag_name === "string" && r.tag_name.startsWith(entry.tagPrefix));
-            upstreamPins[entry.id] = match?.tag_name ?? "";
+            const releases = await ghApi(`repos/${entry.repo}/releases?per_page=50`);
+            const match = Array.isArray(releases)
+                ? releases.find((r) => typeof r?.tag_name === "string" && r.tag_name.startsWith(entry.tagPrefix))
+                : undefined;
+            if (isNonEmptyString(match?.tag_name)) {
+                upstreamPins[entry.id] = match.tag_name;
+            } else {
+                const encodedPrefix = entry.tagPrefix.split("/").map(encodeURIComponent).join("/");
+                const refs = await ghApi(`repos/${entry.repo}/git/matching-refs/tags/${encodedPrefix}`);
+                const tagNames = Array.isArray(refs)
+                    ? refs
+                        .map((r) => (typeof r?.ref === "string" && r.ref.startsWith("refs/tags/") ? r.ref.slice("refs/tags/".length) : ""))
+                        .filter((t) => t.length > 0)
+                    : [];
+                upstreamPins[entry.id] = selectLatestMatchingTag(tagNames, entry.tagPrefix);
+            }
         }
     }
 
+    const trackedSepNumbers = new Set((watchedStandards.seps ?? []).map((entry) => entry.number));
     const sepByNumber = new Map();
     const tracker = watchedStandards.sepTracker;
     if (isRecord(tracker)) {
         for (const label of tracker.labels ?? []) {
-            const issues = await ghApiJson(`repos/${tracker.repo}/issues?labels=SEP,${encodeURIComponent(label)}&state=all&per_page=100`);
+            const issues = await ghApi(`repos/${tracker.repo}/issues?labels=SEP,${encodeURIComponent(label)}&state=all&per_page=100`);
             for (const issue of issues) {
-                if (typeof issue.number !== "number" || issue.number < tracker.minNumber) continue;
+                if (typeof issue.number !== "number" || (issue.number < tracker.minNumber && !trackedSepNumbers.has(issue.number))) continue;
                 const existing = sepByNumber.get(issue.number);
                 if (!existing || label === "final") {
                     sepByNumber.set(issue.number, {
