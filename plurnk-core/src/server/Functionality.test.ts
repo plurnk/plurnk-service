@@ -1229,13 +1229,33 @@ test("{§client-collection-browsing} {§functionality-model-projection} Function
 
 test("{§functionality-model-projection} {§parse-recovery} FunctionalityManager normalizes writable origin scopes on non-list calls and inspects named aliases paired with list-query keys", async () => {
     const recorded: Array<{ family: string; verb: string; params: Record<string, unknown> }> = [];
+    const envScopeProp = { type: "string", enum: ["session", "workspace"] };
     const scopedEnvSchemas = {
         ...inputSchemas,
+        add: {
+            type: "object",
+            additionalProperties: false,
+            required: ["alias", "value"],
+            properties: {
+                alias: { type: "string" },
+                value: { type: "string" },
+                scope: envScopeProp,
+            },
+        },
+        remove: {
+            type: "object",
+            additionalProperties: false,
+            required: ["alias"],
+            properties: {
+                alias: { type: "string" },
+                scope: envScopeProp,
+            },
+        },
         list: {
             type: "object",
             additionalProperties: false,
             properties: {
-                scope: { type: "string", enum: ["session", "workspace"] },
+                scope: envScopeProp,
                 query: { type: "string" },
                 state: { type: "string" },
                 origin: { type: "string" },
@@ -2708,7 +2728,7 @@ test("{§functionality-coordinator} {§functionality-adapter} {§functionality-m
     );
     assert.deepEqual([...(await coord.enabledSessionAliases("skills", 1, 10))], ["svc-optin"]);
 
-    // Host-disabled remains non-selectable at session scope (`409 alias-disabled-above`)
+    // Host-disabled remains non-selectable at session scope (`403 alias-disabled`)
     await assert.rejects(
         () =>
             Promise.resolve(
@@ -2717,7 +2737,11 @@ test("{§functionality-coordinator} {§functionality-adapter} {§functionality-m
                     { scope: "session", workspaceId: 1, sessionId: 10, isAdmin: true },
                 ),
             ),
-        (err: unknown) => err instanceof OperationFailureError && err.result.status === 409,
+        (err: unknown) =>
+            err instanceof OperationFailureError &&
+            err.result.status === 403 &&
+            err.result.problem !== undefined &&
+            err.result.problem.type.endsWith("/alias-disabled"),
     );
 
     // `session.skills.remove` deletes the session override and restores the defining `service` origin & `opt-in` posture

@@ -248,11 +248,19 @@ const makeContext = (opts: {
 };
 
 describe("Plurnk scheme core representation", () => {
-    test("{§tools-resource-materialization} {§scheme-address}: only plurnk:/// registers resolveCoreRepresentation while mcp:/// stays entry-backed", () => {
+    test("{§tools-resource-materialization} {§scheme-address}: plurnk:/// and mcp:/// register resolveCoreRepresentation for referenceVisibility while session JSON stays plurnk:///-only", async () => {
         const plurnk = new Plurnk("plurnk");
         const mcp = new Plurnk("mcp");
         assert.equal(coreRepresentationProvider(plurnk), plurnk);
-        assert.equal(coreRepresentationProvider(mcp), null);
+        assert.equal(coreRepresentationProvider(mcp), mcp);
+
+        const mcpStatus = await mcp.resolveCoreRepresentation!(
+            parsePath("mcp:///status.json"),
+            makeContext({ sessionId: 2 }),
+        );
+        assert.ok(mcpStatus !== null && "result" in mcpStatus);
+        assert.equal(mcpStatus.result.status, 404);
+        assert.equal(mcpStatus.result.problem?.type, "https://problems.plurnk.xyz/scheme/mcp/entry-not-found");
     });
 
     test("{§tools-resource-materialization} {§application-session-observation}: plurnk:///status.json and plurnk:///recent.json resolve bound session projections and refuse unaddressed client reads with 404 session-unaddressed", async () => {

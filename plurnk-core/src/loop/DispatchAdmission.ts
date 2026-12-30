@@ -448,6 +448,8 @@ export default class DispatchAdmission {
         if (selection === null) return null;
         const item = selection.get(targetServer);
         if (item === undefined || item.enabled) return null;
+        const isResident = this.#executors()?.availableRuntimes(ctx.workspaceId).includes(targetServer) === true;
+        if (!isResident && item.posture !== "opt-in") return null;
         const unlocked = item.posture === "opt-in" || item.disabledBy === "persona" || item.disabledBy === "model";
         return Results.failure(
             "functionality",

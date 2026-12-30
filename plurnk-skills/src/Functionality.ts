@@ -180,8 +180,15 @@ export const loadHostLocalSkillTrees = async (
     env: NodeJS.ProcessEnv = process.env,
     options: { readonly strict?: boolean } = {},
 ): Promise<ReadonlyMap<string, HostLocalSkillTree>> => {
-    const settings = environment(env);
-    const configured = serviceSkills(env);
+    let settings: ReturnType<typeof environment>;
+    let configured: ReadonlyMap<string, SkillDefinition>;
+    try {
+        settings = environment(env);
+        configured = serviceSkills(env);
+    } catch (cause) {
+        if (options.strict === true) throw cause;
+        return new Map();
+    }
     const home = env.HOME ?? "";
     const localReader = new SkillSource(() => ({}), () => env);
     const trees = new Map<string, HostLocalSkillTree>();
