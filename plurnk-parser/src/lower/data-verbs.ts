@@ -201,7 +201,7 @@ export const buildEdit = (
     ctx: LoweringContext,
     args: readonly unknown[],
     defaultWholeFileRange = false,
-): EditStatement | EditStatement[] => {
+): PlurnkStatement | PlurnkStatement[] => {
     const pos = ctx.position();
     const defaultAside = ctx.defaultAside();
     const { tier } = ctx;
@@ -211,7 +211,7 @@ export const buildEdit = (
         if (first.length === 0) {
             throw new PlurnkParseError(pos.line, pos.column, "parser", "edit requires a target.", "error", recovery);
         }
-        const statements: EditStatement[] = [];
+        const statements: PlurnkStatement[] = [];
         for (const entry of first) {
             const sub = buildEdit(ctx, [entry], defaultWholeFileRange);
             if (Array.isArray(sub)) statements.push(...sub);
@@ -383,6 +383,27 @@ export const buildEdit = (
     const body = rawBody === undefined || rawBody === null || rawBody === ""
         ? null
         : ctx.coerceBodyString(rawBody);
+    const isWholeLineMarker = explicitLineMarker === null
+        || (explicitLineMarker.marks.length === 2 && explicitLineMarker.marks[0] === 1 && explicitLineMarker.marks[1] === -1);
+    if (
+        tier === "model"
+        && targets.length === 1
+        && targets[0].kind === "url"
+        && targets[0].scheme === "note"
+        && !/^\/\d+\/\d+\/\d+\/?$/u.test(targets[0].pathname ?? "")
+        && matcher === null
+        && isWholeLineMarker
+        && body !== null
+    ) {
+        return [ctx.emitStatement({
+            op: "note",
+            aside,
+            target: null,
+            lineMarker: null,
+            body,
+            position: pos,
+        })];
+    }
     return targets.map((target) => ctx.emitStatement({
         op: "edit",
         aside,
