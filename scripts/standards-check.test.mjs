@@ -6,7 +6,9 @@ import {
     collectDeclaredSpecTags,
     evaluateStandardsDrift,
     evaluateStandardsLocal,
+    queryUpstreamStandards,
     renderStandardsMarkdown,
+    selectLatestMatchingTag,
 } from "./standards-check.mjs";
 
 const rootDir = path.join(import.meta.dirname, "..");
@@ -231,6 +233,118 @@ test("{§standards-watcher} evaluateStandardsDrift flags unclassified ext-* repo
     assert.ok(drifted.some((v) => v.includes("ext-events") && v.includes("ffffffff")));
     assert.ok(drifted.some((v) => v.includes("acp-v2") && v.includes("schema-v2.0.0-beta.9")));
     assert.ok(drifted.some((v) => v.includes("SEP-3999")));
+});
+
+test("{§standards-watcher} tagPrefix falls back to git/matching-refs/tags, fails hard on empty matches, and detects accepted -> final promotions on tracked SEPs including below minNumber (#1855)", async () => {
+    assert.equal(
+        selectLatestMatchingTag(
+            [
+                "schema-v2.0.0-alpha.2",
+                "schema-v2.0.0-alpha.10",
+                "schema-v2.0.0-beta.9",
+                "schema-v2.0.0-beta.10",
+            ],
+            "schema-v2.",
+        ),
+        "schema-v2.0.0-beta.10",
+    );
+    assert.equal(
+        selectLatestMatchingTag(["schema-v2.0.0-beta.10", "schema-v2.0.0"], "schema-v2."),
+        "schema-v2.0.0",
+    );
+    assert.equal(
+        selectLatestMatchingTag(["draft-02", "draft-09", "draft-10"], "draft-"),
+        "draft-10",
+    );
+    assert.equal(selectLatestMatchingTag(["v1.0.0"], "schema-v2."), "");
+
+    const policy = makePolicy({
+        repos: [
+            {
+                id: "tags-only",
+                family: "ACP",
+                name: "Tags Without Releases",
+                repo: "example/tags-only",
+                track: "tagPrefix",
+                tagPrefix: "schema-v2.",
+                pinned: "schema-v2.0.0-beta.9",
+                disposition: "implementing",
+                issue: "https://repo.possumtech.com/plurnk/plurnk-service/issues/1786",
+                verifiedAt: "2026-12-17",
+                budgetDays: 14,
+            },
+            {
+                id: "missing-tags",
+                family: "ACP",
+                name: "No Matching Tags",
+                repo: "example/missing-tags",
+                track: "tagPrefix",
+                tagPrefix: "schema-v3.",
+                pinned: "schema-v3.0.0",
+                disposition: "implementing",
+                issue: "https://repo.possumtech.com/plurnk/plurnk-service/issues/1786",
+                verifiedAt: "2026-12-17",
+                budgetDays: 14,
+            },
+        ],
+        seps: [
+            {
+                number: 646,
+                title: "Enterprise-Managed Authorization Profile for MCP",
+                status: "accepted",
+                disposition: "adopted",
+                specTags: ["mcp-tasks"],
+                testWitness: "plurnk-mcp/src/McpServerModule.test.ts",
+                verifiedAt: "2026-12-17",
+                budgetDays: 14,
+            },
+            {
+                number: 2792,
+                title: "Per-Request User Language Preference",
+                status: "accepted",
+                disposition: "implementing",
+                issue: "https://repo.possumtech.com/plurnk/plurnk-service/issues/1786",
+                verifiedAt: "2026-12-17",
+                budgetDays: 14,
+            },
+        ],
+    });
+
+    const queried = await queryUpstreamStandards(policy.watchedStandards, async (endpoint) => {
+        if (endpoint.startsWith("orgs/")) return [];
+        if (endpoint === "repos/example/tags-only/releases?per_page=50") return [];
+        if (endpoint === "repos/example/tags-only/git/matching-refs/tags/schema-v2.") {
+            return [
+                { ref: "refs/tags/schema-v2.0.0-alpha.2" },
+                { ref: "refs/tags/schema-v2.0.0-alpha.10" },
+                { ref: "refs/tags/schema-v2.0.0-beta.9" },
+            ];
+        }
+        if (endpoint === "repos/example/missing-tags/releases?per_page=50") return [];
+        if (endpoint === "repos/example/missing-tags/git/matching-refs/tags/schema-v3.") return [];
+        if (endpoint.includes("labels=SEP,final")) {
+            return [
+                { number: 646, title: "Enterprise-Managed Authorization Profile for MCP" },
+                { number: 985, title: "Unclassified Below minNumber" },
+                { number: 2792, title: "Per-Request User Language Preference" },
+            ];
+        }
+        if (endpoint.includes("labels=SEP,accepted")) return [];
+        throw new Error(`unexpected endpoint: ${endpoint}`);
+    });
+
+    assert.equal(queried.upstreamPins["tags-only"], "schema-v2.0.0-beta.9");
+    assert.equal(queried.upstreamPins["missing-tags"], "");
+
+    const violations = evaluateStandardsDrift({
+        watchedStandards: policy.watchedStandards,
+        ...queried,
+    });
+    assert.equal(violations.length, 3);
+    assert.ok(violations.some((v) => v.includes("missing-tags") && v.includes("no matching release or Git tag")));
+    assert.ok(violations.some((v) => v.includes("SEP-646") && v.includes("'accepted' differs from upstream 'final'")));
+    assert.ok(violations.some((v) => v.includes("SEP-2792") && v.includes("'accepted' differs from upstream 'final'")));
+    assert.ok(!violations.some((v) => v.includes("SEP-985")));
 });
 
 test("{§standards-watcher} committed deps-waivers.json and STANDARDS.md stay valid and synchronized", async () => {

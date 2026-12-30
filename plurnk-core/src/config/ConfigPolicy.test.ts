@@ -41,8 +41,10 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
         "PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_FILE",
         "PLURNK_PROVIDERS_PUBLIC_ONLY",
         "PLURNK_PROVIDERS_HTTPS_ONLY",
+        "PLURNK_PROVIDERS_HOSTS",
         "PLURNK_PROVIDERS_PUBLIC_ONLY_fast",
         "PLURNK_PROVIDERS_HTTPS_ONLY_fast",
+        "PLURNK_PROVIDERS_HOSTS_fast",
         "PLURNK_SERVICE_EXEC_ENV_INHERIT",
         "PLURNK_SERVICE_EXEC_ENV_INCLUDE",
         "PLURNK_SERVICE_EXEC_ENV_EXCLUDE",
@@ -75,11 +77,17 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
     ];
     for (const key of confinement) {
         assert.deepEqual(ConfigPolicy.classifyHostOnly(key), { kind: "confinement" }, key);
-        const decision = ConfigPolicy.checkEditable(key, "service", wideOpen);
-        assert.equal(decision.ok, false, key);
-        if (!decision.ok) {
-            assert.equal(decision.status, 403);
-            assert.equal(decision.code, "config-host-only");
+        assert.equal(ConfigPolicy.isWorkspaceKey(key, wideOpen), false, `${key} is never a workspace key`);
+        for (const scope of ["service", "workspace"] as const) {
+            const decision = ConfigPolicy.checkEditable(key, scope, wideOpen);
+            assert.equal(decision.ok, false, `${key} at ${scope}`);
+            if (!decision.ok) {
+                assert.equal(decision.status, 403);
+                assert.equal(decision.code, "config-host-only");
+                assert.equal(decision.extensions?.reason, "confinement");
+            }
+            const cliDecision = ConfigPolicy.checkEditable(key, scope, wideOpen, { enforceAllowlist: false });
+            assert.equal(cliDecision.ok, false, `${key} at ${scope} even without allowlist`);
         }
     }
 
@@ -110,6 +118,20 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
     assert.equal(ConfigPolicy.classifyHostOnly("PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_ENV"), null);
     assert.equal(ConfigPolicy.checkEditable("PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_ENV", "service", wideOpen).ok, true);
     assert.equal(ConfigPolicy.checkEditable("PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_ENV", "workspace", wideOpen).ok, true);
+
+    // Even under default PLURNK_PROVIDERS_* allowlisting, PLURNK_PROVIDERS_HOSTS and PLURNK_PROVIDERS_HOSTS_<alias> remain host-only (#1852).
+    const providersAllowlist: NodeJS.ProcessEnv = { PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_PROVIDERS_*" };
+    for (const hostKey of ["PLURNK_PROVIDERS_HOSTS", "PLURNK_PROVIDERS_HOSTS_fast", "PLURNK_PROVIDERS_HOSTS_local"]) {
+        for (const scope of ["service", "workspace", "session"] as const) {
+            assert.throws(
+                () => ConfigPolicy.assertEditable(hostKey, scope, providersAllowlist),
+                (err: unknown) => err instanceof OperationFailureError
+                    && err.result.status === 403
+                    && err.result.problem?.type === "https://problems.plurnk.xyz/daemon/config/config-host-only",
+                `${hostKey} rejected at ${scope}`,
+            );
+        }
+    }
 });
 
 test("{§operator-config-precedence} fail-safe allowlist parses none/empty closed and matches exact, prefix globs, and credentials", () => {

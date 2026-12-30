@@ -476,6 +476,37 @@ test("{§acp-action-binding} {§client-schedule-command} parseFamilyCommand('sch
             ephemeral: true,
         },
     );
+    assert.deepEqual(
+        parseFamilyCommand("schedule", ["add", "draft-job", "--posture", "opt-in", "--once", "--title", "Draft"]).params,
+        {
+            alias: "draft-job",
+            rule: "once",
+            title: "Draft",
+            posture: "opt-in",
+        },
+    );
+    assert.deepEqual(
+        parseFamilyCommand("schedule", ["disable", "--posture=opt-in", "draft-job"]).params,
+        {
+            alias: "draft-job",
+            posture: "opt-in",
+        },
+    );
+    assert.deepEqual(
+        parseFamilyCommand("schedule", ["disable", "--posture", "disabled", "draft-job"]).params,
+        {
+            alias: "draft-job",
+            posture: "disabled",
+        },
+    );
+    assertUsageError(
+        () => parseFamilyCommand("schedule", ["add", "bad", "--opt-in", "--posture", "active", "--title", "X"]),
+        /Cannot combine --opt-in and --active/u,
+    );
+    assertUsageError(
+        () => parseFamilyCommand("schedule", ["disable", "--opt-in", "--posture", "disabled", "draft-job"]),
+        /Cannot combine --opt-in and --posture disabled/u,
+    );
     const ephemeralInspect = formatScheduleInspect({
         alias: "chore",
         state: "active",

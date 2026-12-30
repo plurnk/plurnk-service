@@ -53,10 +53,10 @@ options:
   --offset <n>                             Skip the first <n> matching models.
   --limit <1..100>                         Maximum models per page.
 `,
-    mcp: `usage: {{CMD}} [--scope workspace|service] [subcommand] [options]
+    mcp: `usage: {{CMD}} [--scope session|workspace|service] [subcommand] [options]
 
 subcommands:
-  list [query] [--state <s>] [--origin <o>] [--offset <n>] [--limit <n>]
+  list [query] [--state <s>] [--posture opt-in] [--origin <o>] [--offset <n>] [--limit <n>]
                                            List configured MCP servers (default).
   discover [query] [--cursor <c>] [--limit <n>]
                                            Browse or search the MCP Registry.
@@ -70,9 +70,12 @@ subcommands:
     --client-id <id> --client-secret <secret|\${VAR}> [--client-metadata-url <url>] [--redirect-url <url>]
     --secret <KEY=VALUE>                   Stage encrypted per-server secret(s) (repeatable).
     --skill <name[@sha256]> | --skills <csv|json> | --no-skills
+    --opt-in | --active | --posture <active|opt-in>
+                                           Set definition posture (workspace or service scope).
   replace <alias> ...                      Update an existing MCP server definition using any add option.
-  enable <alias> | disable <alias>         Enable or disable an MCP server in the selected scope.
-  remove <alias>                           Remove a persisted MCP server definition.
+  enable <alias> | disable [--opt-in|--posture <disabled|opt-in>] <alias> | opt-in <alias>
+                                           Enable, disable, or mark an MCP server opt-in in the selected scope.
+  remove <alias>                           Remove a persisted MCP server definition (or session override).
   secrets [list [alias] | set <alias> <KEY=VALUE...> | unset <alias> [KEY...]]
                                            Inspect or manage encrypted MCP server secret keys.
   skills <alias> [skill] [--include-files] [--verify]
@@ -81,23 +84,25 @@ subcommands:
                                            Query MCP argument completions.
   oauth <alias> [callback-url]             Run interactive OAuth 2.1 PKCE sign-in for an HTTP MCP server.
 `,
-    skills: `usage: {{CMD}} [--scope workspace|service] [subcommand] [options]
+    skills: `usage: {{CMD}} [--scope session|workspace|service] [subcommand] [options]
 
 subcommands:
-  list [query] [--state <s>] [--origin <o>] [--offset <n>] [--limit <n>]
+  list [query] [--state <s>] [--posture opt-in] [--origin <o>] [--offset <n>] [--limit <n>]
                                            List configured Agent Skills (default).
   discover <source> [--query <q>] [--cursor <c>] [--limit <n>]
                                            Preview skills from a directory, Git URL, archive, or <server>:///skills.
-  add <name> <source> [--ref <git-ref>]    Install or register an Agent Skill.
-  replace <name> <source> [--ref <git-ref>]
+  add <name> <source> [--ref <git-ref>] [--opt-in|--active|--posture <active|opt-in>]
+                                           Install or register an Agent Skill.
+  replace <name> <source> [--ref <git-ref>] [--opt-in|--active|--posture <active|opt-in>]
                                            Replace an existing Agent Skill definition.
-  enable <name> | disable <name>           Enable or disable a skill in the selected scope.
-  remove <name>                            Remove a skill definition.
+  enable <name> | disable [--opt-in|--posture <disabled|opt-in>] <name> | opt-in <name>
+                                           Enable, disable, or mark a skill opt-in in the selected scope.
+  remove <name>                            Remove a skill definition (or session override).
 `,
     personas: `usage: {{CMD}} [--scope workspace|service] [subcommand] [options]
 
 subcommands:
-  list [query] [--state <s>] [--origin <o>] [--offset <n>] [--limit <n>]
+  list [query] [--state <s>] [--posture opt-in] [--origin <o>] [--offset <n>] [--limit <n>]
                                            List configured persona roles (default).
   discover [source] [--query <q>] [--cursor <c>] [--limit <n>]
                                            Inspect PERSONA.md files or directories.
@@ -109,11 +114,16 @@ subcommands:
     --model <selector>                     Default model alias or provider/model route.
     --effort <level>                       Default reasoning effort level.
     --scopes <csv|json>                    Capability ceiling ("" or "[]" for zero-I/O; 'none' clears on replace).
+    --skills <csv|json>                    Skill selector list (*, <alias>, !<alias>; 'none' clears on replace).
+    --mcp <csv|json>                       MCP server selector list (*, <alias>, !<alias>; 'none' clears on replace).
     --visibility <workspace|actor>         Session isolation visibility ('none' clears on replace).
     --output-schema <json|@file>           JSON Schema 2020-12 deliverable contract ('none' clears on replace).
     --metadata <json>                      Extension metadata JSON object ('none' clears on replace).
+    --opt-in | --active | --posture <active|opt-in>
+                                           Set definition posture.
   replace <name> [options]                 Update an existing persona role.
-  enable <name> | disable <name>           Enable or disable a persona role.
+  enable <name> | disable [--opt-in|--posture <disabled|opt-in>] <name> | opt-in <name>
+                                           Enable, disable, or mark a persona role opt-in.
   remove <name>                            Remove a persona definition.
 `,
     members: `usage: {{CMD}} [subcommand] [options]
@@ -129,14 +139,17 @@ subcommands:
     env: `usage: {{CMD}} [--scope session|workspace|service] [subcommand] [options]
 
 subcommands:
-  list [query] [--state <s>] [--origin <o>] [--offset <n>] [--limit <n>]
+  list [query] [--state <s>] [--posture opt-in] [--origin <o>] [--offset <n>] [--limit <n>]
                                            List environment variables in the selected scope (default: session).
   discover [query] [--source <pkg>] [--cursor <c>] [--limit <n>]
                                            Discover declared .env.defaults and .env.example variables.
-  set <NAME>=<value> | add <NAME> <value>  Set or add an environment variable.
-  replace <NAME> <value>                   Update an existing environment variable.
+  set <NAME>=<value> | add <NAME> <value> [--opt-in|--active|--posture <active|opt-in>]
+                                           Set or add an environment variable.
+  replace <NAME> <value> [--opt-in|--active|--posture <active|opt-in>]
+                                           Update an existing environment variable.
   unset <NAME> | remove <NAME>             Remove an environment variable.
-  enable <NAME> | disable <NAME>           Enable or disable an environment variable.
+  enable <NAME> | disable [--opt-in|--posture <disabled|opt-in>] <NAME> | opt-in <NAME>
+                                           Enable, disable, or mark an environment variable opt-in.
   import <path>                            Import KEY=VALUE entries from a local dotenv file (CLI/Term).
 `,
     config: `usage: {{CMD}} [--scope session|workspace|service] [list|get|set|unset] [options]
@@ -337,22 +350,30 @@ Cancel the active loop and any pending gates on the bound session.
 
 Exit the interactive terminal session cleanly.
 `,
-    daemon: `usage: plurnk daemon <start|stop|restart|status|logs|enable|disable|config> [options]
+    daemon: `usage: plurnk daemon <start|stop|restart|reload|status|config|backup|host-cache|usage|share|requiem|migrate|update> [options]
 
 subcommands:
   start [--foreground]                     Start the local plurnk-service daemon.
-  stop | restart | status                  Stop, restart, or inspect the local daemon process.
-  logs [--lines <n>] [--follow]            Inspect local daemon logs.
-  enable | disable                         Enable or disable the user service supervisor unit.
-  config [show|check|defaults|set|unset|edit]
-                                           Inspect or edit local daemon .env configuration.
+  stop | restart | reload | status         Stop, restart, reload configuration in, or inspect the local daemon.
+  config [show|edit|defaults|check|set|unset] [--json]
+                                           Inspect or edit local daemon configuration.
+  backup [<source.db>] <dest.db> [--force] [--json]
+                                           Write a restorable WAL-consistent online SQLite backup snapshot.
+  host-cache [--json]                      Prebuild or validate the shared read-only host resource cache offline.
+  usage [--days=<n>] [--workspace=<name>] [--tz=<iana>] [--json]
+                                           Summarize token and cost accounting across workspaces and models.
+  share [<file.db>] [<dest>] [--format=digest|atif] [--requiem]
+                                           Export a consistent forensic digest or ATIF-v1.7 trajectory.
+  requiem <file.db> <folder>               Add a model-driven forensic interview to an existing digest folder.
+  migrate                                  Apply pending database schema migrations in place.
+  update                                   Refresh the cached model catalog and print upgrade instructions.
 `,
-    render: `usage: plurnk render [--width <columns>] [--color <auto|always|never>] [--theme <auto|dark|light>]
+    render: `usage: plurnk render [--width <columns>] [--color <auto|always|never>] [--theme <auto|dark|light>] [--mermaid-timeout-ms <n>]
 
 Render CommonMark/GFM Markdown, tables, LaTeX math, and Mermaid diagrams from stdin to stdout
 without contacting a daemon (plain Unicode when piped unless --color=always).
 `,
-    web: `usage: plurnk web [--open | --app | --print-url] [--workspace <name>] [--session <name>]
+    web: `usage: plurnk web [--app] [--app-id <id>] [--print-url] [--workspace <name>] [--session <name>]
 
 Open or print the Plurnk Web UI URL served by the connected daemon (--app launches a standalone browser window).
 `,

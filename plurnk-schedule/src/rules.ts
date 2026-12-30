@@ -42,6 +42,16 @@ const DOW_NAMES: Readonly<Record<string, number>> = {
     SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6,
 };
 const ICAL_DAYS = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"] as const;
+const CRON_MACROS: Readonly<Record<string, string>> = {
+    "@hourly": "0 * * * *",
+    "@daily": "0 0 * * *",
+    "@midnight": "0 0 * * *",
+    "@weekly": "0 0 * * 0",
+    "@monthly": "0 0 1 * *",
+    "@yearly": "0 0 1 1 *",
+    "@annually": "0 0 1 1 *",
+};
+const MAX_DAYS_BY_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
 
 export type ScheduleRuleCode = "rule-invalid" | "zone-unknown";
 
@@ -56,12 +66,14 @@ export class ScheduleRuleError extends Error {
 }
 
 export interface ParsedRule {
-    // The canonical text as stored: `DTSTART;TZID=<zone>:<local>` or `DTSTART[;TZID=<zone>];VALUE=DATE:<ymd>`, `RRULE:<parts>`, any date lists.
+    // The canonical text as stored: `DTSTART;TZID=<zone>:<local>` or `DTSTART[;TZID=<zone>];VALUE=DATE:<ymd>`, `RRULE:<parts>` (or canonical 5-field cron when DOM ∪ DOW union applies), any date lists.
     readonly text: string;
     readonly zone: string;
     readonly allDay: boolean;
     readonly rule: RRuleTemporal;
 }
+
+const UNION_RULES = new WeakMap<ParsedRule, readonly [RRuleTemporal, RRuleTemporal]>();
 
 type DtstartSpec =
     | { readonly kind: "date"; readonly tzid: string | undefined; readonly date: string }
@@ -72,9 +84,18 @@ interface PropertyParameters {
     readonly valueType: "DATE" | "DATE-TIME" | undefined;
 }
 
+type RecurrenceSpec =
+    | { readonly kind: "rrule"; readonly rrule: string }
+    | {
+        readonly kind: "cron-union";
+        readonly canonicalCron: string;
+        readonly domRrule: string;
+        readonly dowRrule: string;
+    };
+
 interface RuleLines {
     readonly dtstart: DtstartSpec | null;
-    readonly rrule: string | null;
+    readonly recurrence: RecurrenceSpec | null;
     readonly dateLists: readonly string[];
 }
 
@@ -244,20 +265,19 @@ const parseCronField = (
     return [...values].toSorted((a, b) => a - b);
 };
 
-const cronToRrule = (line: string): string | null => {
-    const fields = line.split(/\s+/u);
-    if (fields.length !== 5) return null;
-    const minField = fields[0];
-    const hourField = fields[1];
-    const domField = fields[2];
-    const monthField = fields[3];
-    const dowField = fields[4];
-    const minutes = parseCronField(minField, 0, 59);
-    const hours = parseCronField(hourField, 0, 23);
-    const doms = parseCronField(domField, 1, 31);
-    const months = parseCronField(monthField, 1, 12, MONTH_NAMES);
-    const dows = parseCronField(dowField, 0, 7, DOW_NAMES, true);
+const hasSatisfiableMonthDay = (
+    months: readonly number[] | null,
+    doms: readonly number[] | null,
+): boolean =>
+    months === null || doms === null || doms.some((d) => months.some((m) => d <= MAX_DAYS_BY_MONTH[m]));
 
+const buildSingleCronRrule = (
+    minutes: readonly number[] | null,
+    hours: readonly number[] | null,
+    doms: readonly number[] | null,
+    months: readonly number[] | null,
+    dows: readonly number[] | null,
+): string => {
     const freq =
         minutes === null
             ? "MINUTELY"
@@ -283,11 +303,56 @@ const cronToRrule = (line: string): string | null => {
     return parts.join(";");
 };
 
+const lowerCronLine = (line: string): RecurrenceSpec | null => {
+    const expanded = CRON_MACROS[line.toLowerCase()] ?? line;
+    const fields = expanded.split(/\s+/u);
+    if (fields.length !== 5) return null;
+    const minField = fields[0];
+    const hourField = fields[1];
+    const domField = fields[2];
+    const monthField = fields[3];
+    const dowField = fields[4];
+    const minutes = parseCronField(minField, 0, 59);
+    const hours = parseCronField(hourField, 0, 23);
+    const doms = parseCronField(domField, 1, 31);
+    const months = parseCronField(monthField, 1, 12, MONTH_NAMES);
+    const dows = parseCronField(dowField, 0, 7, DOW_NAMES, true);
+
+    // {§schedule-rule} — POSIX IEEE Std 1003.1 crontab(5): when both Day-of-Month (field 3) and
+    // Day-of-Week (field 5) are restricted (neither is `*`), match when EITHER field matches (`DOM ∪ DOW`).
+    if (domField !== "*" && dowField !== "*") {
+        if (doms === null || dows === null) {
+            return { kind: "rrule", rrule: buildSingleCronRrule(minutes, hours, null, months, null) };
+        }
+        if (!hasSatisfiableMonthDay(months, doms)) {
+            return { kind: "rrule", rrule: buildSingleCronRrule(minutes, hours, null, months, dows) };
+        }
+        const canonicalCron = [
+            minutes !== null ? minutes.join(",") : "*",
+            hours !== null ? hours.join(",") : "*",
+            doms.join(","),
+            months !== null ? months.join(",") : "*",
+            dows.join(","),
+        ].join(" ");
+        return {
+            kind: "cron-union",
+            canonicalCron,
+            domRrule: buildSingleCronRrule(minutes, hours, doms, months, null),
+            dowRrule: buildSingleCronRrule(minutes, hours, null, months, dows),
+        };
+    }
+
+    if (!hasSatisfiableMonthDay(months, doms)) {
+        throw invalid("cron month and day-of-month combination can never occur");
+    }
+    return { kind: "rrule", rrule: buildSingleCronRrule(minutes, hours, doms, months, dows) };
+};
+
 // The rule's lines, checked by name: the library drops unknown RRULE parts and extra RRULE lines
 // silently, and the DTSTART form decides how the zone applies.
 const readLines = (text: string): RuleLines => {
     let dtstart: DtstartSpec | null = null;
-    let rrule: string | null = null;
+    let recurrence: RecurrenceSpec | null = null;
     const dateLists: string[] = [];
     for (const line of text.split(/\r?\n/u).map((raw) => raw.trim()).filter((raw) => raw.length > 0)) {
         const start = DTSTART_LINE.exec(line);
@@ -303,21 +368,21 @@ const readLines = (text: string): RuleLines => {
         }
         const match = RRULE.exec(line);
         if (match !== null) {
-            if (rrule !== null) throw invalid("it carries more than one RRULE");
+            if (recurrence !== null) throw invalid("it carries more than one RRULE");
             const unknown = match[1].split(";").map((part) => part.split("=")[0]).filter((name) => !RRULE_PARTS.has(name));
             if (unknown.length > 0) throw invalid(`RRULE has no part named ${unknown.join(", ")}`);
-            rrule = match[1]!;
+            recurrence = { kind: "rrule", rrule: match[1] };
             continue;
         }
-        const cronRrule = cronToRrule(line);
-        if (cronRrule === null) {
+        const cronRecurrence = lowerCronLine(line);
+        if (cronRecurrence === null) {
             throw invalid(`the line '${line}' is neither DTSTART, RRULE, a 5-field cron expression, EXDATE nor RDATE`);
         }
-        if (rrule !== null) throw invalid("it carries more than one RRULE");
-        rrule = cronRrule;
+        if (recurrence !== null) throw invalid("it carries more than one RRULE");
+        recurrence = cronRecurrence;
     }
-    if (rrule === null && dtstart === null) throw invalid("it has no RRULE line");
-    return { dtstart, rrule, dateLists };
+    if (recurrence === null && dtstart === null) throw invalid("it has no RRULE line");
+    return { dtstart, recurrence, dateLists };
 };
 
 const formatDtstartLine = (dtstart: DtstartSpec, fallbackZone: string): string => {
@@ -388,20 +453,57 @@ const fromRule = (
     };
 };
 
+const fromUnionRules = (
+    domRule: RRuleTemporal,
+    dowRule: RRuleTemporal,
+    canonicalCron: string,
+): ParsedRule => {
+    assertValidAllDayRule(domRule);
+    assertValidAllDayRule(dowRule);
+    const options = domRule.options();
+    const resolvedZone = options.tzid;
+    if (resolvedZone === undefined) throw new Error("the recurrence library resolved a rule without a zone");
+    const text = domRule
+        .toString()
+        .split(/\r?\n/u)
+        .map((line) => (line.startsWith("RRULE:") ? canonicalCron : line))
+        .join("\n");
+    const parsed: ParsedRule = {
+        text,
+        zone: resolvedZone,
+        allDay: false,
+        rule: domRule,
+    };
+    UNION_RULES.set(parsed, [domRule, dowRule]);
+    return parsed;
+};
+
 // Canonical text back into a rule; an un-zoned `DTSTART;VALUE=DATE:YYYYMMDD` (or floating `DTSTART`)
 // resolves in `defaultZone` (defaulting to `"UTC"`). Bare `DTSTART` without `RRULE` is a single-occurrence
 // RFC 5545 §3.6.1 rule. `VALUE=DATE` recurrences evaluate in pure UTC calendar space so midnight-DST
 // transitions never skip calendar dates, then project onto `zone`.
 export const parseRule = (text: string, defaultZone = "UTC"): ParsedRule => {
     assertZone(defaultZone);
-    const { dtstart, rrule, dateLists } = readLines(text);
+    const { dtstart, recurrence, dateLists } = readLines(text);
     if (dtstart === null) throw invalid("it has no DTSTART line");
     const dtstartLine = formatDtstartLine(dtstart, defaultZone);
     const isDateRule = dtstart.kind === "date";
     const resolvedDateZone = isDateRule ? (dtstart.tzid ?? defaultZone) : undefined;
     const engineDateLists = isDateRule ? dateLists.map(stripTzidParameter) : dateLists;
-    const effectiveRrule = rrule ?? (isDateRule ? "FREQ=DAILY;COUNT=1" : "FREQ=SECONDLY;COUNT=1");
     try {
+        if (recurrence?.kind === "cron-union") {
+            const domRule = new RRuleTemporal({
+                rruleString: [dtstartLine, `RRULE:${recurrence.domRrule}`, ...engineDateLists].join("\n"),
+                strict: true,
+            });
+            const dowRule = new RRuleTemporal({
+                rruleString: [dtstartLine, `RRULE:${recurrence.dowRrule}`, ...engineDateLists].join("\n"),
+                strict: true,
+            });
+            return fromUnionRules(domRule, dowRule, recurrence.canonicalCron);
+        }
+        const rrule = recurrence?.rrule ?? null;
+        const effectiveRrule = rrule ?? (isDateRule ? "FREQ=DAILY;COUNT=1" : "FREQ=SECONDLY;COUNT=1");
         return fromRule(
             new RRuleTemporal({
                 rruleString: [dtstartLine, `RRULE:${effectiveRrule}`, ...engineDateLists].join("\n"),
@@ -419,7 +521,7 @@ export const parseRule = (text: string, defaultZone = "UTC"): ParsedRule => {
 
 // Authored text into a canonical rule. Supports ergonomic one-shot durations (`+15m`, `PT15M`),
 // one-shot ISO-8601 / RFC 9557 timestamps, single-day ISO calendar dates (`YYYY-MM-DD`),
-// 5-field cron expressions, and RFC 5545 RRULE text (including `DTSTART;VALUE=DATE:YYYYMMDD`).
+// 5-field cron expressions (including `@hourly`, `@daily`, etc.), and RFC 5545 RRULE text (including `DTSTART;VALUE=DATE:YYYYMMDD`).
 export const normalizeRule = (text: string, zone: string, nowMs: number): ParsedRule => {
     assertZone(zone);
     const trimmed = text.trim();
@@ -460,31 +562,61 @@ export const normalizeRule = (text: string, zone: string, nowMs: number): Parsed
         }
     }
 
-    const { dtstart, rrule, dateLists } = readLines(text);
+    const { dtstart, recurrence, dateLists } = readLines(text);
     let initial: ParsedRule;
     try {
-        if (dtstart === null) {
-            const start = zoned(nowMs, zone).round({ smallestUnit: "second", roundingMode: "floor" }).add({ seconds: 1 });
-            initial = fromRule(new RRuleTemporal({
-                rruleString: [`RRULE:${rrule!}`, ...dateLists].join("\n"),
-                dtstart: start,
-                strict: true,
-            }));
-        } else {
-            const dtstartLine = formatDtstartLine(dtstart, zone);
-            const isDateRule = dtstart.kind === "date";
-            const resolvedDateZone = isDateRule ? (dtstart.tzid ?? zone) : undefined;
-            const engineDateLists = isDateRule ? dateLists.map(stripTzidParameter) : dateLists;
-            const effectiveRrule = rrule ?? (isDateRule ? "FREQ=DAILY;COUNT=1" : "FREQ=SECONDLY;COUNT=1");
-            initial = fromRule(
-                new RRuleTemporal({
-                    rruleString: [dtstartLine, `RRULE:${effectiveRrule}`, ...engineDateLists].join("\n"),
+        if (recurrence?.kind === "cron-union") {
+            if (dtstart === null) {
+                const start = zoned(nowMs, zone).round({ smallestUnit: "second", roundingMode: "floor" }).add({ seconds: 1 });
+                const domRule = new RRuleTemporal({
+                    rruleString: [`RRULE:${recurrence.domRrule}`, ...dateLists].join("\n"),
+                    dtstart: start,
                     strict: true,
-                }),
-                resolvedDateZone,
-                isDateRule ? dateLists : undefined,
-                rrule === null,
-            );
+                });
+                const dowRule = new RRuleTemporal({
+                    rruleString: [`RRULE:${recurrence.dowRrule}`, ...dateLists].join("\n"),
+                    dtstart: start,
+                    strict: true,
+                });
+                initial = fromUnionRules(domRule, dowRule, recurrence.canonicalCron);
+            } else {
+                const dtstartLine = formatDtstartLine(dtstart, zone);
+                const engineDateLists = dtstart.kind === "date" ? dateLists.map(stripTzidParameter) : dateLists;
+                const domRule = new RRuleTemporal({
+                    rruleString: [dtstartLine, `RRULE:${recurrence.domRrule}`, ...engineDateLists].join("\n"),
+                    strict: true,
+                });
+                const dowRule = new RRuleTemporal({
+                    rruleString: [dtstartLine, `RRULE:${recurrence.dowRrule}`, ...engineDateLists].join("\n"),
+                    strict: true,
+                });
+                initial = fromUnionRules(domRule, dowRule, recurrence.canonicalCron);
+            }
+        } else {
+            const rrule = recurrence?.rrule ?? null;
+            if (dtstart === null) {
+                const start = zoned(nowMs, zone).round({ smallestUnit: "second", roundingMode: "floor" }).add({ seconds: 1 });
+                initial = fromRule(new RRuleTemporal({
+                    rruleString: [`RRULE:${rrule!}`, ...dateLists].join("\n"),
+                    dtstart: start,
+                    strict: true,
+                }));
+            } else {
+                const dtstartLine = formatDtstartLine(dtstart, zone);
+                const isDateRule = dtstart.kind === "date";
+                const resolvedDateZone = isDateRule ? (dtstart.tzid ?? zone) : undefined;
+                const engineDateLists = isDateRule ? dateLists.map(stripTzidParameter) : dateLists;
+                const effectiveRrule = rrule ?? (isDateRule ? "FREQ=DAILY;COUNT=1" : "FREQ=SECONDLY;COUNT=1");
+                initial = fromRule(
+                    new RRuleTemporal({
+                        rruleString: [dtstartLine, `RRULE:${effectiveRrule}`, ...engineDateLists].join("\n"),
+                        strict: true,
+                    }),
+                    resolvedDateZone,
+                    isDateRule ? dateLists : undefined,
+                    rrule === null,
+                );
+            }
         }
     } catch (cause) {
         if (cause instanceof ScheduleRuleError) throw cause;
@@ -537,6 +669,15 @@ export const nextOccurrence = (parsed: ParsedRule, afterMs: number): TemporalZon
         const nextUtc = parsed.rule.next(utcMidnight, false);
         return nextUtc === null || nextUtc === undefined ? null : allDayMomentInZone(nextUtc, parsed.zone);
     }
+    const branches = UNION_RULES.get(parsed);
+    if (branches !== undefined) {
+        const anchor = zoned(afterMs, parsed.zone);
+        const a = branches[0].next(anchor) ?? null;
+        const b = branches[1].next(anchor) ?? null;
+        if (a === null) return b;
+        if (b === null) return a;
+        return a.epochMilliseconds <= b.epochMilliseconds ? a : b;
+    }
     return parsed.rule.next(zoned(afterMs, parsed.zone)) ?? null;
 };
 
@@ -547,6 +688,15 @@ export const latestOnOrBefore = (parsed: ParsedRule, atMs: number): TemporalZone
         const prevUtc = parsed.rule.previous(utcMidnight, true);
         return prevUtc === null || prevUtc === undefined ? null : allDayMomentInZone(prevUtc, parsed.zone);
     }
+    const branches = UNION_RULES.get(parsed);
+    if (branches !== undefined) {
+        const anchor = zoned(atMs, parsed.zone);
+        const a = branches[0].previous(anchor, true) ?? null;
+        const b = branches[1].previous(anchor, true) ?? null;
+        if (a === null) return b;
+        if (b === null) return a;
+        return a.epochMilliseconds >= b.epochMilliseconds ? a : b;
+    }
     return parsed.rule.previous(zoned(atMs, parsed.zone), true) ?? null;
 };
 
@@ -556,6 +706,15 @@ export const previousBefore = (parsed: ParsedRule, beforeMs: number): TemporalZo
         const { utcMidnight, localDayStartMs } = localCalendarAnchorUtc(beforeMs, parsed.zone);
         const prevUtc = parsed.rule.previous(utcMidnight, beforeMs > localDayStartMs);
         return prevUtc === null || prevUtc === undefined ? null : allDayMomentInZone(prevUtc, parsed.zone);
+    }
+    const branches = UNION_RULES.get(parsed);
+    if (branches !== undefined) {
+        const anchor = zoned(beforeMs, parsed.zone);
+        const a = branches[0].previous(anchor, false) ?? null;
+        const b = branches[1].previous(anchor, false) ?? null;
+        if (a === null) return b;
+        if (b === null) return a;
+        return a.epochMilliseconds >= b.epochMilliseconds ? a : b;
     }
     return parsed.rule.previous(zoned(beforeMs, parsed.zone), false) ?? null;
 };
@@ -638,6 +797,16 @@ export const upcoming = (parsed: ParsedRule, afterMs: number, limit: number): Te
         }
         return occurrences;
     }
+    if (UNION_RULES.has(parsed)) {
+        let cursorMs = afterMs;
+        while (occurrences.length < limit) {
+            const next = nextOccurrence(parsed, cursorMs);
+            if (next === null) break;
+            occurrences.push(next);
+            cursorMs = next.epochMilliseconds;
+        }
+        return occurrences;
+    }
     let cursor: TemporalZonedDateTime = zoned(afterMs, parsed.zone);
     while (occurrences.length < limit) {
         const next = parsed.rule.next(cursor);
@@ -680,6 +849,10 @@ export const describeRule = (parsed: ParsedRule): string => {
             const ss = String(aligned.second).padStart(2, "0");
             return `once on ${formatIsoDate(aligned)} at ${hh}:${mm}:${ss}`;
         }
+    }
+    const branches = UNION_RULES.get(parsed);
+    if (branches !== undefined) {
+        return `${toText(branches[0], undefined, { excludeTzAbbreviation: true })} or ${toText(branches[1], undefined, { excludeTzAbbreviation: true })}`;
     }
     return toText(parsed.rule, undefined, { excludeTzAbbreviation: true });
 };

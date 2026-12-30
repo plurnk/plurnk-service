@@ -285,6 +285,258 @@
                 "verifiedAt": "2026-12-25",
                 "budgetDays": 14,
                 "notes": "SKILL.md frontmatter, directory containment, progressive disclosure, and XDG discovery roots"
+            },
+            {
+                "id": "mcp-registry",
+                "family": "MCP",
+                "name": "Official MCP Server Registry API",
+                "repo": "modelcontextprotocol/registry",
+                "track": "branch",
+                "ref": "main",
+                "path": "docs/reference/api",
+                "pinned": "e94cbab4a12354de780a08133ed5ba1a790a5f91",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-module",
+                    "mcp-configuration"
+                ],
+                "testWitness": "plurnk-mcp/src/config.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "MCP Registry v0.1 server discovery and cursor pagination in workspace/service mcp.discover"
+            },
+            {
+                "id": "acp-registry",
+                "family": "ACP",
+                "name": "ACP Agent Registry Manifest Schema",
+                "repo": "agentclientprotocol/registry",
+                "track": "branch",
+                "ref": "main",
+                "path": "agent.schema.json",
+                "pinned": "3edede43cc86ce1e87df8120c3b150ea09371f36",
+                "disposition": "adopted",
+                "specTags": [
+                    "acp-daemon-client",
+                    "acp-overview"
+                ],
+                "testWitness": "plurnk-acp/src/Module.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "ACP Agent Registry agent.schema.json manifest metadata and bridge registration alignment"
+            },
+            {
+                "id": "harbor-atif",
+                "family": "ATIF",
+                "name": "Harbor Agent Trajectory Interchange Format (ATIF v1.7)",
+                "repo": "laude-institute/harbor",
+                "track": "branch",
+                "ref": "main",
+                "path": "src/harbor/models/trajectories",
+                "pinned": "74cc6312018c349c6bd2400c89a0ac4983ac1085",
+                "disposition": "adopted",
+                "specTags": [
+                    "atif-trajectory-export",
+                    "share"
+                ],
+                "testWitness": "plurnk-digest/src/Atif.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "Native ATIF-v1.7 trajectory.json export across plurnk-digest, plurnk-service share, and GET /share?format=atif"
+            },
+            {
+                "id": "atif-scan",
+                "family": "ATIF",
+                "name": "ATIF Trajectory Validator (atif-scan)",
+                "repo": "huggingface/atif-scan",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "e558ee61234edb16b70a6c0057bab64986ece907",
+                "disposition": "adopted",
+                "specTags": [
+                    "atif-trajectory-export"
+                ],
+                "testWitness": "plurnk-digest/src/Atif.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "Schema and trajectory invariant conformance for ATIF-v1.7 exports"
+            },
+            {
+                "id": "otel-semconv-genai",
+                "family": "OTel",
+                "name": "OpenTelemetry GenAI Semantic Conventions",
+                "repo": "open-telemetry/semantic-conventions-genai",
+                "track": "branch",
+                "ref": "main",
+                "path": "model/gen-ai",
+                "pinned": "d0343625ba02de62ecc1c3f56c08a5bc9fae4663",
+                "disposition": "adopted",
+                "specTags": [
+                    "observability-boundary",
+                    "otel-module"
+                ],
+                "testWitness": "plurnk-core/src/observe/genai.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "GenAI invoke_agent, chat, and execute_tool span attributes and usage metrics"
+            },
+            {
+                "id": "agents-md",
+                "family": "Context",
+                "name": "AGENTS.md Repository Guidance Format",
+                "repo": "agentsmd/agents.md",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "d001185d792eb6402a58e4cbef1c228b309ec25d",
+                "disposition": "adopted",
+                "specTags": [
+                    "packet-inject",
+                    "host-path-layout"
+                ],
+                "testWitness": "plurnk-core/test/intg/packet-wire.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "Global, project-root AGENTS(.local).md, and session://<session>/AGENTS.md system-policy cascade"
+            },
+            {
+                "id": "llms-txt",
+                "family": "Context",
+                "name": "llms.txt Website Context Standard",
+                "repo": "AnswerDotAI/llms-txt",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "8350e2bf7e701246d18672411c75fac7c93a2166",
+                "disposition": "adopted",
+                "specTags": [
+                    "http-lifecycle"
+                ],
+                "testWitness": "plurnk-schemes-http/src/Http.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "Opportunistic per-origin /llms.txt companion discovery and materialization in plurnk-schemes-http"
+            },
+            {
+                "id": "models-dev",
+                "family": "Models",
+                "name": "Models.dev Provider & Model Catalog Schema",
+                "repo": "anomalyco/models.dev",
+                "track": "branch",
+                "ref": "dev",
+                "path": "packages/core/src/schema.ts",
+                "pinned": "b24ad09df7cea2ec83feb1ecbb414ed1b1b5bfdd",
+                "disposition": "adopted",
+                "specTags": [
+                    "model-catalog-build",
+                    "model-catalog-cache",
+                    "model-catalog-projection"
+                ],
+                "testWitness": "plurnk-models/src/index.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "Upstream model physics, pricing, capability flags, and live catalog refresh in @plurnk/plurnk-models"
+            },
+            {
+                "id": "standard-webhooks",
+                "family": "Webhooks",
+                "name": "Standard Webhooks Specification",
+                "repo": "standard-webhooks/standard-webhooks",
+                "track": "branch",
+                "ref": "main",
+                "path": "spec",
+                "pinned": "3d65b1824b6697f05a5a4584e7062bd23512fc8e",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-events"
+                ],
+                "testWitness": "plurnk-mcp/src/Events.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "webhook-id, webhook-timestamp, and v1 HMAC-SHA256 webhook-signature verification and signing in SEP-3415 Events"
+            },
+            {
+                "id": "oauth-wag",
+                "family": "OAuth",
+                "name": "Workload Authorization Grant (draft-carleton-oauth-wag)",
+                "repo": "pcarleton/draft-carleton-workload-authz-grant",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "85437ecb4fdb4af1a8558aacdcd90b41c5b8048f",
+                "disposition": "adopted",
+                "specTags": [
+                    "auth-wag",
+                    "mcp-wag",
+                    "workload-identity"
+                ],
+                "testWitness": "plurnk-auth/src/Wag.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "Symmetrical inbound /auth/token WAG redemption and outbound session workload JWT assertions"
+            },
+            {
+                "id": "oauth-id-jag",
+                "family": "OAuth",
+                "name": "OAuth Identity Assertion Authorization Grant (ID-JAG)",
+                "repo": "oauth-wg/oauth-identity-assertion-authz-grant",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "e47d7781fd85ac55660ed52af4e9e38d08b3368d",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-ema",
+                    "auth-oauth"
+                ],
+                "testWitness": "plurnk-mcp/src/ema.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "RFC 8693 token-exchange + RFC 7523 jwt-bearer ID-JAG flow for MCP Enterprise-Managed Authorization"
+            },
+            {
+                "id": "oauth-client-id-metadata-document",
+                "family": "OAuth",
+                "name": "OAuth Client ID Metadata Document",
+                "repo": "oauth-wg/draft-ietf-oauth-client-id-metadata-document",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "50816b9f7c086170828dedcc82b4ad9af6a3029c",
+                "disposition": "adopted",
+                "specTags": [
+                    "oauth-continuation",
+                    "mcp-configuration"
+                ],
+                "testWitness": "plurnk-mcp/src/HttpTransport.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "HTTPS URL client_id metadata document resolution for zero-registration MCP OAuth 2.1 clients"
+            },
+            {
+                "id": "rfc-healthcheck",
+                "family": "HTTP",
+                "name": "HTTP Health Check Response Format (application/health+json)",
+                "repo": "inadarei/rfc-healthcheck",
+                "track": "branch",
+                "ref": "master",
+                "pinned": "5dc80646edea9415ecaece9d51de79bc8ef0f744",
+                "disposition": "adopted",
+                "specTags": [
+                    "http-host"
+                ],
+                "testWitness": "plurnk-core/src/server/HttpListener.test.ts",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14,
+                "notes": "GET/HEAD /health application/health+json readiness probe on the shared daemon HTTP host"
+            },
+            {
+                "id": "a2a",
+                "family": "A2A",
+                "name": "Agent2Agent (A2A) Protocol",
+                "repo": "a2aproject/A2A",
+                "track": "tagPrefix",
+                "tagPrefix": "v",
+                "pinned": "v1.0.1",
+                "disposition": "excluded",
+                "rationale": "Inbound /acp (ACPv2) and /mcp (send plus SEP-2663 Tasks, SEP-2640 Skills, and SEP-3415 Events) already cover interactive client sessions and peer agent delegation without introducing a third in-daemon task RPC state machine.",
+                "reevaluateOn": "First-party client or ecosystem integration requires native A2A Agent Card discovery or JSON-RPC task interoperability not satisfied by /acp or /mcp",
+                "verifiedAt": "2026-12-30",
+                "budgetDays": 14
             }
         ],
         "seps": [
