@@ -6,7 +6,7 @@ import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
 import MembersFunctionality from "../../src/server/MembersFunctionality.ts";
 import { ownSession, TEST_OWNER, serverProposals } from "./_approval.ts";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { promisify } from "node:util";
@@ -939,6 +939,227 @@ test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: 
             const beforeModelRemove = (await execOutputEntries(db, homeWs, "plurnk")).length;
             await operate('await plurnk.members({"path":"!ptl/repo/b.md","remove":true});');
             assert.equal((await awaitExecOutcome(db, { workspaceId: homeWs, scheme: "plurnk", after: beforeModelRemove }) as { status: number }).status, 200);
+        } finally {
+            await daemon.stop();
+            await db.close();
+        }
+    });
+});
+
+test("{§membership} {§membership-auto-add}: hierarchical ripgrep .ignore composes under PLURNK_MEMBERS_* and overrides .gitignore across Git, git-disabled, and non-Git workspaces (#1866)", { timeout: 60_000 }, async (t) => {
+    serverProposals(t, "accept");
+    const gitRoot = await mkdtemp(join(tmpdir(), "plurnk-dotignore-git-"));
+    const nonGitRoot = await mkdtemp(join(tmpdir(), "plurnk-dotignore-dir-"));
+    t.after(async () => {
+        await rm(gitRoot, { recursive: true, force: true });
+        await rm(nonGitRoot, { recursive: true, force: true });
+    });
+
+    const gitIn = (cwd: string, args: string[]) => execFileP("git", args, { cwd, env: hermeticGitEnv() });
+
+    // --- Fixture A: Git-backed workspace ---
+    await gitIn(gitRoot, ["init", "-q"]);
+    await mkdir(join(gitRoot, "packages", "app"), { recursive: true });
+    await mkdir(join(gitRoot, "packages", "secret"), { recursive: true });
+    await mkdir(join(gitRoot, "dist"), { recursive: true });
+    await mkdir(join(gitRoot, "pruned"), { recursive: true });
+    await mkdir(join(gitRoot, "vendor"), { recursive: true });
+    // Symlink loop inside un-ignored subtree must never hang discovery.
+    await symlink("..", join(gitRoot, "packages", "loop-back"));
+
+    await writeFile(
+        join(gitRoot, ".gitignore"),
+        ["*.gen.ts", "dist/", "pruned/", "*.secret", "packages/secret/AGENTS.md"].join("\n") + "\n",
+    );
+    await writeFile(join(gitRoot, "README.md"), "# readme\n");
+    await writeFile(join(gitRoot, "vendor", "huge.json"), "{}\n");
+    await writeFile(join(gitRoot, "vendor", "keep.json"), "{}\n");
+    await gitIn(gitRoot, ["add", ".gitignore", "README.md", "vendor/huge.json", "vendor/keep.json"]);
+    await gitIn(gitRoot, [
+        "-c", "user.name=t",
+        "-c", "user.email=t@t",
+        "-c", "commit.gpgsign=false",
+        "-c", "core.hooksPath=/dev/null",
+        "commit", "-q", "--no-verify", "-m", "chore: seed gitignore fixture",
+    ]);
+
+    // Untracked files exercising root .ignore, nested .ignore, directory pruning, and !dir/ override:
+    await writeFile(join(gitRoot, "root.gen.ts"), "export const r = 1;\n");
+    await writeFile(join(gitRoot, "scratch.tmp"), "tmp\n");
+    await writeFile(join(gitRoot, "packages", "app", "drop.gen.ts"), "drop\n");
+    await writeFile(join(gitRoot, "packages", "app", "keep.gen.ts"), "keep\n");
+    await writeFile(join(gitRoot, "packages", "secret", "AGENTS.md"), "# unignored instruction\n");
+    await writeFile(join(gitRoot, "dist", "bundle.js"), "bundle\n");
+    await writeFile(join(gitRoot, "dist", "token.secret"), "still-gitignored\n");
+    await writeFile(join(gitRoot, "pruned", "orphan.js"), "parent-still-pruned\n");
+
+    // Root `.ignore`: excludes tracked `vendor/huge.json` and untracked `*.tmp`, while un-ignoring
+    // `*.gen.ts`, `packages/secret/AGENTS.md`, and `dist/` (and attempting `!pruned/orphan.js` without `!pruned/`).
+    await writeFile(
+        join(gitRoot, ".ignore"),
+        [
+            "vendor/huge.json",
+            "*.tmp",
+            "!*.gen.ts",
+            "!packages/secret/AGENTS.md",
+            "!dist/",
+            "!pruned/orphan.js",
+        ].join("\n") + "\n",
+    );
+    // Nested `packages/app/.ignore`: re-ignores `*.gen.ts` inside `packages/app/`, then re-includes `!keep.gen.ts`.
+    await writeFile(
+        join(gitRoot, "packages", "app", ".ignore"),
+        ["*.gen.ts", "!keep.gen.ts"].join("\n") + "\n",
+    );
+
+    // --- Fixture B: Non-Git directory workspace (`repository === null`) ---
+    await mkdir(join(nonGitRoot, "src", "cache"), { recursive: true });
+    await mkdir(join(nonGitRoot, "docs", "private"), { recursive: true });
+    await symlink("..", join(nonGitRoot, "src", "cycle"));
+    await writeFile(join(nonGitRoot, "src", "index.ts"), "export {};\n");
+    await writeFile(join(nonGitRoot, "src", "app.log"), "drop\n");
+    await writeFile(join(nonGitRoot, "src", "keep.log"), "keep\n");
+    await writeFile(join(nonGitRoot, "src", "cache", "blob.bin"), "pruned\n");
+    await writeFile(join(nonGitRoot, "docs", "guide.md"), "# guide\n");
+    await writeFile(join(nonGitRoot, "docs", "private", "AGENTS.md"), "# hidden agents\n");
+    await writeFile(join(nonGitRoot, ".ignore"), ["*.log", "cache/", "docs/private/"].join("\n") + "\n");
+    await writeFile(join(nonGitRoot, "src", ".ignore"), "!keep.log\n");
+
+    await withEnv({
+        PLURNK_SERVICE_GIT_ALLOWED: "1",
+        PLURNK_SERVICE_FILE_CREATE_SCOPE: "root",
+        PLURNK_MEMBERS_AUTO_ADD: "1",
+        PLURNK_MEMBERS_ENABLED: "1",
+        PLURNK_MEMBERS_no_keep_json: "!vendor/keep.json",
+    }, async () => {
+        const db = await openMigrated();
+        const gitWs = await insertWorkspace(db, `dotignore-git-${crypto.randomUUID()}`);
+        await rootWorkspace(db, gitWs, gitRoot);
+        const nonGitWs = await insertWorkspace(db, `dotignore-dir-${crypto.randomUUID()}`);
+        await rootWorkspace(db, nonGitWs, nonGitRoot);
+        const gitSession = await insertSession(db, gitWs, null, "model", "model");
+        await ownSession(db, gitWs, gitSession);
+        const nonGitSession = await insertSession(db, nonGitWs, null, "model", "model");
+        await ownSession(db, nonGitWs, nonGitSession);
+
+        const daemon = new Daemon({ db, provider: null });
+        await daemon.start();
+        try {
+            // 1. Git workspace Turn-0 overlay:
+            // - `vendor/huge.json` is excluded from `git:**` by `.ignore:1`
+            // - `vendor/keep.json` is excluded by higher-precedence `PLURNK_MEMBERS_no_keep_json=!vendor/keep.json`
+            // - `packages/secret/AGENTS.md` (ignored in `.gitignore`) is re-included by `.ignore:4`!
+            const gitOverlay = await GitMembership.resolveOverlay(db, gitWs, undefined, undefined);
+            assert.ok(gitOverlay !== null);
+            assert.equal(gitOverlay.members.includes("README.md"), true);
+            assert.equal(gitOverlay.members.includes("vendor/huge.json"), false, "tracked file matched by .ignore leaves git:**");
+            assert.equal(gitOverlay.members.includes("vendor/keep.json"), false, "explicit PLURNK_MEMBERS_* !exclude outranks everything");
+            assert.equal(gitOverlay.members.includes("packages/secret/AGENTS.md"), true, "!pattern in .ignore un-ignores AGENTS.md over .gitignore");
+
+            // 2. Git workspace ignore attribution & status matrix:
+            assert.deepEqual(await GitMembership.ignoreSource(db, gitWs, "vendor/huge.json", undefined), { file: ".ignore", line: 1 });
+            assert.deepEqual(await GitMembership.ignoreSource(db, gitWs, "scratch.tmp", undefined), { file: ".ignore", line: 2 });
+            assert.equal(await GitMembership.ignoreSource(db, gitWs, "root.gen.ts", undefined), null);
+            assert.deepEqual(await GitMembership.ignoreSource(db, gitWs, "packages/app/drop.gen.ts", undefined), { file: "packages/app/.ignore", line: 1 });
+            assert.equal(await GitMembership.ignoreSource(db, gitWs, "packages/app/keep.gen.ts", undefined), null);
+            assert.equal(await GitMembership.ignoreSource(db, gitWs, "dist/bundle.js", undefined), null);
+            assert.deepEqual(await GitMembership.ignoreSource(db, gitWs, "dist/token.secret", undefined), { file: ".gitignore", line: 4 });
+            assert.deepEqual(await GitMembership.ignoreSource(db, gitWs, "pruned/orphan.js", undefined), { file: ".gitignore", line: 3 });
+
+            assert.equal(await GitMembership.isIgnored(db, gitWs, "root.gen.ts", undefined), false);
+            assert.equal(await GitMembership.isIgnored(db, gitWs, "packages/app/drop.gen.ts", undefined), true);
+            assert.equal(await GitMembership.isIgnored(db, gitWs, "packages/app/keep.gen.ts", undefined), false);
+            assert.equal(await GitMembership.isIgnored(db, gitWs, "dist/bundle.js", undefined), false);
+            assert.equal(await GitMembership.isIgnored(db, gitWs, "dist/token.secret", undefined), true);
+            assert.equal(await GitMembership.isIgnored(db, gitWs, "pruned/orphan.js", undefined), true);
+
+            const gitSubset = await GitMembership.ignoredSubset(
+                db,
+                gitWs,
+                [
+                    "README.md",
+                    "vendor/huge.json",
+                    "scratch.tmp",
+                    "root.gen.ts",
+                    "packages/app/drop.gen.ts",
+                    "packages/app/keep.gen.ts",
+                    "dist/bundle.js",
+                    "dist/token.secret",
+                    "pruned/orphan.js",
+                ],
+                undefined,
+            );
+            assert.deepEqual(
+                [...gitSubset].toSorted(),
+                ["dist/token.secret", "packages/app/drop.gen.ts", "pruned/orphan.js", "scratch.tmp", "vendor/huge.json"],
+            );
+
+            // 3. Git workspace ambient candidates (`FIND *`) & creation gate (`planCreation`):
+            const gitCandidates = await GitMembership.ambientCandidates(db, gitWs, "", undefined);
+            assert.equal(gitCandidates.includes("root.gen.ts"), true, "root .ignore !*.gen.ts surfaces gitignored file");
+            assert.equal(gitCandidates.includes("packages/app/keep.gen.ts"), true, "nested .ignore !keep.gen.ts surfaces file");
+            assert.equal(gitCandidates.includes("dist/bundle.js"), true, "!dist/ un-ignores directory over .gitignore");
+            assert.equal(gitCandidates.includes("packages/app/drop.gen.ts"), false, "nested .ignore overrides root !*.gen.ts");
+            assert.equal(gitCandidates.includes("scratch.tmp"), false, ".ignore excludes untracked scratch.tmp");
+            assert.equal(gitCandidates.includes("dist/token.secret"), false, ".gitignore *.secret still applies inside !dist/");
+            assert.equal(gitCandidates.includes("pruned/orphan.js"), false, "pruned parent directory prevents !pruned/orphan.js without !pruned/");
+
+            const allowCreateUnignored = await GitMembership.planCreation(db, gitWs, "new.gen.ts");
+            assert.equal(allowCreateUnignored.ok, true, "creating a file un-ignored by .ignore over .gitignore is admitted");
+            const denyCreateDotIgnored = await GitMembership.planCreation(db, gitWs, "blocked.tmp");
+            assert.equal(denyCreateDotIgnored.ok, false, "creating a file ignored by .ignore is refused");
+
+            // Explicit client / PLURNK_MEMBERS_* rule overrides `.ignore` (`PLURNK_MEMBERS_* > .ignore > .gitignore`)!
+            await daemon.invokeModuleAction("workspace.members.add", { files: ["vendor/huge.json"] }, workspaceContext(gitWs));
+            await daemon.settleFunctionality(gitWs);
+            assert.equal(await memberOf(db, gitWs, "vendor/huge.json"), true, "explicit members rule overrides .ignore");
+
+            // 4. `PLURNK_MEMBERS_git_ENABLED=0` on a Git directory still honors `.ignore` > `.gitignore`:
+            await daemon.invokeModuleAction("workspace.members.disable", { file: "git:**" }, workspaceContext(gitWs));
+            await daemon.settleFunctionality(gitWs);
+            const gitDisabledCandidates = await GitMembership.ambientCandidates(db, gitWs, "", undefined);
+            assert.equal(gitDisabledCandidates.includes("README.md"), true);
+            assert.equal(gitDisabledCandidates.includes("root.gen.ts"), true);
+            assert.equal(gitDisabledCandidates.includes("scratch.tmp"), false);
+
+            // 5. Non-Git directory workspace (`repository === null`):
+            const nonGitOverlay = await GitMembership.resolveOverlay(db, nonGitWs, undefined, undefined);
+            assert.ok(nonGitOverlay !== null);
+            assert.equal(nonGitOverlay.members.includes("docs/private/AGENTS.md"), false, ".ignore blocks nested AGENTS.md in non-Git workspace");
+
+            const nonGitCandidates = await GitMembership.ambientCandidates(db, nonGitWs, "", undefined);
+            assert.deepEqual(
+                nonGitCandidates,
+                ["docs/guide.md", "src/index.ts", "src/keep.log"],
+                "non-Git ambient candidates prune cache/ & docs/private/, exclude src/app.log, and re-include src/keep.log via src/.ignore",
+            );
+            assert.deepEqual(
+                await GitMembership.ambientCandidates(db, nonGitWs, "src/cache/", undefined),
+                ["src/cache/blob.bin"],
+                "explicitly targeting an .ignore-pruned directory in a non-Git workspace inspects its files",
+            );
+            assert.deepEqual(await GitMembership.ignoreSource(db, nonGitWs, "src/app.log", undefined), { file: ".ignore", line: 1 });
+            assert.equal(await GitMembership.ignoreSource(db, nonGitWs, "src/keep.log", undefined), null);
+            assert.equal(await GitMembership.isIgnored(db, nonGitWs, "src/app.log", undefined), true);
+            assert.equal(await GitMembership.isIgnored(db, nonGitWs, "src/keep.log", undefined), false);
+            assert.equal((await GitMembership.planCreation(db, nonGitWs, "src/fresh.log")).ok, false, ".ignore gates file creation in non-Git workspace");
+            assert.equal((await GitMembership.planCreation(db, nonGitWs, "src/keep.log")).ok, true);
+
+            // Model wildcard glob in non-Git workspace respects `.ignore`, whereas explicit client rule overrides `.ignore`:
+            const operateNonGit = (program: string) =>
+                modelOperation(daemon, db, { workspaceId: nonGitWs, sessionId: nonGitSession, statement: parseOne(program) });
+            const beforeModelGlob = (await execOutputEntries(db, nonGitWs, "plurnk")).length;
+            await operateNonGit('await plurnk.members({"path":"src/**"});');
+            assert.equal((await awaitExecOutcome(db, { workspaceId: nonGitWs, scheme: "plurnk", after: beforeModelGlob }) as { status: number }).status, 201);
+            await daemon.settleFunctionality(nonGitWs);
+            assert.equal(await memberOf(db, nonGitWs, "src/index.ts"), true);
+            assert.equal(await memberOf(db, nonGitWs, "src/keep.log"), true);
+            assert.equal(await memberOf(db, nonGitWs, "src/app.log"), false, "model wildcard glob respects .ignore in non-Git workspace");
+            assert.equal(await memberOf(db, nonGitWs, "src/cache/blob.bin"), false, "model wildcard glob respects pruned .ignore directory");
+
+            await daemon.invokeModuleAction("workspace.members.add", { files: ["src/cache/**"] }, workspaceContext(nonGitWs));
+            await daemon.settleFunctionality(nonGitWs);
+            assert.equal(await memberOf(db, nonGitWs, "src/cache/blob.bin"), true, "explicit client members rule overrides .ignore in non-Git workspace");
         } finally {
             await daemon.stop();
             await db.close();

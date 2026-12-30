@@ -28,7 +28,11 @@ import { promisify } from "node:util";
 import { readdir, stat } from "node:fs/promises";
 import { dirname, join, resolve, relative, isAbsolute } from "node:path";
 import HostPaths from "../config/HostPaths.ts";
-import PathGlob from "../sql/PathGlob.ts";
+import PathGlob, {
+    type IgnoreDecision,
+    type IgnoreSource,
+    type ParsedIgnoreFile,
+} from "../sql/PathGlob.ts";
 import type { Db } from "../sql/Db.ts";
 import type { PlurnkSchemeContext } from "./scheme-types.ts";
 import WorkspaceConfig from "../config/WorkspaceConfig.ts";
@@ -267,29 +271,201 @@ export default class GitMembership {
         return GitMembership.#activeAutomaticRepository(db, workspaceId, dir, signal, root);
     }
 
-    static async #isIgnoredByRepository(
-        root: string,
+    // Parse `git check-ignore -v -z` NUL-delimited quadruples (`source\0line\0pattern\0path\0`).
+    static async #checkIgnoreVerboseMap(
         repository: string,
+        paths: readonly string[],
+        signal: AbortSignal | undefined,
+    ): Promise<Map<string, { readonly file: string; readonly line: number; readonly pattern: string }>> {
+        const map = new Map<string, { readonly file: string; readonly line: number; readonly pattern: string }>();
+        if (paths.length === 0) return map;
+        const raw = await GitMembership.#checkIgnore(repository, paths, true, signal);
+        if (raw.length === 0) return map;
+        const hostPaths = new HostPaths();
+        const tokens = raw.split("\0");
+        for (let i = 0; i + 3 < tokens.length; i += 4) {
+            const source = tokens[i] ?? "";
+            const line = tokens[i + 1] ?? "";
+            const pattern = tokens[i + 2] ?? "";
+            const matchedPath = tokens[i + 3] ?? "";
+            if (source.length === 0 || matchedPath.length === 0) continue;
+            const file = isAbsolute(source) ? hostPaths.abbreviateUserPath(source) : source;
+            map.set(matchedPath, { file, line: Number(line), pattern });
+        }
+        return map;
+    }
+
+    // {§membership} (#1866): Unified hierarchical `.ignore` > `.gitignore` evaluation across one `(root, repository)`
+    // boundary (`repository === null` for non-Git workspaces). When no `.ignore` files exist along the queried
+    // paths' ancestors, this reduces to a single `git check-ignore` call (or a pure no-op on non-Git roots).
+    static async #evaluateWorkspaceIgnoreBatch(
+        root: string,
+        repository: string | null,
+        items: ReadonlyArray<{ readonly key: string; readonly isDir: boolean }>,
+        signal: AbortSignal | undefined,
+        dotIgnoreCache = new Map<string, Promise<ParsedIgnoreFile | null>>(),
+        gitFallbackCache = new Map<string, Promise<ParsedIgnoreFile | null>>(),
+    ): Promise<{
+        readonly decisions: Map<string, IgnoreDecision | null>;
+        readonly hasDotIgnore: boolean;
+    }> {
+        const decisions = new Map<string, IgnoreDecision | null>();
+        if (items.length === 0) return { decisions, hasDotIgnore: false };
+        const baseDir = repository ?? root;
+        const mapped: Array<{ readonly key: string; readonly baseRel: string; readonly isDir: boolean }> = [];
+        for (const item of items) {
+            const target = resolve(root, item.key);
+            const baseRel = relative(baseDir, target).replaceAll("\\", "/");
+            if (baseRel === "" || baseRel.startsWith("..") || isAbsolute(baseRel)) {
+                decisions.set(item.key, null);
+                continue;
+            }
+            mapped.push({ key: item.key, baseRel, isDir: item.isDir });
+        }
+        if (mapped.length === 0) return { decisions, hasDotIgnore: false };
+
+        const ignoreFiles = await PathGlob.loadIgnoreAncestors(
+            baseDir,
+            mapped.map((m) => m.baseRel),
+            dotIgnoreCache,
+            ".ignore",
+        );
+        const hasDotIgnore = ignoreFiles.size > 0;
+
+        if (repository === null) {
+            if (!hasDotIgnore) {
+                for (const m of mapped) decisions.set(m.key, null);
+                return { decisions, hasDotIgnore: false };
+            }
+            for (const m of mapped) {
+                decisions.set(m.key, PathGlob.evaluateIgnoreSync(m.baseRel, m.isDir, ignoreFiles));
+            }
+            return { decisions, hasDotIgnore: true };
+        }
+
+        if (!hasDotIgnore) {
+            const probes = mapped.map((m) => (m.isDir ? `${m.baseRel}/` : m.baseRel));
+            const hits = await GitMembership.#checkIgnoreVerboseMap(repository, [...new Set(probes)], signal);
+            for (const m of mapped) {
+                const probe = m.isDir ? `${m.baseRel}/` : m.baseRel;
+                const hit = hits.get(probe);
+                if (hit === undefined || hit.pattern.startsWith("!")) {
+                    decisions.set(m.key, null);
+                } else if (m.isDir && (hit.pattern.endsWith("/*") || hit.pattern.endsWith("/**"))) {
+                    decisions.set(m.key, null);
+                } else {
+                    decisions.set(m.key, { ignored: true, source: { file: hit.file, line: hit.line } });
+                }
+            }
+            return { decisions, hasDotIgnore: false };
+        }
+
+        // At least one `.ignore` file governs these paths in a Git workspace: query Git in one batch
+        // for every ancestor directory and target undecided by `.ignore`.
+        const gitProbes = new Set<string>();
+        for (const m of mapped) {
+            let idx = m.baseRel.indexOf("/");
+            while (idx !== -1) {
+                const ancDir = m.baseRel.slice(0, idx);
+                if (PathGlob.matchTargetIgnore(ancDir, true, ignoreFiles) === null) {
+                    gitProbes.add(`${ancDir}/`);
+                }
+                idx = m.baseRel.indexOf("/", idx + 1);
+            }
+            if (PathGlob.matchTargetIgnore(m.baseRel, m.isDir, ignoreFiles) === null) {
+                gitProbes.add(m.isDir ? `${m.baseRel}/` : m.baseRel);
+            }
+        }
+        const gitHits = await GitMembership.#checkIgnoreVerboseMap(repository, [...gitProbes], signal);
+        const gitDirPruned = (dirRel: string): IgnoreSource | null => {
+            const hit = gitHits.get(`${dirRel}/`);
+            if (
+                hit === undefined ||
+                hit.pattern.startsWith("!") ||
+                hit.pattern.endsWith("/*") ||
+                hit.pattern.endsWith("/**")
+            ) {
+                return null;
+            }
+            return { file: hit.file, line: hit.line };
+        };
+
+        for (const m of mapped) {
+            const unignoredAncs = new Set<string>();
+            let pruned: IgnoreDecision | null = null;
+            let idx = m.baseRel.indexOf("/");
+            while (idx !== -1) {
+                const ancDir = m.baseRel.slice(0, idx);
+                const dotAnc = PathGlob.matchTargetIgnore(ancDir, true, ignoreFiles);
+                if (dotAnc !== null) {
+                    if (dotAnc.ignored) {
+                        pruned = dotAnc;
+                        break;
+                    }
+                    unignoredAncs.add(ancDir);
+                } else {
+                    const gitPruned = gitDirPruned(ancDir);
+                    if (gitPruned !== null) {
+                        pruned = { ignored: true, source: gitPruned };
+                        break;
+                    }
+                }
+                idx = m.baseRel.indexOf("/", idx + 1);
+            }
+            if (pruned !== null) {
+                decisions.set(m.key, pruned);
+                continue;
+            }
+            const dotTarget = PathGlob.matchTargetIgnore(m.baseRel, m.isDir, ignoreFiles);
+            if (dotTarget !== null) {
+                decisions.set(m.key, dotTarget);
+                continue;
+            }
+            if (unignoredAncs.size === 0) {
+                if (m.isDir) {
+                    const dirHit = gitDirPruned(m.baseRel);
+                    decisions.set(m.key, dirHit === null ? null : { ignored: true, source: dirHit });
+                } else {
+                    const hit = gitHits.get(m.baseRel);
+                    decisions.set(
+                        m.key,
+                        hit !== undefined && !hit.pattern.startsWith("!")
+                            ? { ignored: true, source: { file: hit.file, line: hit.line } }
+                            : null,
+                    );
+                }
+                continue;
+            }
+            const gitFallback = await PathGlob.loadGitIgnoreFallback(repository, [m.baseRel], gitFallbackCache);
+            decisions.set(
+                m.key,
+                PathGlob.evaluateIgnoreSync(m.baseRel, m.isDir, gitFallback, "", unignoredAncs),
+            );
+        }
+        return { decisions, hasDotIgnore: true };
+    }
+
+    static async #ignoreSourceForKey(
+        root: string,
+        repository: string | null,
         key: string,
         signal?: AbortSignal,
-    ): Promise<boolean | null> {
-        const target = resolve(root, key);
-        const repositoryPath = relative(repository, target);
-        if (repositoryPath === "" || repositoryPath.startsWith("..") || isAbsolute(repositoryPath)) return null;
-        try {
-            await GitMembership.#execFileP("git", ["check-ignore", "-q", "--", repositoryPath], {
-                cwd: repository,
-                signal,
-                env: hermeticGitEnv(repository),
-            });
-            return true;
-        } catch (cause) {
-            if (isRecord(cause) && cause.code === 1) return false;
-            const raw = isRecord(cause) ? cause.stderr : undefined;
-            const stderr = typeof raw === "string" ? raw : Buffer.isBuffer(raw) ? raw.toString("utf8") : "";
-            if (/is in submodule/u.test(stderr)) return null;
-            throw new Error(`Git ignore classification failed for '${key}'.`, { cause });
-        }
+        isDir?: boolean,
+        dotIgnoreCache?: Map<string, Promise<ParsedIgnoreFile | null>>,
+        gitFallbackCache?: Map<string, Promise<ParsedIgnoreFile | null>>,
+    ): Promise<IgnoreSource | null> {
+        const resolvedIsDir =
+            isDir ?? ((await stat(resolve(root, key)).catch(() => null))?.isDirectory() === true);
+        const { decisions } = await GitMembership.#evaluateWorkspaceIgnoreBatch(
+            root,
+            repository,
+            [{ key, isDir: resolvedIsDir }],
+            signal,
+            dotIgnoreCache,
+            gitFallbackCache,
+        );
+        const decision = decisions.get(key) ?? null;
+        return decision?.ignored === true ? decision.source : null;
     }
 
     // The exclusion (`!glob`) covering the path, if one does: it outranks every inclusion and every instruction standard.
@@ -305,14 +481,13 @@ export default class GitMembership {
 
     // {§membership} entry (3): a standards-backed instruction file (AGENTS.md) is
     // projected from disk, but the standard never outranks the operator's exclusions — a path the
-    // active repository ignores, or an exclusion matches, contributes nothing.
+    // active workspace ignore stack (`.ignore` / `.gitignore`) ignores, or an exclusion matches, contributes nothing.
     static async excludesInstruction(db: Db, workspaceId: number, key: string, signal?: AbortSignal): Promise<boolean> {
         if (await GitMembership.exclusionOf(db, workspaceId, key) !== null) return true;
         const root = await GitMembership.#loadWorkspaceRoot(db, workspaceId);
         if (root === null) return false;
         const repository = await GitMembership.#governingRepository(db, workspaceId, root, key, signal);
-        if (repository === null) return false;
-        return (await GitMembership.#isIgnoredByRepository(root, repository, key, signal)) === true;
+        return (await GitMembership.#ignoreSourceForKey(root, repository, key, signal, false)) !== null;
     }
 
     // {§fs-write-surface}: File consumes this decision; it does not repeat
@@ -412,21 +587,23 @@ export default class GitMembership {
             const inSameBoundary = repository === rootRepo && !key.split("/").some((seg) => seg === "node_modules" || seg.startsWith("."));
             return { ok: true, incorporation: inSameBoundary ? "definition" : "creation" };
         }
-        if (repository !== null) {
-            const ignored = await GitMembership.#isIgnoredByRepository(root, repository, key, signal);
-            if (ignored === true) {
-                return {
-                    ok: false,
-                    code: "file-create-gitignored",
-                    status: 403,
-                    detail: `Active Git policy ignores '${key}', and no members definition includes it.`,
-                    extensions: {
-                        path: key,
-                        recovery: `mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: ${JSON.stringify(key)} } })`,
-                        retryable: false,
-                    },
-                };
-            }
+        const ignoredSource = await GitMembership.#ignoreSourceForKey(root, repository, key, signal, false);
+        if (ignoredSource !== null) {
+            const fromDotIgnore =
+                ignoredSource.file === ".ignore" || ignoredSource.file.endsWith("/.ignore");
+            return {
+                ok: false,
+                code: "file-create-gitignored",
+                status: 403,
+                detail: fromDotIgnore
+                    ? `Active .ignore policy (${ignoredSource.file}:${ignoredSource.line}) ignores '${key}', and no members definition includes it.`
+                    : `Active Git policy ignores '${key}', and no members definition includes it.`,
+                extensions: {
+                    path: key,
+                    recovery: `mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: ${JSON.stringify(key)} } })`,
+                    retryable: false,
+                },
+            };
         }
         // {§membership}: not ignored, in root, admitted — still a record, never a stage.
         return { ok: true, incorporation: "creation" };
@@ -453,14 +630,21 @@ export default class GitMembership {
         return db.crud_delete_generated_workspace_constraint.run({ workspace_id: workspaceId, glob: key });
     }
 
-    // {§membership}: the repository contributes exactly its TRACKED files. An untracked
-    // file — however convenient — is never an ambient member; a member definition is the only
-    // other grantor.
+    // {§membership}: the repository contributes its TRACKED files filtered by hierarchical `.ignore`
+    // rules (#1866); explicit `PLURNK_MEMBERS_*` definitions remain higher-precedence grantors.
     static async #projectMembers(root: string, repoRoot: string, signal: AbortSignal | undefined): Promise<string[]> {
         const policy = GitMembership.#policyFailClosed();
         if (policy.mode === "none") return [];
+        const trackedFiles = await GitMembership.#gitTrackedFiles(repoRoot, signal);
+        const ignoreFiles = await PathGlob.loadIgnoreAncestors(repoRoot, trackedFiles);
         const members = new Set<string>();
-        for (const file of await GitMembership.#gitTrackedFiles(repoRoot, signal)) {
+        for (const file of trackedFiles) {
+            if (
+                ignoreFiles.size > 0 &&
+                PathGlob.evaluateIgnoreSync(file, false, ignoreFiles)?.ignored === true
+            ) {
+                continue;
+            }
             const key = Namespace.fromRepositoryPath(file, root, repoRoot);
             if (policy.mode === "confined") {
                 if (GitMembership.#isOutsidePattern(key)) continue;
@@ -540,9 +724,32 @@ export default class GitMembership {
             }
             return cached;
         };
-        const ignoredBy = async (pathname: string): Promise<boolean | null> => {
+        const dotIgnoreCaches = new Map<string, Map<string, Promise<ParsedIgnoreFile | null>>>();
+        const gitFallbackCaches = new Map<string, Map<string, Promise<ParsedIgnoreFile | null>>>();
+        const cacheFor = (
+            map: Map<string, Map<string, Promise<ParsedIgnoreFile | null>>>,
+            base: string,
+        ): Map<string, Promise<ParsedIgnoreFile | null>> => {
+            let entry = map.get(base);
+            if (entry === undefined) {
+                entry = new Map();
+                map.set(base, entry);
+            }
+            return entry;
+        };
+        const ignoredBy = async (pathname: string, isDir = false): Promise<boolean> => {
             const targetRepo = await governingRepo(pathname);
-            return targetRepo === null ? null : GitMembership.#isIgnoredByRepository(root, targetRepo, pathname, signal);
+            const base = targetRepo ?? root;
+            const source = await GitMembership.#ignoreSourceForKey(
+                root,
+                targetRepo,
+                pathname,
+                signal,
+                isDir,
+                cacheFor(dotIgnoreCaches, base),
+                cacheFor(gitFallbackCaches, base),
+            );
+            return source !== null;
         };
 
         const scans = new Map<string, string[]>();
@@ -564,7 +771,7 @@ export default class GitMembership {
                     defined.push(...rawMatches);
                 } else {
                     for (const pathname of rawMatches) {
-                        if ((await ignoredBy(pathname)) === true) masked.push(pathname);
+                        if (await ignoredBy(pathname)) masked.push(pathname);
                         else defined.push(pathname);
                     }
                 }
@@ -579,14 +786,14 @@ export default class GitMembership {
         }
 
         for (const pathname of await GitMembership.#scanCreations(root, creationKeys, signal)) {
-            if ((await ignoredBy(pathname)) === true) masked.push(pathname);
+            if (await ignoredBy(pathname)) masked.push(pathname);
             else {
                 admitted.push(pathname);
                 exactIncluded.add(pathname);
             }
         }
         // {§tools-resource-materialization} {§membership}: exact file inclusions and patterns explicitly targeting
-        // an ignored directory bypass .gitignore; broad wildcard model globs respect .gitignore working-set curation.
+        // an ignored directory bypass `.ignore`/`.gitignore`; broad wildcard model globs respect working-set curation.
         for (const pattern of modelGlobs) {
             if (pattern === "git:**") {
                 scans.set(pattern, gitMembers);
@@ -600,23 +807,30 @@ export default class GitMembership {
                     admitted.push(...rawMatches);
                 } else {
                     for (const pathname of rawMatches) {
-                        if ((await ignoredBy(pathname)) === true) masked.push(pathname);
+                        if (await ignoredBy(pathname)) masked.push(pathname);
                         else admitted.push(pathname);
                     }
                 }
                 continue;
             }
-            const scan = await GitMembership.#scanIncluded(root, [pattern], signal, gitAllowed, repository, isUnrootedHome);
+            const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(pattern);
+            const explicitTarget = !PathSyntax.hasGlob(pattern)
+                || (staticPrefix.length > 0 && await ignoredBy(staticPrefix, true));
+            const scan = await GitMembership.#scanIncluded(
+                root,
+                [pattern],
+                signal,
+                gitAllowed,
+                repository,
+                isUnrootedHome,
+            );
             scans.set(pattern, scan);
             if (isGitRule(pattern)) {
                 admitted.push(...scan);
                 continue;
             }
-            const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(pattern);
-            const explicitTarget = !PathSyntax.hasGlob(pattern)
-                || (staticPrefix.length > 0 && (await ignoredBy(staticPrefix)) === true);
             for (const pathname of scan) {
-                if (!explicitTarget && (await ignoredBy(pathname)) === true) masked.push(pathname);
+                if (!explicitTarget && await ignoredBy(pathname)) masked.push(pathname);
                 else {
                     admitted.push(pathname);
                     if (!PathSyntax.hasGlob(pattern)) exactIncluded.add(pathname);
@@ -759,6 +973,7 @@ export default class GitMembership {
         }
         const constraints = await effectiveMembersOverlayRows(db, workspaceId, root);
         const excludeGlobs = constraints.filter((c) => c.effect === "exclude").map((c) => c.glob);
+        const hasRootGitRule = constraints.some((c) => c.effect === "include" && c.glob === "git:**");
         const repository = await GitMembership.#activeAutomaticRepository(db, workspaceId, root, signal);
         const absDirectory = directory === "" ? root : resolve(root, directory);
         if (policy.mode === "confined" && !(await ProjectRootPolicy.isWithinDirectory(root, absDirectory))) return [];
@@ -767,20 +982,41 @@ export default class GitMembership {
             const dirRepository = directory === ""
                 ? repository
                 : await GitMembership.#activeAutomaticRepository(db, workspaceId, absDirectory, signal, repository ?? root);
-            const directoryIgnored = directory !== "" && dirRepository !== null
-                ? (await GitMembership.#isIgnoredByRepository(root, dirRepository, directory, signal)) === true
+            const directoryIgnored = directory !== ""
+                ? (await GitMembership.#ignoreSourceForKey(root, dirRepository, directory, signal, true)) !== null
                 : false;
             if (directoryIgnored || dirRepository === null) {
-                files = await GitMembership.#scanIncluded(root, [directory === "" ? "**" : `${directory}/**`], signal, false);
-            } else if (dirRepository !== repository) {
-                const subDir = relative(dirRepository, absDirectory);
+                files = await GitMembership.#scanIncluded(
+                    root,
+                    [directory === "" ? "**" : `${directory}/**`],
+                    signal,
+                    false,
+                    null,
+                    false,
+                    !directoryIgnored,
+                );
+            } else if (dirRepository !== repository || !hasRootGitRule) {
+                const subDir = relative(dirRepository, absDirectory).replaceAll("\\", "/");
                 const tracked = (await GitMembership.#projectMembers(root, dirRepository, signal))
-                    .filter((file) => subDir === "" || PathGlob.matches(file, `${directory}/**`));
+                    .filter((file) => subDir === "" || file.startsWith(`${directory}/`));
                 const untracked = (await GitMembership.#gitUntrackedFiles(dirRepository, subDir, signal))
                     .map((file) => Namespace.fromRepositoryPath(file, root, dirRepository));
-                files = [...new Set([...tracked, ...untracked])];
+                files = await GitMembership.#applyGitDotIgnoreOverrides(
+                    root,
+                    dirRepository,
+                    absDirectory,
+                    [...new Set([...tracked, ...untracked])],
+                    signal,
+                );
             } else {
-                files = await GitMembership.#gitUntrackedFiles(root, directory, signal);
+                const untracked = await GitMembership.#gitUntrackedFiles(root, directory, signal);
+                files = await GitMembership.#applyGitDotIgnoreOverrides(
+                    root,
+                    dirRepository,
+                    absDirectory,
+                    untracked,
+                    signal,
+                );
             }
         }
         const filtered = files
@@ -835,6 +1071,135 @@ export default class GitMembership {
         return stdout.split("\0").filter((entry) => entry.length > 0 && !entry.endsWith("/"));
     }
 
+    // {§membership} (#1866): Apply hierarchical `.ignore` exclusions and `!` re-inclusions over a Git
+    // repository's candidate listing. When no `.ignore` file exists in reachable un-ignored directories,
+    // returns `baseFiles` untouched with zero file-walk overhead.
+    static async #applyGitDotIgnoreOverrides(
+        root: string,
+        repository: string,
+        absDirectory: string,
+        baseFiles: readonly string[],
+        signal: AbortSignal | undefined,
+    ): Promise<string[]> {
+        const knownUnignoredDirs = new Set<string>([""]);
+        for (const key of baseFiles) {
+            const repoRel = relative(repository, resolve(root, key)).replaceAll("\\", "/");
+            if (repoRel === "" || repoRel.startsWith("..") || isAbsolute(repoRel)) continue;
+            let idx = repoRel.indexOf("/");
+            while (idx !== -1) {
+                knownUnignoredDirs.add(repoRel.slice(0, idx));
+                idx = repoRel.indexOf("/", idx + 1);
+            }
+        }
+
+        const discovery = await PathGlob.discoverIgnoreTree(repository, {
+            scanDir: absDirectory,
+            signal,
+            stopAtNestedGit: true,
+            isExternalDirPruned: async (relDirs) => {
+                const unknown = relDirs.filter((dir) => !knownUnignoredDirs.has(dir));
+                if (unknown.length === 0) return new Set<string>();
+                const probes = unknown.map((dir) => `${dir}/`);
+                const hits = await GitMembership.#checkIgnoreVerboseMap(repository, probes, signal);
+                const pruned = new Set<string>();
+                for (const dir of unknown) {
+                    const hit = hits.get(`${dir}/`);
+                    if (
+                        hit !== undefined &&
+                        !hit.pattern.startsWith("!") &&
+                        !hit.pattern.endsWith("/*") &&
+                        !hit.pattern.endsWith("/**")
+                    ) {
+                        pruned.add(dir);
+                    }
+                }
+                return pruned;
+            },
+        });
+
+        if (discovery.files.size === 0) return [...baseFiles];
+
+        const relScanRaw = relative(repository, resolve(absDirectory)).replaceAll("\\", "/");
+        const relScan = relScanRaw === "" || relScanRaw.startsWith("..") || isAbsolute(relScanRaw)
+            ? ""
+            : relScanRaw;
+
+        const out = new Set<string>();
+        for (const key of baseFiles) {
+            const repoRel = relative(repository, resolve(root, key)).replaceAll("\\", "/");
+            if (repoRel === "" || repoRel.startsWith("..") || isAbsolute(repoRel)) continue;
+            if (PathGlob.evaluateIgnoreSync(repoRel, false, discovery.files, relScan)?.ignored === true) {
+                continue;
+            }
+            out.add(key);
+        }
+
+        if (!discovery.hasNegation) return [...out];
+
+        const gitFallbackCache = new Map<string, Promise<ParsedIgnoreFile | null>>();
+        const hasUnignoredAncestor = (repoRel: string): Set<string> => {
+            const matched = new Set<string>();
+            let idx = repoRel.indexOf("/");
+            while (idx !== -1) {
+                const anc = repoRel.slice(0, idx);
+                if (discovery.unignoredDirs.has(anc)) matched.add(anc);
+                idx = repoRel.indexOf("/", idx + 1);
+            }
+            return matched;
+        };
+
+        const walkReachable = async (repoDir: string): Promise<void> => {
+            if (signal?.aborted) return;
+            const absDir = repoDir === "" ? repository : join(repository, repoDir);
+            const entries = await readdir(absDir, { withFileTypes: true }).catch(() => []);
+            if (repoDir !== "" && entries.some((entry) => entry.name === ".git")) return;
+            for (const entry of entries) {
+                if (signal?.aborted) return;
+                const childRepoRel = repoDir === "" ? entry.name : `${repoDir}/${entry.name}`;
+                if (entry.isDirectory()) {
+                    if (entry.name === ".git" || entry.name === "node_modules") continue;
+                    if (discovery.reachableDirs.has(childRepoRel)) {
+                        await walkReachable(childRepoRel);
+                    }
+                } else if (entry.isFile()) {
+                    const key = Namespace.fromRepositoryPath(childRepoRel, root, repository);
+                    if (out.has(key)) continue;
+                    const decision = PathGlob.evaluateIgnoreSync(
+                        childRepoRel,
+                        false,
+                        discovery.files,
+                        relScan,
+                    );
+                    if (decision !== null) {
+                        if (!decision.ignored) out.add(key);
+                        continue;
+                    }
+                    const unignoredAncs = hasUnignoredAncestor(childRepoRel);
+                    if (unignoredAncs.size > 0) {
+                        const gitFallback = await PathGlob.loadGitIgnoreFallback(
+                            repository,
+                            [childRepoRel],
+                            gitFallbackCache,
+                        );
+                        const gitDecision = PathGlob.evaluateIgnoreSync(
+                            childRepoRel,
+                            false,
+                            gitFallback,
+                            "",
+                            unignoredAncs,
+                        );
+                        if (gitDecision?.ignored !== true) {
+                            out.add(key);
+                        }
+                    }
+                }
+            }
+        };
+
+        await walkReachable(relScan);
+        return [...out];
+    }
+
     static async resolveGitMembership(
         db: Db,
         workspaceId: number,
@@ -873,8 +1238,8 @@ export default class GitMembership {
         };
     }
 
-    // {§membership} The ignore rule that excludes `key`, as git reports it: its file, shown beneath the
-    // repository or the home as `~/`, and its line; null when nothing ignores it or no automatic repository governs it.
+    // {§membership} The ignore rule that excludes `key` across `.ignore` > `.gitignore`: its file, shown
+    // beneath the repository / workspace root or the home as `~/`, and its line; null when nothing ignores it.
     static async ignoreSource(db: Db, workspaceId: number, key: string, signal: AbortSignal | undefined): Promise<{ file: string; line: number } | null> {
         const root = await GitMembership.#loadWorkspaceRoot(db, workspaceId);
         if (root === null) return null;
@@ -885,18 +1250,11 @@ export default class GitMembership {
             if (!(await ProjectRootPolicy.isWithinDirectory(root, resolve(root, key)))) return null;
         }
         const repository = await GitMembership.#governingRepository(db, workspaceId, root, key, signal);
-        if (repository === null) return null;
-        const repositoryPath = relative(repository, resolve(root, key));
-        if (repositoryPath === "" || repositoryPath.startsWith("..") || isAbsolute(repositoryPath)) return null;
-        // `<source> NUL <line> NUL <pattern> NUL <path> NUL`; no output, nothing ignores it; a negated pattern's match is
-        // a path re-included.
-        const [source = "", line = "", pattern = ""] = (await GitMembership.#checkIgnore(repository, [repositoryPath], true, signal)).split("\u0000");
-        if (source.length === 0 || pattern.startsWith("!")) return null;
-        const file = isAbsolute(source) ? new HostPaths().abbreviateUserPath(source) : source;
-        return { file, line: Number(line) };
+        return GitMembership.#ignoreSourceForKey(root, repository, key, signal);
     }
 
-    // Whether the active repository ignores `key`; null when no automatic repository governs it.
+    // Whether the active workspace ignore stack (`.ignore` > `.gitignore`) ignores `key`; null when
+    // neither an automatic repository nor any `.ignore` file governs it.
     static async isIgnored(db: Db, workspaceId: number, key: string, signal: AbortSignal | undefined): Promise<boolean | null> {
         const root = await GitMembership.#loadWorkspaceRoot(db, workspaceId);
         if (root === null) return null;
@@ -907,8 +1265,16 @@ export default class GitMembership {
             if (!(await ProjectRootPolicy.isWithinDirectory(root, resolve(root, key)))) return null;
         }
         const repository = await GitMembership.#governingRepository(db, workspaceId, root, key, signal);
-        if (repository === null) return null;
-        return GitMembership.#isIgnoredByRepository(root, repository, key, signal);
+        const resolvedIsDir = (await stat(resolve(root, key)).catch(() => null))?.isDirectory() === true;
+        const { decisions, hasDotIgnore } = await GitMembership.#evaluateWorkspaceIgnoreBatch(
+            root,
+            repository,
+            [{ key, isDir: resolvedIsDir }],
+            signal,
+        );
+        if (repository === null && !hasDotIgnore) return null;
+        if (!decisions.has(key)) return null;
+        return decisions.get(key)?.ignored === true;
     }
 
     // The files one include pattern names on disk — the members family's preview of an `add`.
@@ -928,37 +1294,46 @@ export default class GitMembership {
         return GitMembership.#scanIncluded(root, [pattern], signal, gitAllowed, repository, isUnrootedHome);
     }
 
-    // Which of `paths` the active repository ignores, in one `git check-ignore` pass per governing repository.
+    // Which of `paths` the active workspace ignore stack (`.ignore` > `.gitignore`) ignores, in at most
+    // one `git check-ignore` pass per governing repository.
     static async ignoredSubset(db: Db, workspaceId: number, paths: readonly string[], signal: AbortSignal | undefined): Promise<Set<string>> {
         const ignored = new Set<string>();
         if (paths.length === 0) return ignored;
         const root = await GitMembership.#loadWorkspaceRoot(db, workspaceId);
         if (root === null) return ignored;
         const wsEnv = await WorkspaceConfig.resolve(db, workspaceId);
-        if (wsEnv.PLURNK_SERVICE_GIT_ALLOWED !== "1") return ignored;
+        const gitAllowed = wsEnv.PLURNK_SERVICE_GIT_ALLOWED === "1";
         const repoByDir = new Map<string, string | null>();
-        const keysByRepo = new Map<string, Map<string, string>>();
+        const itemsByRepo = new Map<string | null, Array<{ readonly key: string; readonly isDir: boolean }>>();
         for (const key of paths) {
-            const dir = await GitMembership.#governingDirectory(root, key);
-            let repository = repoByDir.get(dir);
-            if (repository === undefined) {
-                repository = (await GitMembership.#automaticRepository(dir, signal, root)).repository;
-                repoByDir.set(dir, repository);
+            let repository: string | null = null;
+            if (gitAllowed) {
+                const dir = await GitMembership.#governingDirectory(root, key);
+                const cached = repoByDir.get(dir);
+                if (cached !== undefined) {
+                    repository = cached;
+                } else {
+                    repository = (await GitMembership.#automaticRepository(dir, signal, root)).repository;
+                    repoByDir.set(dir, repository);
+                }
             }
-            if (repository === null) continue;
-            const repositoryPath = relative(repository, resolve(root, key));
-            if (repositoryPath === "" || repositoryPath.startsWith("..") || isAbsolute(repositoryPath)) continue;
-            let keys = keysByRepo.get(repository);
-            if (keys === undefined) {
-                keys = new Map<string, string>();
-                keysByRepo.set(repository, keys);
+            const isDir = (await stat(resolve(root, key)).catch(() => null))?.isDirectory() === true;
+            let items = itemsByRepo.get(repository);
+            if (items === undefined) {
+                items = [];
+                itemsByRepo.set(repository, items);
             }
-            keys.set(repositoryPath, key);
+            items.push({ key, isDir });
         }
-        for (const [repository, keys] of keysByRepo) {
-            for (const repositoryPath of (await GitMembership.#checkIgnore(repository, [...keys.keys()], false, signal)).split("\0")) {
-                const key = keys.get(repositoryPath);
-                if (key !== undefined) ignored.add(key);
+        for (const [repository, items] of itemsByRepo) {
+            const { decisions } = await GitMembership.#evaluateWorkspaceIgnoreBatch(
+                root,
+                repository,
+                items,
+                signal,
+            );
+            for (const [key, decision] of decisions) {
+                if (decision?.ignored === true) ignored.add(key);
             }
         }
         return ignored;
@@ -1006,6 +1381,7 @@ export default class GitMembership {
         gitAllowedOverride?: boolean,
         rootRepositoryOverride?: string | null,
         isUnrootedHome = false,
+        respectIgnore = false,
     ): Promise<string[]> {
         const policy = GitMembership.#policyFailClosed();
         if (policy.mode === "none") return [];
@@ -1081,7 +1457,7 @@ export default class GitMembership {
                 }
             }
             const staticDir = staticPrefix.length === 0 ? root : resolve(root, staticPrefix);
-            for await (const rawRel of PathGlob.iterate(pattern, root, staticDir)) {
+            for await (const rawRel of PathGlob.iterate(pattern, root, staticDir, { respectIgnore })) {
                 if (signal?.aborted) return [...matches];
                 const rel = Namespace.canonicalize(rawRel, root);
                 if (rel === null) continue;
