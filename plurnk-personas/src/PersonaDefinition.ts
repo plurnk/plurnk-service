@@ -8,6 +8,7 @@ import {
     Validator,
     isRecord,
     isSessionVisibility,
+    normalizeFunctionalitySelectors,
     normalizeSessionCapabilityScope,
     type ApplicationPersonaProjection,
     type Effort,
@@ -75,8 +76,6 @@ const isEffort = (value: unknown): value is Effort =>
 
 export const isInlineDefinition = (value: PersonaDefinition): value is PersonaInlineDefinition =>
     "description" in value && "body" in value;
-
-const MCP_SERVER_ALIAS = /^[a-z][a-z0-9_-]*$/u;
 
 const PERSONA_SELECTOR_LIST_SCHEMA: JsonSchema = Object.freeze({
     anyOf: [
@@ -201,35 +200,18 @@ export const validatePersonaSkills = (
     extensions: Readonly<Record<string, unknown>> = {},
 ): readonly string[] => {
     const rawTokens = readSelectorTokens(value, "skills", label, extensions);
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const token of rawTokens) {
-        if (token !== "*") {
-            const negated = token.startsWith("!");
-            const alias = negated ? token.slice(1) : token;
-            if (negated && alias === "plurnk") {
-                throw refusePersona(
-                    "persona-invalid",
-                    400,
-                    `${label} 'skills' cannot disable built-in skill 'plurnk' ('!plurnk').`,
-                    extensions,
-                );
-            }
-            if (alias.length === 0 || !SKILL_NAME.test(alias)) {
-                throw refusePersona(
-                    "persona-invalid",
-                    400,
-                    `${label} 'skills' contains invalid skill selector ${JSON.stringify(token)}.`,
-                    extensions,
-                );
-            }
-        }
-        if (!seen.has(token)) {
-            seen.add(token);
-            out.push(token);
-        }
+    const normalized = normalizeFunctionalitySelectors("skills", rawTokens);
+    if (!normalized.ok) {
+        throw refusePersona(
+            "persona-invalid",
+            400,
+            normalized.reason === "builtin-plurnk"
+                ? `${label} 'skills' cannot disable built-in skill 'plurnk' ('!plurnk').`
+                : `${label} 'skills' contains invalid skill selector ${JSON.stringify(normalized.token)}.`,
+            extensions,
+        );
     }
-    return out;
+    return normalized.selectors;
 };
 
 export const validatePersonaMcp = (
@@ -238,35 +220,18 @@ export const validatePersonaMcp = (
     extensions: Readonly<Record<string, unknown>> = {},
 ): readonly string[] => {
     const rawTokens = readSelectorTokens(value, "mcp", label, extensions);
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const token of rawTokens) {
-        if (token !== "*") {
-            const negated = token.startsWith("!");
-            const alias = negated ? token.slice(1) : token;
-            if (alias === "plurnk") {
-                throw refusePersona(
-                    "persona-invalid",
-                    400,
-                    `${label} 'mcp' cannot target built-in server 'plurnk' (${JSON.stringify(token)}).`,
-                    extensions,
-                );
-            }
-            if (alias.length === 0 || !MCP_SERVER_ALIAS.test(alias)) {
-                throw refusePersona(
-                    "persona-invalid",
-                    400,
-                    `${label} 'mcp' contains invalid MCP server selector ${JSON.stringify(token)}.`,
-                    extensions,
-                );
-            }
-        }
-        if (!seen.has(token)) {
-            seen.add(token);
-            out.push(token);
-        }
+    const normalized = normalizeFunctionalitySelectors("mcp", rawTokens);
+    if (!normalized.ok) {
+        throw refusePersona(
+            "persona-invalid",
+            400,
+            normalized.reason === "builtin-plurnk"
+                ? `${label} 'mcp' cannot target built-in server 'plurnk' (${JSON.stringify(normalized.token)}).`
+                : `${label} 'mcp' contains invalid MCP server selector ${JSON.stringify(normalized.token)}.`,
+            extensions,
+        );
     }
-    return out;
+    return normalized.selectors;
 };
 
 export const validatePersonaVisibility = (

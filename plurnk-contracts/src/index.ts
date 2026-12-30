@@ -267,7 +267,11 @@ export {
     projectPersonaProfile,
 } from "./Application.ts";
 export type * from "./Application.ts";
-export { parseFunctionalityProvenance } from "./Functionality.ts";
+export {
+    MCP_SERVER_ALIAS,
+    normalizeFunctionalitySelectors,
+    parseFunctionalityProvenance,
+} from "./Functionality.ts";
 export type * from "./Functionality.ts";
 export {
     EFFORTS,
