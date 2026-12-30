@@ -26,7 +26,7 @@ const parseFilesItems = (raw: string | undefined): number | null => {
 // {§session-initialization-entry} — the closing plan NOTE after the initialization surveys.
 const INITIALIZATION_CLOSING_NOTE: NoteStatement = {
     op: "note", aside: "plan", target: null, lineMarker: null,
-    body: "Surveyed workspace capabilities, reference docs, and root entries; next turn, inspect Open Work, distill findings and plans into notes alongside tool calls, and resolve every open obligation.",
+    body: "Surveyed workspace capabilities, reference docs, and current members; next turn, inspect Open Work, distill findings and plans into notes alongside tool calls, and resolve every open obligation.",
     position: UNKNOWN_POSITION,
 };
 
@@ -214,7 +214,7 @@ export default class InitializationTurn {
                 matcher: { dialect: "xpath", raw: "//table[1]" }, body: null, lineMarker: null, position: UNKNOWN_POSITION,
             },
             {
-                op: "find", aside: "find project folder entries",
+                op: "find", aside: "find member entries",
                 target: { kind: "local", raw: "*" },
                 headers: null,
                 matcher: null,

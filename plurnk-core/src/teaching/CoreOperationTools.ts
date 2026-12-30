@@ -81,7 +81,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "read",
         target: "read",
-        summary: "Read files, entries, streams, or only the lines a pattern selects (`range` \"1,100\", \"-50,-1\", or \"1,-1\" bounds source lines).",
+        summary: "Read files (admitting untracked on-disk paths when `autoAdd` is `true`, as `find` does), entries, streams, or only the lines a pattern selects (`range` \"1,100\", \"-50,-1\", or \"1,-1\" bounds source lines).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
