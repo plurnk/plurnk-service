@@ -841,16 +841,18 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         pathname: string,
         ctx: PlurnkSchemeContext,
         maxLogEntryId: number | null,
-    ): Promise<{ status: number; ids: number[]; error?: string }> {
+    ): Promise<{ status: number; ids: number[]; pieces?: readonly { readonly piece: string; readonly ids: readonly number[] }[]; error?: string }> {
         const pieces = splitLogTargets(pathname);
         if (pieces === null) return this.#resolveOne(pathname, ctx, maxLogEntryId);
         const ids = new Set<number>();
+        const resolvedPieces: Array<{ readonly piece: string; readonly ids: readonly number[] }> = [];
         for (const piece of pieces) {
             const resolved = await this.#resolveOne(piece, ctx, maxLogEntryId);
             if (resolved.status === 400) return resolved;
+            resolvedPieces.push({ piece, ids: resolved.ids });
             for (const id of resolved.ids) ids.add(id);
         }
-        if (ids.size > 0) return { status: 200, ids: [...ids] };
+        if (ids.size > 0) return { status: 200, ids: [...ids], pieces: resolvedPieces };
         return { status: pieces.every((piece) => parseCoordinate(piece) !== null) ? 404 : 204, ids: [] };
     }
 
@@ -975,7 +977,7 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                 plan: null,
             };
         }
-        return Log.#scopedPlan(statement, ctx, matched.ids, false, maxLogEntryId);
+        return Log.#scopedPlan(statement, ctx, matched.ids, false, undefined, maxLogEntryId);
     }
 
         if (statement.target === null) {
@@ -997,16 +999,46 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         const selected = await this.#resolveIds(pathname, ctx, maxLogEntryId);
         if (selected.status === 204) return { result: { status: 204, matched: 0 }, plan: null };
         if (selected.status !== 200) return Log.#selectionFailure(selected, pathname, ctx, maxLogEntryId, "curation-failed");
-        return Log.#scopedPlan(statement, ctx, selected.ids, parseCoordinate(normalizeLogTarget(pathname)) !== null, maxLogEntryId);
+        return Log.#scopedPlan(statement, ctx, selected.ids, parseCoordinate(normalizeLogTarget(pathname)) !== null, selected.pieces, maxLogEntryId);
     }
 
-    // {§log-history-projection} — Turn-1 `_plurnk` initialization entries are non-curatable; any selection
-    // touching one refuses atomically without modifying the projection.
+    // {§log-history-projection} — Turn-1 `_plurnk` initialization entries are non-curatable:
+    // initialization-only selections and explicit initialization-only `|` pieces refuse atomically,
+    // whereas broad sweeps matching curatable rows alongside initialization entries skip initialization rows.
+    static async #admitCuratableRows(
+        statement: KillStatement,
+        rows: readonly CurationTargetRow[],
+        pieces: readonly { readonly piece: string; readonly ids: readonly number[] }[] | undefined,
+        ctx: PlurnkSchemeContext,
+        maxLogEntryId: number | null,
+    ): Promise<{ readonly curatable: readonly CurationTargetRow[] } | { readonly refusal: LogCurationOutcome }> {
+        if (pieces !== undefined) {
+            const byId = new Map(rows.map((row) => [row.id, row]));
+            for (const { piece, ids } of pieces) {
+                if (ids.length === 0) continue;
+                const pieceRows = ids
+                    .map((id) => byId.get(id))
+                    .filter((row): row is CurationTargetRow => row !== undefined);
+                if (pieceRows.length > 0 && pieceRows.every((row) => row.turn_kind === "initialization")) {
+                    const refusal = await Log.#initializationRefusal(statement, pieceRows, ctx, maxLogEntryId, piece);
+                    if (refusal !== null) return { refusal };
+                }
+            }
+        }
+        const curatable = rows.filter((row) => row.turn_kind !== "initialization");
+        if (curatable.length === 0) {
+            const refusal = await Log.#initializationRefusal(statement, rows, ctx, maxLogEntryId);
+            if (refusal !== null) return { refusal };
+        }
+        return { curatable };
+    }
+
     static async #initializationRefusal(
         statement: KillStatement,
         rows: readonly CurationTargetRow[],
         ctx: PlurnkSchemeContext,
         maxLogEntryId: number | null,
+        targetPathname?: string,
     ): Promise<LogCurationOutcome | null> {
         const initRows = rows.filter((row) => row.turn_kind === "initialization");
         if (initRows.length === 0) return null;
@@ -1032,9 +1064,11 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                 .filter((turnSeq) => Number.isSafeInteger(turnSeq) && turnSeq >= 2);
             if (laterTurns.length > 0) {
                 const latestTurn = Math.max(...laterTurns);
-                const rawPath = statement.target === null
-                    ? ""
-                    : (statement.target.kind === "url" ? statement.target.pathname : statement.target.raw).replace(/^\//u, "");
+                const rawPath = targetPathname !== undefined
+                    ? targetPathname
+                    : statement.target === null
+                        ? ""
+                        : (statement.target.kind === "url" ? statement.target.pathname : statement.target.raw).replace(/^\//u, "");
                 const segments = normalizeLogTarget(rawPath).split("/").filter((s) => s.length > 0);
                 const lastSegment = segments.at(-1);
                 const opSegment = segments.length >= 4 && segments[3] !== "*" && segments[3] !== "**"
@@ -1094,23 +1128,24 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         ctx: PlurnkSchemeContext,
         ids: number[],
         exact: boolean,
+        pieces: readonly { readonly piece: string; readonly ids: readonly number[] }[] | undefined,
         maxLogEntryId: number | null,
     ): Promise<LogCurationOutcome> {
         const rows = await ctx.db.log_curation_targets.all<CurationTargetRow>({ ids: JSON.stringify(ids), turn_id: ctx.turnId });
         if (rows.length !== ids.length) {
             throw new Error("Log curation selection changed before its visibility plan was resolved.");
         }
-        const initRefusal = await Log.#initializationRefusal(statement, rows, ctx, maxLogEntryId);
-        if (initRefusal !== null) return initRefusal;
+        const admitted = await Log.#admitCuratableRows(statement, rows, pieces, ctx, maxLogEntryId);
+        if ("refusal" in admitted) return admitted.refusal;
         const targets: Array<LogCurationPlan["targets"][number]> = [];
-        for (const row of rows) {
+        for (const row of admitted.curatable) {
             const target = Log.#scopedRowTarget(statement, row, exact);
             if ("plan" in target) return target;
             targets.push(target);
         }
         const summary = Log.#curationSummary(targets);
         return {
-            result: { status: 200, matched: rows.length, ...summary },
+            result: { status: 200, matched: admitted.curatable.length, ...summary },
             plan: {
                 targets,
                 add: [],
@@ -1244,7 +1279,13 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         ctx: PlurnkSchemeContext,
         maxLogEntryId: number | null,
     ): Promise<LogCurationOutcome> {
-        const selected: { status: number; ids: number[]; error?: string; problem?: ProblemDetails } = statement.matcher === null
+        const selected: {
+            status: number;
+            ids: number[];
+            pieces?: readonly { readonly piece: string; readonly ids: readonly number[] }[];
+            error?: string;
+            problem?: ProblemDetails;
+        } = statement.matcher === null
             ? await this.#resolveIds(pathname, ctx, maxLogEntryId)
             : await this.#resolveByMatcher(statement, ctx, maxLogEntryId);
         if (selected.status === 204) return { result: { status: 204, matched: 0 }, plan: null };
@@ -1259,9 +1300,9 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         if (rows.length !== selected.ids.length) {
             throw new Error("Log KILL selection changed before its projection plan was resolved.");
         }
-        const initRefusal = await Log.#initializationRefusal(statement, rows, ctx, maxLogEntryId);
-        if (initRefusal !== null) return initRefusal;
-        const targets = rows.map((row) => {
+        const admitted = await Log.#admitCuratableRows(statement, rows, selected.pieces, ctx, maxLogEntryId);
+        if ("refusal" in admitted) return admitted.refusal;
+        const targets = admitted.curatable.map((row) => {
             const folded = LogVisibility.parse(row.folded);
             return {
                 id: row.id,
@@ -1273,7 +1314,7 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         });
         const summary = Log.#curationSummary(targets);
         return {
-            result: { status: 200, matched: rows.length, ...summary },
+            result: { status: 200, matched: admitted.curatable.length, ...summary },
             plan: {
                 targets,
                 add: [],

@@ -1346,7 +1346,7 @@ for (const partial of [false, true]) {
     });
 }
 
-test("{§log-history-projection} {§operation-results}: whole kill, scoped kill, mixed-turn glob kill, and move on Turn-1 initialization entries refuse atomically with 409 initialization-not-curatable", async (t) => {
+test("{§log-history-projection} {§operation-results}: initialization-only targets and explicit initialization-only `|` pieces refuse atomically with 409 initialization-not-curatable while multi-turn sweeps skip initialization rows (#1860)", async (t) => {
     const db = await openMigrated();
     t.after(() => db.close());
     const workspaceId = await insertWorkspace(db, "init-guard-matrix");
@@ -1356,19 +1356,31 @@ test("{§log-history-projection} {§operation-results}: whole kill, scoped kill,
     const schemes = new SchemeRegistry();
     const engine = new Engine({ db, schemes, mimetypes: DEFAULT_MIMETYPES });
     await engine.dispatch({
-        statement: editStmt(urlPath("workspace", "/seed.txt"), "alpha\nbeta"),
+        statement: editStmt(urlPath("workspace", "/seed.txt"), "init-only-token\nalpha\nbeta"),
         workspaceId, sessionId, loopId, turnId: initTurn.id, sequence: 1, origin: "_plurnk",
     });
     await engine.dispatch({
         statement: parseDsl('await plurnk.read({"path":"workspace:///seed.txt","range":"1,-1"})')[0],
         workspaceId, sessionId, loopId, turnId: initTurn.id, sequence: 2, origin: "_plurnk",
     });
+    await engine.dispatch({
+        statement: parseDsl('await plurnk.find({"path":"workspace:///*"})')[0],
+        workspaceId, sessionId, loopId, turnId: initTurn.id, sequence: 3, origin: "_plurnk",
+    });
     await Turn.complete(db, initTurn.id, 200);
 
     const modelTurn2 = await insertTurn(db, loopId, 2, 200);
     await engine.dispatch({
-        statement: parseDsl('await plurnk.read({"path":"workspace:///seed.txt","range":"1,-1"})')[0],
+        statement: parseDsl('await plurnk.read({"path":"workspace:///seed.txt","range":"2,3"})')[0],
         workspaceId, sessionId, loopId, turnId: modelTurn2, sequence: 1, origin: "model",
+    });
+    await engine.dispatch({
+        statement: editStmt(urlPath("workspace", "/turn2.txt"), "turn-2 alpha body"),
+        workspaceId, sessionId, loopId, turnId: modelTurn2, sequence: 2, origin: "model",
+    });
+    await engine.dispatch({
+        statement: parseDsl('await plurnk.read({"path":"workspace:///turn2.txt","range":"1,-1"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn2, sequence: 3, origin: "model",
     });
 
     const modelTurn3 = await insertTurn(db, loopId, 3, 102);
@@ -1386,65 +1398,114 @@ test("{§log-history-projection} {§operation-results}: whole kill, scoped kill,
     assert.equal(scopedKill.status, 409);
     assert.equal(scopedKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
 
-    const mixedRangeKill = await engine.dispatch({
-        statement: parseDsl('await plurnk.kill({"path":"log:///1/[1-2]/*/read"})')[0],
+    const explicitPipePieceKill = await engine.dispatch({
+        statement: killStmt(urlPath("log", "/1/1/2/read|log:///1/2/1/read")),
         workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 3, origin: "model",
     });
-    assert.equal(mixedRangeKill.status, 409);
-    assert.equal(mixedRangeKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+    assert.equal(explicitPipePieceKill.status, 409, "explicit `|` piece targeting only initialization row refuses atomically");
+    assert.equal(explicitPipePieceKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
     assert.equal(
-        mixedRangeKill.problem?.recovery,
+        explicitPipePieceKill.problem?.recovery,
         'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/*/read" } })',
     );
 
-    const initOnlyWildcardKill = await engine.dispatch({
-        statement: parseDsl('await plurnk.kill({"path":"log:///1/**/edit"})')[0],
+    const explicitPipeGlobPieceKill = await engine.dispatch({
+        statement: killStmt(urlPath("log", "/1/2/1/read|log:///1/1/*")),
         workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 4, origin: "model",
+    });
+    assert.equal(explicitPipeGlobPieceKill.status, 409, "trailing `|` piece targeting only initialization turn refuses atomically");
+    assert.equal(explicitPipeGlobPieceKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+    assert.equal(
+        explicitPipeGlobPieceKill.problem?.recovery,
+        'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/*" } })',
+    );
+
+    const initOnlyWildcardKill = await engine.dispatch({
+        statement: parseDsl('await plurnk.kill({"path":"log:///1/**/find"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 5, origin: "model",
     });
     assert.equal(initOnlyWildcardKill.status, 409, "wildcard matching only Turn-1 initialization entries refuses with 409");
     assert.equal(initOnlyWildcardKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+    assert.equal(
+        initOnlyWildcardKill.problem?.recovery,
+        'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/*/find" } })',
+    );
+
+    const initOnlyMatcherKill = await engine.dispatch({
+        statement: parseDsl('await plurnk.kill({"path":"log:///1/**","pattern":"/init-only-token/"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 6, origin: "model",
+    });
+    assert.equal(initOnlyMatcherKill.status, 409, "matcher matching only Turn-1 initialization entries refuses with 409");
+    assert.equal(initOnlyMatcherKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
 
     const moveFromInit = await engine.dispatch({
         statement: parseDsl('await plurnk.move({"from":"log:///1/1/2/read","to":"workspace:///stolen.txt"})')[0],
-        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 5, origin: "model",
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 7, origin: "model",
     });
     assert.equal(moveFromInit.status, 409);
     assert.equal(moveFromInit.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
 
     const stolen = await engine.dispatch({
         statement: parseDsl('await plurnk.read({"path":"workspace:///stolen.txt"})')[0],
-        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 6, origin: "model",
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 8, origin: "model",
     });
     assert.equal(stolen.status, 404, "atomic 409 move refusal writes zero destination entries");
 
-    const active = await db.engine_render_log.all<{ op: string; turn_seq: number; folded: string }>({ session_id: sessionId });
-    assert.equal(active.filter((r) => r.turn_seq === 1 && r.folded === "[]").length, 2, "zero Turn-1 initialization rows were retired or folded");
-    assert.equal(active.filter((r) => r.turn_seq === 2 && r.op === "read" && r.folded === "[]").length, 1, "atomic mixed-range refusal left Turn-2 read untouched");
-    assert.equal(active.some((r) => r.turn_seq === 3 && (r.op === "kill" || r.op === "move")), false, "stateless 409 curation refusals initialize active = 0");
+    const activeAfterRefusals = await db.engine_render_log.all<{ op: string; turn_seq: number; folded: string }>({ session_id: sessionId });
+    assert.equal(activeAfterRefusals.filter((r) => r.turn_seq === 1 && r.folded === "[]").length, 3, "zero Turn-1 initialization rows were retired or folded");
+    assert.equal(activeAfterRefusals.filter((r) => r.turn_seq === 2 && r.op === "read" && r.folded === "[]").length, 2, "atomic `|` refusal left Turn-2 reads untouched");
+    assert.equal(activeAfterRefusals.some((r) => r.turn_seq === 3 && (r.op === "kill" || r.op === "move")), false, "stateless 409 curation refusals initialize active = 0");
 
+    const mixedScopedTrim = await engine.dispatch({
+        statement: parseDsl('await plurnk.kill({"path":"log:///1/[1-2]/*/read","range":"1"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 9, origin: "model",
+    });
+    assert.equal(mixedScopedTrim.status, 200, "multi-turn scoped trim skips Turn-1 initialization read and trims Turn-2 reads");
+    assert.equal((mixedScopedTrim as Record<string, unknown>).matched, 2);
+    assert.equal((mixedScopedTrim as Record<string, unknown>).trimmed, 2);
+
+    const mixedRangeKill = await engine.dispatch({
+        statement: parseDsl('await plurnk.kill({"path":"log:///1/[1-2]/*/read"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 10, origin: "model",
+    });
+    assert.equal(mixedRangeKill.status, 200, "multi-turn bracket range skips Turn-1 initialization rows and retires Turn-2 reads");
+    assert.equal((mixedRangeKill as Record<string, unknown>).matched, 2);
+    assert.equal((mixedRangeKill as Record<string, unknown>).retired, 2);
+
+    const mixedBroadMatcherKill = await engine.dispatch({
+        statement: parseDsl('await plurnk.kill({"path":"log:///1/**","pattern":"/alpha/"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 11, origin: "model",
+    });
+    assert.equal(mixedBroadMatcherKill.status, 200, "broad matcher sweep skips Turn-1 initialization rows and retires Turn-2 edit");
+    assert.equal((mixedBroadMatcherKill as Record<string, unknown>).matched, 1);
+    assert.equal((mixedBroadMatcherKill as Record<string, unknown>).retired, 1);
+
+    const afterMixedSweeps = await db.engine_render_log.all<{ op: string; turn_seq: number; folded: string }>({ session_id: sessionId });
+    assert.equal(afterMixedSweeps.filter((r) => r.turn_seq === 1 && r.folded === "[]").length, 3, "Turn-1 initialization rows remain active and unfolded across multi-turn sweeps");
+    assert.equal(afterMixedSweeps.some((r) => r.turn_seq === 2 && (r.op === "read" || r.op === "edit")), false, "Turn-2 curatable rows were retired");
+
+    const modelTurn3b = await insertTurn(db, loopId, 4, 200);
+    await engine.dispatch({
+        statement: parseDsl('await plurnk.read({"path":"workspace:///seed.txt","range":"2,3"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3b, sequence: 1, origin: "model",
+    });
+    await engine.dispatch({
+        statement: parseDsl('await plurnk.read({"path":"workspace:///seed.txt","range":"3"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3b, sequence: 2, origin: "model",
+    });
     const wildcardTouchingInit = await engine.dispatch({
         statement: parseDsl('await plurnk.kill({"path":"log:///1/**/read"})')[0],
-        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 7, origin: "model",
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 12, origin: "model",
     });
-    assert.equal(wildcardTouchingInit.status, 409, "multi-turn wildcard matching Turn-1 initialization read refuses atomically with 409");
-    assert.equal(wildcardTouchingInit.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
-    assert.equal(
-        wildcardTouchingInit.problem?.recovery,
-        'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/*/read" } })',
-    );
-
-        const turn2OnlyKill = await engine.dispatch({
-            statement: parseDsl('await plurnk.kill({"path":"log:///1/2/*/read"})')[0],
-            workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 8, origin: "model",
-        });
-        assert.equal(turn2OnlyKill.status, 200, "Turn-2+ selector retires Turn-2 read cleanly");
-        assert.equal((turn2OnlyKill as Record<string, unknown>).targets, undefined, "200 log:/// kill omits resource targets");
-        const afterTurn2Kill = await db.engine_render_log.all<{ op: string; turn_seq: number; folded: string }>({ session_id: sessionId });
-        assert.equal(afterTurn2Kill.filter((r) => r.turn_seq === 1 && r.folded === "[]").length, 2, "Turn-1 initialization rows remain untouched");
-        assert.equal(afterTurn2Kill.some((r) => r.turn_seq === 2 && r.op === "read"), false, "Turn-2 read was retired");
+    assert.equal(wildcardTouchingInit.status, 200, "multi-turn `**/read` skips Turn-1 initialization read and retires later curatable reads");
+    assert.equal((wildcardTouchingInit as Record<string, unknown>).matched, 2);
+    assert.equal((wildcardTouchingInit as Record<string, unknown>).retired, 2);
+    const afterWildcardSweep = await db.engine_render_log.all<{ op: string; turn_seq: number; folded: string }>({ session_id: sessionId });
+    assert.equal(afterWildcardSweep.filter((r) => r.turn_seq === 1 && r.folded === "[]").length, 3, "Turn-1 initialization rows remain untouched");
+    assert.equal(afterWildcardSweep.some((r) => r.turn_seq >= 2 && r.op === "read"), false, "all Turn-2+ reads were retired");
 
         // Bracketed single multi-digit integer `[10]` in a decimal coordinate slot selects Turn 10 rather than POSIX char class `[10]` (#672, {§log-kill-scope}).
-        for (let seq = 4; seq <= 10; seq += 1) {
+        for (let seq = 5; seq <= 10; seq += 1) {
             const tId = await insertTurn(db, loopId, seq, 200);
             if (seq === 10) {
                 await engine.dispatch({
@@ -1460,7 +1521,7 @@ test("{§log-history-projection} {§operation-results}: whole kill, scoped kill,
         });
         assert.equal(bracketedTenKill.status, 200, "log:///1/[10]/*/... normalizes [10] to Turn 10 without matching Turn 1 initialization");
         const afterBracketTen = await db.engine_render_log.all<{ op: string; turn_seq: number }>({ session_id: sessionId });
-        assert.equal(afterBracketTen.filter((r) => r.turn_seq === 1).length, 2, "Turn-1 initialization rows remain active");
+        assert.equal(afterBracketTen.filter((r) => r.turn_seq === 1).length, 3, "Turn-1 initialization rows remain active");
         assert.equal(afterBracketTen.some((r) => r.turn_seq === 10 && r.op === "read"), false, "Turn-10 read was retired");
 
         // Single-item braces `{read}` / `{12}` and bracketed op leaves `[read]` / `[read,note]` normalize across FIND and KILL (#675, {§log-kill-scope}).
