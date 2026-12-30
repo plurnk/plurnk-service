@@ -5,10 +5,16 @@ import SqlRiteSync from "@possumtech/sqlrite/sync";
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isProviderAdapter } from "./project.ts";
-import type { ModelCost, ModelInfo, ModelReasoningOption, ProviderInfo } from "./index.ts";
+import type {
+    ModelCost,
+    ModelInfo,
+    ModelInterleaved,
+    ModelReasoningOption,
+    ProviderInfo,
+} from "./index.ts";
 import type { SqlRiteOptions, SqlRiteSync as CatalogSqlRite } from "../SqlRite.js";
 
-const CATALOG_SCHEMA_VERSION = "1";
+const CATALOG_SCHEMA_VERSION = "2";
 
 const WRITE_SQL_DIR = fileURLToPath(new URL("./sql/write", import.meta.url));
 const READ_SQL_DIR = fileURLToPath(new URL("./sql/read", import.meta.url));
@@ -45,6 +51,8 @@ export type ModelRow = {
     readonly cost_reasoning: number | null;
     readonly cost_cache_read: number | null;
     readonly cost_cache_write: number | null;
+    readonly interleaved: string | null;
+    readonly canonical_model_id: string | null;
 };
 
 export type QueryModelRow = ModelRow & {
@@ -64,6 +72,10 @@ type CatalogReadHandle = Pick<
     | "catalog_lookup_model"
     | "catalog_resolve_leaf_suffix"
     | "catalog_resolve_path_suffix"
+    | "catalog_lookup_model_by_lower_selector"
+    | "catalog_lookup_model_by_lower_canonical"
+    | "catalog_lookup_model_by_lower_id"
+    | "catalog_lookup_model_by_lower_suffix"
     | "catalog_list_models"
     | "catalog_count_providers"
     | "catalog_count_models"
@@ -148,6 +160,31 @@ export class CatalogStore {
         return this.#db.catalog_resolve_path_suffix.all<ModelRow>({ provider_id: providerId, slash_suffix: slashSuffix });
     }
 
+    lookupModelByLowerSelector(selectorLower: string): ModelRow | undefined {
+        return this.#db.catalog_lookup_model_by_lower_selector.get<ModelRow>({ selector_lower: selectorLower });
+    }
+
+    lookupModelByLowerCanonical(canonicalLower: string, preferredProvider: string): ModelRow | undefined {
+        return this.#db.catalog_lookup_model_by_lower_canonical.get<ModelRow>({
+            canonical_lower: canonicalLower,
+            preferred_provider: preferredProvider,
+        });
+    }
+
+    lookupModelByLowerId(idLower: string, preferredProvider: string): ModelRow | undefined {
+        return this.#db.catalog_lookup_model_by_lower_id.get<ModelRow>({
+            id_lower: idLower,
+            preferred_provider: preferredProvider,
+        });
+    }
+
+    lookupModelByLowerSuffix(suffixLower: string, preferredProvider: string): ModelRow | undefined {
+        return this.#db.catalog_lookup_model_by_lower_suffix.get<ModelRow>({
+            suffix_lower: suffixLower,
+            preferred_provider: preferredProvider,
+        });
+    }
+
     listModels(): ModelRow[] {
         return this.#db.catalog_list_models.all<ModelRow>();
     }
@@ -224,6 +261,19 @@ export const rowToProviderInfo = (row: ProviderRow): ProviderInfo => {
     };
 };
 
+const decodeInterleaved = (raw: string | null): ModelInterleaved | undefined => {
+    if (raw === null) return undefined;
+    if (raw === "true") return true;
+    if (raw === "reasoning_content" || raw === "reasoning_details") return { field: raw };
+    return undefined;
+};
+
+const encodeInterleaved = (value: ModelInterleaved | undefined): string | null => {
+    if (value === undefined) return null;
+    if (value === true) return "true";
+    return value.field;
+};
+
 export const rowToModelInfo = (row: ModelRow): ModelInfo => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- modalities JSON arrays validated by projectCatalog
     const input = JSON.parse(row.modalities_input) as readonly string[];
@@ -247,6 +297,8 @@ export const rowToModelInfo = (row: ModelRow): ModelInfo => {
         toolCall: row.tool_call === 1,
         ...(row.structured_output === null ? {} : { structuredOutput: row.structured_output === 1 }),
         ...(row.temperature === null ? {} : { temperature: row.temperature === 1 }),
+        ...(decodeInterleaved(row.interleaved) === undefined ? {} : { interleaved: decodeInterleaved(row.interleaved)! }),
+        ...(row.canonical_model_id === null ? {} : { canonicalModelId: row.canonical_model_id }),
         modalities: { input, output },
         ...(cost === undefined ? {} : { cost }),
     };
@@ -311,6 +363,8 @@ export const writeCatalogDatabase = (
                     cost_reasoning: info.cost?.reasoningPer1M ?? null,
                     cost_cache_read: info.cost?.cacheReadPer1M ?? null,
                     cost_cache_write: info.cost?.cacheWritePer1M ?? null,
+                    interleaved: encodeInterleaved(info.interleaved),
+                    canonical_model_id: info.canonicalModelId ?? null,
                 });
             }
         }

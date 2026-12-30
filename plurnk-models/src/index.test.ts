@@ -12,7 +12,9 @@ import {
     listProviders,
     loadCatalogCache,
     lookup,
+    lookupCanonicalModel,
     lookupProvider,
+    parseRoutedModelId,
     providerCatalogSnapshot,
     providerCredentialEnvNames,
     providerNameFromCatalogId,
@@ -66,6 +68,40 @@ test("{§model-catalog-projection} the segment IS the Models.dev id", () => {
 test("{§model-catalog-projection} lookup: an unknown/local model is a miss (null) — the probe owns that case", () => {
     assert.equal(lookup("openai", "macher.gguf"), null);      // local llama-server model — not in any catalog
     assert.equal(lookup("nonprovider", "whatever"), null);     // unknown provider
+    assert.equal(lookupCanonicalModel("macher.gguf"), null);
+});
+
+test("{§model-catalog-projection} lookupCanonicalModel and parseRoutedModelId project interleaved facts and resolve vendor/quantization stems (#1856)", () => {
+    const snap = catalogSnapshot();
+    const interleavedEntry = Object.entries(snap)
+        .flatMap(([providerId, models]) => Object.entries(models).map(([id, info]) => ({ providerId, id, info })))
+        .find(({ info }) => typeof info.interleaved === "object" && info.interleaved.field === "reasoning_content");
+    assert.ok(interleavedEntry !== undefined, "expected catalog to project interleaved reasoning_content models");
+    assert.deepEqual(
+        lookup(interleavedEntry.providerId, interleavedEntry.id)?.interleaved,
+        { field: "reasoning_content" },
+    );
+
+    assert.deepEqual(parseRoutedModelId("~zai-org/GLM-5.1-FP8:fastest"), {
+        baseId: "zai-org/GLM-5.1-FP8",
+        vendor: "zai-org",
+        leaf: "glm-5.1-fp8",
+        routeHint: "fastest",
+    });
+
+    const zaiModelId = Object.keys(snap.zai ?? {})[0];
+    assert.ok(zaiModelId !== undefined);
+    const zaiCanonical = lookup("zai", zaiModelId);
+    assert.ok(zaiCanonical !== null);
+    const stemmedZai = lookupCanonicalModel(`zai-org/${zaiModelId.toUpperCase()}-FP8:fastest`);
+    assert.equal(stemmedZai?.contextWindow, zaiCanonical.contextWindow);
+    assert.equal(stemmedZai?.maxOutputTokens, zaiCanonical.maxOutputTokens);
+
+    const qwenVlm = lookup("alibaba", "qwen3-vl-plus");
+    assert.ok(qwenVlm !== null);
+    const stemmedQwen = lookupCanonicalModel("Qwen/Qwen3-VL-Plus-AWQ.gguf");
+    assert.equal(stemmedQwen?.contextWindow, qwenVlm.contextWindow);
+    assert.deepEqual(stemmedQwen?.modalities, qwenVlm.modalities);
 });
 
 test("{§model-catalog-projection} resolveModel: a unique provider-native suffix resolves to its catalog id", () => {

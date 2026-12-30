@@ -1,6 +1,14 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { isProviderCredentialName, lookupProvider, providerCatalogSnapshot, resolveModel, type ProviderInfo } from "@plurnk/plurnk-models";
+import {
+    isProviderCredentialName,
+    lookupProvider,
+    parseRoutedModelId,
+    providerCatalogSnapshot,
+    providerCredentialEnvNames,
+    resolveModel,
+    type ProviderInfo,
+} from "@plurnk/plurnk-models";
 import type { ProviderSpec } from "@plurnk/plurnk-aliases";
 import { errnoCode, Validator, type ModelReadiness, type ModelReadinessCause } from "@plurnk/plurnk-contracts";
 import { providerCostNormalizer } from "./accounting.ts";
@@ -63,7 +71,8 @@ const openRouterAttributionHeaders = (provider: string, env: NodeJS.ProcessEnv):
 
 export const API_KEY_FILE_MAX_BYTES = 65_536;
 
-const PROVIDER_CREDENTIAL_KEY_PATTERN = /^PLURNK_PROVIDERS_PROVIDER_([A-Z0-9_]+)_API_KEY_(?:ENV|FILE)$/u;
+const PROVIDER_DECLARATION_KEY_PATTERN =
+    /^PLURNK_PROVIDERS_PROVIDER_([A-Z0-9_]+)_(?:API_KEY_(?:ENV|FILE)|ADAPTER|BASE_URL)$/u;
 
 const keyDeclarationError = (key: string, message: string): Error & { readonly key: string } =>
     Object.assign(new Error(message), { key });
@@ -175,21 +184,87 @@ const requireApiKeyFile = (provider: string, fileKey: string, filePath: string):
     return inspected.secret;
 };
 
+const isSet = (env: NodeJS.ProcessEnv, name: string): boolean => {
+    const value = env[name];
+    return value !== undefined && value.length > 0;
+};
+
+const nonEmptyEnv = (value: string | undefined): string | undefined =>
+    value !== undefined && value.length > 0 ? value : undefined;
+
+const canUseCredentialFileCompanion = (varName: string): boolean =>
+    !varName.endsWith("_FILE") && varName !== "GOOGLE_APPLICATION_CREDENTIALS";
+
+type CredentialVarInspection =
+    | { readonly status: "present"; readonly keyUsed: string; readonly secret: string }
+    | { readonly status: "missing"; readonly missingKey: string }
+    | { readonly status: "invalid_file"; readonly fileKey: string; readonly message: string };
+
+const inspectCredentialVar = (
+    provider: string,
+    env: NodeJS.ProcessEnv,
+    varName: string,
+): CredentialVarInspection => {
+    const hasDirect = isSet(env, varName);
+    const fileKey = canUseCredentialFileCompanion(varName) ? `${varName}_FILE` : undefined;
+    const hasFile = fileKey !== undefined && isSet(env, fileKey);
+    if (hasDirect && hasFile) {
+        throw keyDeclarationError(
+            fileKey,
+            `${provider} provider: ${varName} and ${fileKey} are mutually exclusive; declare one credential source.`,
+        );
+    }
+    if (hasDirect) {
+        return { status: "present", keyUsed: varName, secret: env[varName]! };
+    }
+    if (hasFile) {
+        const filePath = env[fileKey]!.trim();
+        if (filePath.length === 0 || !isAbsolute(filePath)) {
+            throw keyDeclarationError(fileKey, `${provider} provider: ${fileKey} must be an absolute file path.`);
+        }
+        const inspected = inspectApiKeyFile(provider, fileKey, filePath);
+        if (!inspected.ok) {
+            return { status: "invalid_file", fileKey, message: inspected.message };
+        }
+        return { status: "present", keyUsed: fileKey, secret: inspected.secret };
+    }
+    return { status: "missing", missingKey: varName };
+};
+
+const requireCredentialVar = (provider: string, env: NodeJS.ProcessEnv, varName: string): string | undefined => {
+    const inspected = inspectCredentialVar(provider, env, varName);
+    if (inspected.status === "present") return inspected.secret;
+    if (inspected.status === "invalid_file") {
+        throw keyDeclarationError(inspected.fileKey, inspected.message);
+    }
+    return undefined;
+};
+
 // {§model-fact-resolution} Offline validation of all configured provider credential-source and egress declarations.
 export const validateProviderDeclarationsFromEnv = (env: NodeJS.ProcessEnv): void => {
     providerEgressPolicyFromEnv(env, "providers");
     const seen = new Set<string>();
     for (const [key, value] of Object.entries(env)) {
         if (value === undefined || value.length === 0) continue;
-        const match = PROVIDER_CREDENTIAL_KEY_PATTERN.exec(key);
+        const match = PROVIDER_DECLARATION_KEY_PATTERN.exec(key);
         if (match === null) continue;
         const prefix = match[1];
         if (seen.has(prefix)) continue;
         seen.add(prefix);
-        const provider = prefix.toLowerCase();
+        const provider = prefix.toLowerCase().replaceAll("_", "-");
         const source = configuredCredentialSource(provider, env);
         if (source.kind === "file") {
             requireApiKeyFile(provider, source.fileKey, source.filePath);
+        } else if (source.kind === "env") {
+            requireCredentialVar(provider, env, source.varName);
+        } else {
+            requireCredentialVar(provider, env, `${prefix}_API_KEY`);
+        }
+    }
+    for (const credName of providerCredentialEnvNames()) {
+        if (!canUseCredentialFileCompanion(credName)) continue;
+        if (isSet(env, `${credName}_FILE`)) {
+            requireCredentialVar("providers", env, credName);
         }
     }
 };
@@ -198,37 +273,41 @@ export const configuredProviderInfo = (
     provider: string,
     env: NodeJS.ProcessEnv,
 ): ProviderInfo | null => {
-    const prefix = `PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}`;
-    const adapter = env[`${prefix}_ADAPTER`];
-    if (adapter === undefined || adapter.length === 0) return null;
+    const prefix = envPrefix(provider);
+    const propPrefix = `PLURNK_PROVIDERS_PROVIDER_${prefix}`;
+    const explicitAdapter = env[`${propPrefix}_ADAPTER`];
+    const api = env[`${propPrefix}_BASE_URL`];
+    const hasExplicitAdapter = explicitAdapter !== undefined && explicitAdapter.length > 0;
+    const hasBaseUrl = api !== undefined && api.length > 0;
+    if (!hasExplicitAdapter && (!hasBaseUrl || lookupProvider(provider) !== null)) {
+        return null;
+    }
+    const adapter = hasExplicitAdapter ? explicitAdapter : "openai-compatible";
     const source = configuredCredentialSource(provider, env);
     let keyNames: readonly string[] = [];
     if (source.kind === "env") {
         keyNames = [source.varName];
     } else if (source.kind === "file") {
         keyNames = [source.fileKey];
+    } else if (lookupProvider(provider) === null) {
+        const defaultKeyName = `${prefix}_API_KEY`;
+        if (
+            adapter !== "amazon-bedrock"
+            && adapter !== "google-vertex"
+            && (!isCompatibleAdapter(adapter)
+                || isSet(env, defaultKeyName)
+                || isSet(env, `${defaultKeyName}_FILE`))
+        ) {
+            keyNames = [defaultKeyName];
+        }
     }
-    const api = env[`${prefix}_BASE_URL`];
     return {
         id: provider,
         name: provider,
         adapter,
         env: [...keyNames],
-        ...(api === undefined || api.length === 0 ? {} : { api }),
+        ...(hasBaseUrl ? { api } : {}),
     };
-};
-
-const firstSet = (env: NodeJS.ProcessEnv, names: readonly string[]): string | undefined => {
-    for (const name of names) {
-        const value = env[name];
-        if (value !== undefined && value.length > 0) return value;
-    }
-    return undefined;
-};
-
-const isSet = (env: NodeJS.ProcessEnv, name: string): boolean => {
-    const value = env[name];
-    return value !== undefined && value.length > 0;
 };
 
 const configuredKeyNames = (
@@ -254,6 +333,11 @@ const credentialCandidates = (
     return credentials.length > 0 ? credentials : catalog.env;
 };
 
+const activeCredentialKeyName = (env: NodeJS.ProcessEnv, varName: string): string =>
+    canUseCredentialFileCompanion(varName) && !isSet(env, varName) && isSet(env, `${varName}_FILE`)
+        ? `${varName}_FILE`
+        : varName;
+
 const configuredBaseUrl = (
     provider: string,
     env: NodeJS.ProcessEnv,
@@ -261,9 +345,10 @@ const configuredBaseUrl = (
     override?: string,
 ): string | undefined => {
     const prefix = envPrefix(provider);
-    return override
-        ?? env[`PLURNK_PROVIDERS_PROVIDER_${prefix}_BASE_URL`]
-        ?? env[`${prefix}_BASE_URL`]
+    return nonEmptyEnv(override)
+        ?? nonEmptyEnv(env[`PLURNK_PROVIDERS_PROVIDER_${prefix}_BASE_URL`])
+        ?? nonEmptyEnv(env[`${prefix}_BASE_URL`])
+        ?? (provider === "google" ? nonEmptyEnv(env.GOOGLE_GEMINI_BASE_URL) : undefined)
         ?? catalog.api;
 };
 
@@ -301,19 +386,25 @@ const bedrockReadinessCauses = (
             : [missingCause("configuration", [["AWS_REGION"], ["AWS_DEFAULT_REGION"]])];
     }
     if (source.kind === "env") {
-        if (!isSet(env, source.varName)) return [missingCause("credential", [[source.varName]])];
+        const inspected = inspectCredentialVar(provider, env, source.varName);
+        if (inspected.status === "invalid_file") return [missingCause("credential", [[inspected.fileKey]])];
+        if (inspected.status !== "present") return [missingCause("credential", [[source.varName]])];
         return hasExplicitBaseUrl || region
             ? []
             : [missingCause("configuration", [["AWS_REGION"], ["AWS_DEFAULT_REGION"]])];
     }
-    const bearer = isSet(env, "AWS_BEARER_TOKEN_BEDROCK");
-    const sigv4 = isSet(env, "AWS_ACCESS_KEY_ID") && isSet(env, "AWS_SECRET_ACCESS_KEY");
-    if (bearer) {
+    const bearer = inspectCredentialVar(provider, env, "AWS_BEARER_TOKEN_BEDROCK");
+    if (bearer.status === "invalid_file") return [missingCause("credential", [[bearer.fileKey]])];
+    const accessKey = inspectCredentialVar(provider, env, "AWS_ACCESS_KEY_ID");
+    if (accessKey.status === "invalid_file") return [missingCause("credential", [[accessKey.fileKey]])];
+    const secretKey = inspectCredentialVar(provider, env, "AWS_SECRET_ACCESS_KEY");
+    if (secretKey.status === "invalid_file") return [missingCause("credential", [[secretKey.fileKey]])];
+    if (bearer.status === "present") {
         return hasExplicitBaseUrl || region
             ? []
             : [missingCause("configuration", [["AWS_REGION"], ["AWS_DEFAULT_REGION"]])];
     }
-    if (sigv4) {
+    if (accessKey.status === "present" && secretKey.status === "present") {
         return region
             ? []
             : [missingCause("configuration", [["AWS_REGION"], ["AWS_DEFAULT_REGION"]])];
@@ -342,9 +433,13 @@ const vertexReadinessCauses = (
         return inspected.ok ? [] : [missingCause("credential", [[source.fileKey]])];
     }
     if (source.kind === "env") {
-        return isSet(env, source.varName) ? [] : [missingCause("credential", [[source.varName]])];
+        const inspected = inspectCredentialVar(provider, env, source.varName);
+        if (inspected.status === "invalid_file") return [missingCause("credential", [[inspected.fileKey]])];
+        return inspected.status === "present" ? [] : [missingCause("credential", [[source.varName]])];
     }
-    if (isSet(env, "GOOGLE_CLOUD_API_KEY")) return [];
+    const cloudKey = inspectCredentialVar(provider, env, "GOOGLE_CLOUD_API_KEY");
+    if (cloudKey.status === "invalid_file") return [missingCause("credential", [[cloudKey.fileKey]])];
+    if (cloudKey.status === "present") return [];
     const adc = isSet(env, "GOOGLE_APPLICATION_CREDENTIALS");
     const project = isSet(env, "GOOGLE_VERTEX_PROJECT") || isSet(env, "GOOGLE_CLOUD_PROJECT") || isSet(env, "GCLOUD_PROJECT");
     const location = isSet(env, "GOOGLE_VERTEX_LOCATION") || isSet(env, "GOOGLE_CLOUD_LOCATION");
@@ -374,7 +469,12 @@ export const providerCredentialSpecs = (
     const prefix = envPrefix(provider);
     const baseUrlKey = provider === "openai" && env.PLURNK_PROVIDERS_PROVIDER_OPENAI_BASE_URL === undefined
         ? "OPENAI_BASE_URL"
-        : `PLURNK_PROVIDERS_PROVIDER_${prefix}_BASE_URL`;
+        : provider === "google"
+            && !isSet(env, "PLURNK_PROVIDERS_PROVIDER_GOOGLE_BASE_URL")
+            && !isSet(env, "GOOGLE_BASE_URL")
+            && isSet(env, "GOOGLE_GEMINI_BASE_URL")
+            ? "GOOGLE_GEMINI_BASE_URL"
+            : `PLURNK_PROVIDERS_PROVIDER_${prefix}_BASE_URL`;
     const source = configuredCredentialSource(provider, env);
     if (source.kind === "file") {
         return { credentialKeys: [source.fileKey], baseUrlKey };
@@ -382,22 +482,32 @@ export const providerCredentialSpecs = (
     if (catalog.adapter === "amazon-bedrock") {
         return {
             credentialKeys: source.kind === "env"
-                ? [source.varName, "AWS_REGION"]
-                : ["AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION"],
+                ? [activeCredentialKeyName(env, source.varName), "AWS_REGION"]
+                : [
+                    activeCredentialKeyName(env, "AWS_BEARER_TOKEN_BEDROCK"),
+                    activeCredentialKeyName(env, "AWS_ACCESS_KEY_ID"),
+                    activeCredentialKeyName(env, "AWS_SECRET_ACCESS_KEY"),
+                    "AWS_REGION",
+                ],
             baseUrlKey,
         };
     }
     if (catalog.adapter === "google-vertex") {
         return {
             credentialKeys: source.kind === "env"
-                ? [source.varName]
-                : ["GOOGLE_CLOUD_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_VERTEX_PROJECT", "GOOGLE_VERTEX_LOCATION"],
+                ? [activeCredentialKeyName(env, source.varName)]
+                : [
+                    activeCredentialKeyName(env, "GOOGLE_CLOUD_API_KEY"),
+                    "GOOGLE_APPLICATION_CREDENTIALS",
+                    "GOOGLE_VERTEX_PROJECT",
+                    "GOOGLE_VERTEX_LOCATION",
+                ],
             baseUrlKey,
         };
     }
     const candidates = credentialCandidates(provider, env, catalog);
     return {
-        credentialKeys: [...new Set(candidates)],
+        credentialKeys: [...new Set(candidates.map((name) => activeCredentialKeyName(env, name)))],
         baseUrlKey,
     };
 };
@@ -436,8 +546,23 @@ export const providerReadiness = (
                 causes.push(missingCause("configuration", [[
                     `PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}_API_KEY_ENV`,
                 ]]));
-            } else if (credentialRequired && firstSet(env, candidates) === undefined) {
-                causes.push(missingCause("credential", candidates.map((name) => [name])));
+            } else if (credentialRequired) {
+                let satisfied = false;
+                let invalidFileKey: string | undefined;
+                for (const name of candidates) {
+                    const inspected = inspectCredentialVar(provider, env, name);
+                    if (inspected.status === "present") {
+                        satisfied = true;
+                    } else if (inspected.status === "invalid_file" && invalidFileKey === undefined) {
+                        invalidFileKey = inspected.fileKey;
+                    }
+                }
+                if (!satisfied) {
+                    causes.push(missingCause(
+                        "credential",
+                        invalidFileKey !== undefined ? [[invalidFileKey]] : candidates.map((name) => [name]),
+                    ));
+                }
             }
         }
         if (isCompatibleAdapter(catalog.adapter) && rawUrl === undefined) {
@@ -475,6 +600,15 @@ const assertProviderReady = (
     const source = configuredCredentialSource(provider, env);
     if (source.kind === "file") {
         requireApiKeyFile(provider, source.fileKey, source.filePath);
+    } else if (source.kind === "env") {
+        requireCredentialVar(provider, env, source.varName);
+    } else {
+        const catalog = lookupProvider(provider) ?? configuredProviderInfo(provider, env);
+        if (catalog !== null) {
+            for (const name of credentialCandidates(provider, env, catalog)) {
+                requireCredentialVar(provider, env, name);
+            }
+        }
     }
     const readiness = providerReadiness(provider, env, baseUrlOverride);
     if (readiness === null || readiness.ready) return;
@@ -516,9 +650,15 @@ const requireApiKey = (
     // {§model-fact-resolution} — a catalog `env` list mixes credentials with
     // non-secret coordinates; the credential is the credential-named one.
     const candidates = credentialCandidates(provider, env, catalog);
-    const key = firstSet(env, candidates);
-    if (key === undefined) throw new Error(`${provider} provider: ${candidates.join(" or ")} must be set`);
-    return key;
+    let resolvedKey: string | undefined;
+    for (const name of candidates) {
+        const secret = requireCredentialVar(provider, env, name);
+        if (secret !== undefined && resolvedKey === undefined) {
+            resolvedKey = secret;
+        }
+    }
+    if (resolvedKey === undefined) throw new Error(`${provider} provider: ${candidates.join(" or ")} must be set`);
+    return resolvedKey;
 };
 
 const normalizeCompatibleChatUrl = (raw: string): string => {
@@ -559,12 +699,12 @@ export const resolveCompatibleEndpoint = (
         if (source.kind === "file") {
             apiKey = requireApiKeyFile("openai", source.fileKey, source.filePath);
         } else if (source.kind === "env") {
-            apiKey = env[source.varName];
+            apiKey = requireCredentialVar("openai", env, source.varName);
             if (apiKey === undefined || apiKey.length === 0) {
                 throw new Error(`openai provider: ${source.varName} must be set`);
             }
         } else {
-            apiKey = env.OPENAI_API_KEY;
+            apiKey = requireCredentialVar("openai", env, "OPENAI_API_KEY");
         }
         return {
             url: normalizeCompatibleChatUrl(expanded),
@@ -643,12 +783,15 @@ const minimaxAnthropicPromptCaching = (provider: string): boolean =>
     || provider === "minimax-cn-coding-plan";
 
 const openAIExplicitPromptCaching = (provider: string, model: string): boolean => {
+    const trimmed = model.trim();
+    const tildePrefix = /^(~+)/u.exec(trimmed)?.[1] ?? "";
+    const baseModel = parseRoutedModelId(trimmed).baseId;
+    const lookupKey = tildePrefix.length > 0 ? `${tildePrefix}${baseModel}` : baseModel;
     let bareModel: string | undefined;
     if (provider === "openai") {
-        bareModel = model;
+        bareModel = baseModel;
     } else if (provider === "openrouter") {
-        if (model.startsWith("openai/")) bareModel = model.slice("openai/".length);
-        else if (model.startsWith("~openai/")) bareModel = model.slice("~openai/".length);
+        if (baseModel.startsWith("openai/")) bareModel = baseModel.slice("openai/".length);
     }
     if (bareModel === undefined) return false;
     const normalized = bareModel.toLowerCase();
@@ -658,7 +801,8 @@ const openAIExplicitPromptCaching = (provider: string, model: string): boolean =
         || normalized.includes("-image")) {
         return false;
     }
-    if ((resolveModel(provider, model)?.info.cost?.cacheWritePer1M ?? 0) > 0) return true;
+    const resolved = resolveModel(provider, lookupKey) ?? resolveModel(provider, baseModel);
+    if ((resolved?.info.cost?.cacheWritePer1M ?? 0) > 0) return true;
     if (normalized.startsWith("gpt-daybreak-")) return true;
     const match = /^gpt-(\d+)(?:\.(\d+))?(?:$|-)/u.exec(normalized);
     if (match === null) return false;
@@ -680,6 +824,19 @@ const providerPromptCacheBreakpoints = (provider: string, model: string): Prompt
     return undefined;
 };
 
+const normalizeGoogleBaseUrl = (raw: string): string => {
+    const trimmed = raw.replace(/\/+$/, "");
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.pathname === "" || parsed.pathname === "/") {
+            return `${trimmed}/v1beta`;
+        }
+    } catch {
+        // preserve non-URL test stub verbatim
+    }
+    return trimmed;
+};
+
 export const createProviderModel = (
     provider: string,
     model: string,
@@ -691,11 +848,14 @@ export const createProviderModel = (
     const { catalog, url } = resolved;
     const cacheAffinity = providerCacheAffinity(provider);
     const promptCacheBreakpoints = providerPromptCacheBreakpoints(provider, model);
+    const endpoint = catalog.adapter === "google" && url !== undefined
+        ? normalizeGoogleBaseUrl(url)
+        : url;
     return {
         ...modelFromAdapter(provider, model, { ...env }, catalog, url),
         ...(promptCacheBreakpoints === undefined ? {} : { promptCacheBreakpoints }),
         ...(cacheAffinity === undefined ? {} : { cacheAffinity }),
-        endpoint: url,
+        endpoint,
     };
 };
 
@@ -811,7 +971,7 @@ const modelFromAdapter = (
                     name: model,
                     api: "google-generative-ai",
                     provider: "google",
-                    baseUrl: (url ?? "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, ""),
+                    baseUrl: normalizeGoogleBaseUrl(url ?? "https://generativelanguage.googleapis.com/v1beta"),
                     reasoning: true,
                     input: ["text", "image"],
                     cost: ZERO_COST,
@@ -826,7 +986,7 @@ const modelFromAdapter = (
             const source = configuredCredentialSource(provider, env);
             const apiKey = source.kind !== "none"
                 ? requireApiKey(provider, env, catalog)
-                : (isSet(env, "GOOGLE_CLOUD_API_KEY") ? env.GOOGLE_CLOUD_API_KEY : undefined);
+                : requireCredentialVar(provider, env, "GOOGLE_CLOUD_API_KEY");
             return {
                 providerModel: {
                     id: model,
@@ -870,7 +1030,16 @@ const modelFromAdapter = (
             const source = configuredCredentialSource(provider, env);
             const bearerToken = source.kind !== "none"
                 ? requireApiKey(provider, env, catalog)
-                : env.AWS_BEARER_TOKEN_BEDROCK;
+                : requireCredentialVar(provider, env, "AWS_BEARER_TOKEN_BEDROCK");
+            const accessKeyId = requireCredentialVar(provider, env, "AWS_ACCESS_KEY_ID");
+            const secretAccessKey = requireCredentialVar(provider, env, "AWS_SECRET_ACCESS_KEY");
+            const sessionToken = requireCredentialVar(provider, env, "AWS_SESSION_TOKEN");
+            const resolvedBedrockEnv: NodeJS.ProcessEnv = {
+                ...env,
+                ...(accessKeyId === undefined ? {} : { AWS_ACCESS_KEY_ID: accessKeyId }),
+                ...(secretAccessKey === undefined ? {} : { AWS_SECRET_ACCESS_KEY: secretAccessKey }),
+                ...(sessionToken === undefined ? {} : { AWS_SESSION_TOKEN: sessionToken }),
+            };
             return {
                 providerModel: {
                     id: model,
@@ -884,7 +1053,7 @@ const modelFromAdapter = (
                     contextWindow: 200_000,
                     maxTokens: 16_384,
                     ...(bearerToken ? { apiKey: bearerToken } : {}),
-                    env: { ...env },
+                    env: resolvedBedrockEnv,
                 },
                 ...(model.includes("anthropic")
                     ? { additiveReasoningProvider: "bedrock" as const }

@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { parseEnv } from "node:util";
 import { compatibleProviderFromEnv } from "./compatibleProvider.ts";
 import { instantiateProvider } from "./ProviderRegistry.ts";
-import { UnsupportedEffortError } from "./types.ts";
+import { UnsupportedEffortError, type AssistantMessageReplay } from "./types.ts";
 import { requestBody, requestUrl } from "../../scripts/lib/test-fetch.ts";
 import { ollamaProviderFromEnv } from "./ollama.ts";
 import { type Effort } from "@plurnk/plurnk-contracts";
@@ -1256,5 +1256,169 @@ test("{§provider-effort} {§provider-request-authority}: non-llama-server compa
         assert.equal(wire.chat_template_kwargs, undefined, `${c.label}: must not emit llama.cpp chat_template_kwargs`);
         assert.equal(wire.think, undefined, `${c.label}: must not emit ollama think field`);
     }
+});
+
+test("{§provider-effort} {§provider-request-authority} {§model-fact-resolution} BYO openai-compatible omits stray think:true, replays interleaved reasoning_content across tool turns, guards multi-row /v1/models, and falls back to offline canonical limits without pricing (#1856)", async () => {
+    const defaults = parseEnv(await readFile(new URL("../.env.defaults", import.meta.url), "utf8"));
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const seenUrls: string[] = [];
+    let turn = 0;
+
+    mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        const url = requestUrl(input);
+        seenUrls.push(url);
+        if (url === "http://127.0.0.1:8787/v1/models") {
+            return Response.json({
+                data: [
+                    { id: "unrelated-tiny", context_length: 4096, modalities: { input: ["text"] } },
+                    { id: "Qwen/Qwen3-VL-Plus-FP8", object: "model", top_provider: { max_completion_tokens: 16_384 } },
+                    { id: "moonshotai/kimi-k2.6", context_length: 262_144 },
+                ],
+            });
+        }
+        assert.equal(url, "http://127.0.0.1:8787/v1/chat/completions");
+        sentBodies.push(JSON.parse(requestBody(init)) as Record<string, unknown>);
+        turn += 1;
+        if (turn === 1) {
+            return new Response([
+                `data: ${JSON.stringify({
+                    id: "kimi-t1",
+                    object: "chat.completion.chunk",
+                    created: 1,
+                    model: "moonshotai/Kimi-K2.6",
+                    choices: [{
+                        index: 0,
+                        delta: {
+                            reasoning_content: "First inspect README.md before answering.",
+                            tool_calls: [{
+                                index: 0,
+                                id: "call_t1",
+                                type: "function",
+                                function: {
+                                    name: "mcp",
+                                    arguments: JSON.stringify({ server: "plurnk", tool: "read", arguments: { path: "README.md" } }),
+                                },
+                            }],
+                        },
+                        finish_reason: "tool_calls",
+                    }],
+                    usage: { prompt_tokens: 100, completion_tokens: 25, total_tokens: 125 },
+                })}`,
+                "data: [DONE]",
+            ].join("\n\n"), { headers: { "content-type": "text/event-stream" } });
+        }
+        return new Response([
+            `data: ${JSON.stringify({
+                id: "kimi-t2",
+                object: "chat.completion.chunk",
+                created: 2,
+                model: "moonshotai/Kimi-K2.6",
+                choices: [{ index: 0, delta: { content: "Done." }, finish_reason: "stop" }],
+                usage: { prompt_tokens: 150, completion_tokens: 10, total_tokens: 160 },
+            })}`,
+            "data: [DONE]",
+        ].join("\n\n"), { headers: { "content-type": "text/event-stream" } });
+    });
+
+    // 1. Custom BASE_URL-only declaration with CONTEXT_WINDOW still routes via compatibleProviderFromEnv (/v1 normalized + /v1/models probed)
+    // and emits zero `think` / `chat_template_kwargs` / `reasoning_effort` under default EFFORT=adaptive.
+    const kimiProvider = await instantiateProvider(
+        "byovllm",
+        {
+            ...defaults,
+            PLURNK_PROVIDERS_PROVIDER_BYOVLLM_BASE_URL: "http://127.0.0.1:8787",
+            PLURNK_PROVIDERS_CONTEXT_WINDOW: "131072",
+            PLURNK_PROVIDERS_PROBE_ATTEMPTS: "1",
+            PLURNK_PROVIDERS_PROBE_DELAY_MS: "0",
+            PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
+        },
+        "moonshotai/Kimi-K2.6:fastest",
+        async () => ({}),
+        async () => ({ registry: new Map() }),
+    );
+    assert.equal(kimiProvider.contextWindow, 131_072);
+    assert.equal(kimiProvider.servedModel, "moonshotai/kimi-k2.6", "matches case-insensitive baseId instead of rows[0]");
+
+    const r1 = await kimiProvider.generate({
+        sessionId: "byo-kimi-loop",
+        messages: [{ role: "user", content: "Inspect README.md" }],
+    });
+    assert.equal(sentBodies[0]?.think, undefined, "must never inject Ollama think:true on BYO openai-compatible");
+    assert.equal(sentBodies[0]?.chat_template_kwargs, undefined);
+    assert.equal(sentBodies[0]?.reasoning_effort, undefined);
+
+    const r1Wire = (r1.assistantRaw as { wire?: { replay?: AssistantMessageReplay } }).wire;
+    assert.deepEqual(r1Wire?.replay?.thinking, [
+        { thinking: "First inspect README.md before answering.", thinkingSignature: "reasoning_content" },
+    ]);
+
+    // Turn 2 replays Turn 1's reasoning_content verbatim on same-model turns, and zero-thought Kimi turns emit reasoning_content: "".
+    await kimiProvider.generate({
+        sessionId: "byo-kimi-loop",
+        messages: [
+            { role: "user", content: "Inspect README.md" },
+            {
+                role: "assistant",
+                content: "",
+                replay: r1Wire?.replay,
+                toolCalls: [
+                    { id: "call_t1", name: "mcp", arguments: { server: "plurnk", tool: "read", arguments: { path: "README.md" } } },
+                ],
+            },
+            { role: "tool", toolCallId: "call_t1", toolName: "mcp", content: "ok" },
+            {
+                role: "assistant",
+                content: "",
+                toolCalls: [
+                    { id: "call_t2", name: "mcp", arguments: { server: "plurnk", tool: "read", arguments: { path: "SPEC.md" } } },
+                ],
+            },
+            { role: "tool", toolCallId: "call_t2", toolName: "mcp", content: "spec ok" },
+        ],
+    });
+    const t2Messages = sentBodies[1]?.messages;
+    assert.ok(Array.isArray(t2Messages));
+    const t2Assistants = (t2Messages as Array<Record<string, unknown>>).filter((m) => m.role === "assistant");
+    assert.equal(t2Assistants.length, 2);
+    assert.equal(t2Assistants[0]?.reasoning_content, "First inspect README.md before answering.");
+    assert.equal(t2Assistants[1]?.reasoning_content, "");
+
+    // 2. Minimal /v1/models row probes top_provider.max_completion_tokens and falls back to offline canonical context & vision modality (never pricing).
+    const qwenProvider = await compatibleProviderFromEnv(
+        {
+            ...defaults,
+            PLURNK_PROVIDERS_PROVIDER_BYOVLLM_BASE_URL: "http://127.0.0.1:8787",
+            PLURNK_PROVIDERS_PROBE_ATTEMPTS: "1",
+            PLURNK_PROVIDERS_PROBE_DELAY_MS: "0",
+            PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
+        },
+        "Qwen/Qwen3-VL-Plus-FP8",
+        undefined,
+        "byovllm",
+    );
+    assert.ok((qwenProvider.contextWindow ?? 0) > 4096, "canonical stem fallback supplies contextWindow instead of rows[0]");
+    assert.equal(qwenProvider.maxOutputTokens, 16_384, "probed top_provider.max_completion_tokens is honored");
+    assert.ok(qwenProvider.inputModalities.has("image"), "canonical stem fallback supplies vision inputModality");
+    const qwenRes = await qwenProvider.generate({
+        sessionId: "byo-qwen-cost",
+        messages: [{ role: "user", content: "hi" }],
+    });
+    assert.equal(qwenRes.accounting[0]?.cost.kind, "unknown", "offline canonical fallback never borrows cloud pricing");
+
+    // 3. Uncataloged model absent from multi-row /v1/models does NOT steal rows[0].
+    const unknownMultiRow = await compatibleProviderFromEnv(
+        {
+            ...defaults,
+            PLURNK_PROVIDERS_PROVIDER_BYOVLLM_BASE_URL: "http://127.0.0.1:8787",
+            PLURNK_PROVIDERS_PROBE_ATTEMPTS: "1",
+            PLURNK_PROVIDERS_PROBE_DELAY_MS: "0",
+            PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
+        },
+        "completely-unknown-custom-weights",
+        undefined,
+        "byovllm",
+    );
+    assert.equal(unknownMultiRow.contextWindow, null);
+    assert.ok(seenUrls.includes("http://127.0.0.1:8787/v1/models"));
 });
 }

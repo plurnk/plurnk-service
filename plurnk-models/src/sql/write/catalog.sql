@@ -36,11 +36,17 @@ CREATE TABLE models (
     cost_reasoning    REAL,
     cost_cache_read   REAL,
     cost_cache_write  REAL,
+    interleaved        TEXT    CHECK (interleaved IS NULL OR interleaved IN ('true', 'reasoning_content', 'reasoning_details')),
+    canonical_model_id TEXT,
     PRIMARY KEY (provider_id, id)
 ) STRICT;
 
 CREATE INDEX idx_models_provider_suffix ON models (provider_id, suffix);
 CREATE INDEX idx_models_selector ON models (provider_id || '/' || id);
+CREATE INDEX idx_models_selector_lower ON models (lower(provider_id || '/' || id));
+CREATE INDEX idx_models_canonical_lower ON models (lower(canonical_model_id)) WHERE canonical_model_id IS NOT NULL;
+CREATE INDEX idx_models_id_lower ON models (lower(id));
+CREATE INDEX idx_models_suffix_lower ON models (lower(suffix)) WHERE suffix IS NOT NULL;
 
 -- EXEC: catalog_begin
 BEGIN;
@@ -79,7 +85,9 @@ INSERT INTO models (
     cost_output,
     cost_reasoning,
     cost_cache_read,
-    cost_cache_write
+    cost_cache_write,
+    interleaved,
+    canonical_model_id
 ) VALUES (
     $provider_id,
     $id,
@@ -100,7 +108,9 @@ INSERT INTO models (
     $cost_output,
     $cost_reasoning,
     $cost_cache_read,
-    $cost_cache_write
+    $cost_cache_write,
+    $interleaved,
+    $canonical_model_id
 );
 
 -- EXEC: catalog_seal

@@ -10,7 +10,12 @@ import type {
 } from "@earendil-works/pi-ai";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { MCP_WIRE_TOOL, isRecord } from "@plurnk/plurnk-contracts";
-import { resolveModel } from "@plurnk/plurnk-models";
+import {
+    lookupCanonicalModel,
+    lookupProvider,
+    parseRoutedModelId,
+    resolveModel,
+} from "@plurnk/plurnk-models";
 import type { ChatContentPart, ChatMessage, ProviderModel } from "../types.ts";
 import {
     BEDROCK_IMAGE_MEDIA_TYPES,
@@ -19,11 +24,18 @@ import {
     type BedrockMediaSlot,
 } from "./media.ts";
 
+export { parseRoutedModelId };
+
 const PI_BUILTIN_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
     "alibaba": "qwen-token-plan",
     "alibaba-cn": "qwen-token-plan-cn",
     "deepseek-ai": "deepseek",
     "fireworks-ai": "fireworks",
+    "kimi": "kimi-coding",
+    "kimi-code-plan-cn": "kimi-coding",
+    "kimi-code-plan-global": "kimi-coding",
+    "moonshot": "moonshotai",
+    "moonshotai-cn": "moonshotai",
     "qwen": "qwen-token-plan",
     "togetherai": "together",
     "z-ai": "zai",
@@ -34,46 +46,15 @@ const PI_BUILTIN_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
 
 const ZAI_IDS = new Set(["zai", "z-ai", "zai-org", "zai-coding-plan", "zai-coding-cn"]);
 const DEEPSEEK_IDS = new Set(["deepseek", "deepseek-ai"]);
-
-export interface ParsedRoutedModelId {
-    readonly baseId: string;
-    readonly vendor: string | undefined;
-    readonly leaf: string;
-    readonly routeHint: string | undefined;
-}
-
-export const parseRoutedModelId = (modelId: string): ParsedRoutedModelId => {
-    const stripped = modelId.trim().replace(/^~+/u, "");
-    const lastSlash = stripped.lastIndexOf("/");
-    const tail = stripped.slice(lastSlash + 1);
-    let sepIdx = -1;
-    for (let i = 1; i < tail.length; i += 1) {
-        const ch = tail[i];
-        if (ch === ":" || ch === "@") {
-            sepIdx = i;
-            break;
-        }
-    }
-    const baseId = sepIdx > 0 ? `${stripped.slice(0, lastSlash + 1)}${tail.slice(0, sepIdx)}` : stripped;
-    const rawHint = sepIdx > 0 ? tail.slice(sepIdx + 1).trim().toLowerCase() : "";
-    const routeHint = rawHint.length > 0 ? rawHint : undefined;
-    const parts = baseId.split("/").filter((part) => part.length > 0);
-    if (parts.length === 4 && parts[0] === "accounts" && (parts[2] === "models" || parts[2] === "routers")) {
-        return { baseId, vendor: undefined, leaf: parts[3].toLowerCase(), routeHint };
-    }
-    if (parts.length === 3 && parts[0] === "@cf") {
-        return { baseId, vendor: parts[1].toLowerCase(), leaf: parts[2].toLowerCase(), routeHint };
-    }
-    if (parts.length >= 2) {
-        return {
-            baseId,
-            vendor: parts[parts.length - 2].toLowerCase(),
-            leaf: parts[parts.length - 1].toLowerCase(),
-            routeHint,
-        };
-    }
-    return { baseId, vendor: undefined, leaf: baseId.toLowerCase(), routeHint };
-};
+const MOONSHOT_IDS = new Set([
+    "moonshotai",
+    "moonshotai-cn",
+    "moonshot",
+    "kimi",
+    "kimi-coding",
+    "kimi-code-plan-global",
+    "kimi-code-plan-cn",
+]);
 
 const BUILTIN_PROVIDER_SLUG = /^[a-z0-9-]+$/u;
 const builtinModelsCache = new Map<string, Promise<Readonly<Record<string, unknown>> | null>>();
@@ -131,7 +112,9 @@ export const lookupPiBuiltinCompat = async (
     const normalizedProvider = providerId.trim().toLowerCase();
     const { baseId, vendor, leaf, routeHint } = parseRoutedModelId(modelId);
     const allowZaiToolStream =
-        ZAI_IDS.has(normalizedProvider) || routeHint === undefined || ZAI_IDS.has(routeHint);
+        ZAI_IDS.has(normalizedProvider)
+        || (routeHint === undefined && lookupProvider(normalizedProvider) === null)
+        || (routeHint !== undefined && ZAI_IDS.has(routeHint));
 
     const candidateProviders: string[] = [];
     const pushProvider = (rawSlug: string | undefined): void => {
@@ -143,7 +126,7 @@ export const lookupPiBuiltinCompat = async (
     pushProvider(normalizedProvider);
     pushProvider(routeHint);
     pushProvider(vendor);
-    for (const fallback of ["deepseek", "zai", "qwen-token-plan", "together", "openrouter"]) {
+    for (const fallback of ["deepseek", "moonshotai", "kimi-coding", "zai", "qwen-token-plan", "together", "openrouter"]) {
         pushProvider(fallback);
     }
 
@@ -179,17 +162,23 @@ export const lookupPiBuiltinCompat = async (
         }
     }
 
-    const isDeepSeekFamily =
-        DEEPSEEK_IDS.has(normalizedProvider)
-        || (vendor !== undefined && DEEPSEEK_IDS.has(vendor))
-        || (routeHint !== undefined && DEEPSEEK_IDS.has(routeHint))
-        || leaf.startsWith("deepseek-");
-    if (isDeepSeekFamily && requiresReasoningContentOnAssistantMessages === undefined) {
-        const catalogHit =
-            resolveModel(normalizedProvider, baseId)
-            ?? resolveModel("deepseek", leaf)
-            ?? resolveModel("huggingface", baseId);
-        if (catalogHit?.info.reasoning !== false) {
+    if (requiresReasoningContentOnAssistantMessages === undefined) {
+        const catalogInfo =
+            resolveModel(normalizedProvider, baseId)?.info
+            ?? lookupCanonicalModel(baseId);
+        const catalogRequiresReasoningContent =
+            typeof catalogInfo?.interleaved === "object"
+            && catalogInfo.interleaved.field === "reasoning_content";
+        const isReasoningContentFamily =
+            DEEPSEEK_IDS.has(normalizedProvider)
+            || MOONSHOT_IDS.has(normalizedProvider)
+            || ZAI_IDS.has(normalizedProvider)
+            || (vendor !== undefined && (DEEPSEEK_IDS.has(vendor) || MOONSHOT_IDS.has(vendor) || ZAI_IDS.has(vendor)))
+            || (routeHint !== undefined && (DEEPSEEK_IDS.has(routeHint) || MOONSHOT_IDS.has(routeHint) || ZAI_IDS.has(routeHint)))
+            || leaf.startsWith("deepseek-")
+            || leaf.startsWith("kimi-")
+            || leaf.startsWith("glm-");
+        if (catalogRequiresReasoningContent || (isReasoningContentFamily && catalogInfo?.reasoning !== false)) {
             requiresReasoningContentOnAssistantMessages = true;
         }
     }
@@ -246,6 +235,12 @@ export const toPiContext = (
     const systemParts: string[] = [];
     const contextMessages: Context["messages"] = [];
     let leadingSystem = true;
+    const targetCatalogInfo = effectiveModel.api === "openai-completions"
+        ? (resolveModel(effectiveModel.provider, effectiveModel.id)?.info ?? lookupCanonicalModel(effectiveModel.id))
+        : null;
+    const prefersReasoningContentField =
+        typeof targetCatalogInfo?.interleaved === "object"
+        && targetCatalogInfo.interleaved.field === "reasoning_content";
     const zeroUsage = {
         input: 0,
         output: 0,
@@ -267,12 +262,23 @@ export const toPiContext = (
             const api = replay?.api ?? effectiveModel.api;
             const provider = replay?.provider ?? effectiveModel.provider;
             const model = replay?.model ?? effectiveModel.id;
-            const thinkingBlocks: ThinkingContent[] = (replay?.thinking ?? []).map((tb) => ({
-                type: "thinking",
-                thinking: tb.thinking,
-                ...(tb.thinkingSignature !== undefined ? { thinkingSignature: tb.thinkingSignature } : {}),
-                ...(tb.redacted === true ? { redacted: true } : {}),
-            }));
+            const sameTargetModel =
+                api === effectiveModel.api
+                && provider === effectiveModel.provider
+                && model === effectiveModel.id;
+            const thinkingBlocks: ThinkingContent[] = (replay?.thinking ?? []).map((tb) => {
+                const sig = sameTargetModel
+                    && prefersReasoningContentField
+                    && (tb.thinkingSignature === undefined || tb.thinkingSignature === "reasoning" || tb.thinkingSignature === "reasoning_text")
+                    ? "reasoning_content"
+                    : tb.thinkingSignature;
+                return {
+                    type: "thinking",
+                    thinking: tb.thinking,
+                    ...(sig !== undefined ? { thinkingSignature: sig } : {}),
+                    ...(tb.redacted === true ? { redacted: true } : {}),
+                };
+            });
             if (message.toolCalls && message.toolCalls.length > 0) {
                 const toolBlocks: ToolCall[] = message.toolCalls.map((tc) => ({
                     type: "toolCall",

@@ -179,23 +179,36 @@ export const executePiTransportStream = async (opts: PiTransportOptions): Promis
     } = opts;
 
     const providerId = source.replace(/^provider:/, "");
-    const effectiveModel: ProviderModel = providerModel ?? {
-        id: model,
-        api: "openai-completions",
-        provider: providerId,
-        baseUrl: url!.replace(/\/chat\/completions\/?$/, ""),
-        compat: {
-            supportsStore: false,
-            supportsDeveloperRole: false,
-            supportsUsageInStreaming: true,
-            supportsFinishReason: true,
-            maxTokensField: outputTokenField,
-            ...(await lookupPiBuiltinCompat(providerId, model)),
-            // Keep thinkingFormat: "openai" so pi-ai never injects `thinking: { type: "disabled" }`
-            // when Plurnk owns reasoning request-body synthesis (`options.reasoningEffort === undefined`).
-            thinkingFormat: "openai",
-        },
-    };
+    const builtinCompat = providerModel === undefined || providerModel.api === "openai-completions"
+        ? await lookupPiBuiltinCompat(providerId, model)
+        : undefined;
+    const effectiveModel: ProviderModel = providerModel !== undefined
+        ? (builtinCompat !== undefined && Object.keys(builtinCompat).length > 0
+            ? {
+                ...providerModel,
+                compat: {
+                    ...builtinCompat,
+                    ...providerModel.compat,
+                },
+            }
+            : providerModel)
+        : {
+            id: model,
+            api: "openai-completions",
+            provider: providerId,
+            baseUrl: url!.replace(/\/chat\/completions\/?$/, ""),
+            compat: {
+                supportsStore: false,
+                supportsDeveloperRole: false,
+                supportsUsageInStreaming: true,
+                supportsFinishReason: true,
+                maxTokensField: outputTokenField,
+                ...builtinCompat,
+                // Keep thinkingFormat: "openai" so pi-ai never injects `thinking: { type: "disabled" }`
+                // when Plurnk owns reasoning request-body synthesis (`options.reasoningEffort === undefined`).
+                thinkingFormat: "openai",
+            },
+        };
     const buildPiModel = <TApi extends ProviderModel["api"]>(api: TApi): Model<TApi> => ({
         id: effectiveModel.id,
         name: effectiveModel.name ?? effectiveModel.id,

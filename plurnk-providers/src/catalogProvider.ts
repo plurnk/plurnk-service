@@ -1,6 +1,7 @@
 import {
     catalogSnapshot,
     lookupProvider,
+    parseRoutedModelId,
     resolveModel,
     type ModelInfo,
     type ModelEffort,
@@ -38,9 +39,8 @@ import ModelProvider, {
     type PromptCacheStyle,
     type NativeRequestControls,
 } from "./ModelProvider.ts";
-import { configuredProviderInfo, createProviderModel } from "./modelAdapters.ts";
+import { configuredProviderInfo, createProviderModel, isCompatibleAdapter } from "./modelAdapters.ts";
 import { providerSource } from "./notices.ts";
-import { providerSetting } from "./provider-env.ts";
 import type { InputModality, Provider, ProviderCostNormalizer, ProviderModel } from "./types.ts";
 import { EFFORTS, type Effort } from "@plurnk/plurnk-contracts";
 import { estimateProviderCost } from "./cost.ts";
@@ -459,26 +459,47 @@ const uncatalogedModel = (name: string, model: string): string => {
     return `${name} provider: model "${model}" ${reason}${hint} — correct the model id, or set PLURNK_PROVIDERS_CONTEXT_WINDOW to route an uncataloged model`;
 };
 
+const resolveCatalogModel = (
+    name: string,
+    model: string,
+): { readonly id: string; readonly info: ModelInfo } | null => {
+    const exact = resolveModel(name, model);
+    if (exact !== null) return exact;
+    if (name === "openai" || name === "ollama") return null;
+    const trimmed = model.trim();
+    const tildeMatch = /^(~+)/u.exec(trimmed);
+    const tildePrefix = tildeMatch?.[1] ?? "";
+    const withoutTilde = trimmed.slice(tildePrefix.length);
+    const parsed = parseRoutedModelId(trimmed);
+    if (parsed.baseId === withoutTilde || parsed.baseId.length === 0) return null;
+    const routeTail = withoutTilde.slice(parsed.baseId.length);
+    const baseResolved =
+        (tildePrefix.length > 0 ? resolveModel(name, `${tildePrefix}${parsed.baseId}`) : null)
+        ?? resolveModel(name, parsed.baseId);
+    if (baseResolved === null) return null;
+    const resolvedWithTilde = baseResolved.id.startsWith("~")
+        ? baseResolved.id
+        : `${tildePrefix}${baseResolved.id}`;
+    return {
+        id: `${resolvedWithTilde}${routeTail}`,
+        info: baseResolved.info,
+    };
+};
+
 export const catalogProviderFromEnv = (
     name: string,
     env: NodeJS.ProcessEnv,
     model: string,
     baseUrlOverride?: string,
 ): Provider | null => {
-    const resolved = resolveModel(name, model);
+    const resolved = resolveCatalogModel(name, model);
     const contextOverride = contextWindowFromEnv(env, name);
     const catalogProvider = lookupProvider(name);
     const configuredProvider = catalogProvider === null ? configuredProviderInfo(name, env) : null;
     if (catalogProvider === null && configuredProvider === null) return null;
     if ((name === "openai" || name === "ollama") && resolved === null) return null;
     if (catalogProvider === null && configuredProvider !== null && resolved === null) {
-        if (configuredProvider.adapter === "llama-server") return null;
-        if (configuredProvider.adapter === "openai-compatible") {
-            const [, llamaPin] = providerSetting(name, env, "LLAMA_SERVER");
-            if (contextOverride === null || (llamaPin !== undefined && llamaPin !== "" && llamaPin !== "0")) {
-                return null;
-            }
-        }
+        if (isCompatibleAdapter(configuredProvider.adapter)) return null;
     }
     if (resolved === null && contextOverride === null) throw new Error(uncatalogedModel(name, model));
     const wireModel = resolved?.id ?? model;

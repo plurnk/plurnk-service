@@ -23,6 +23,8 @@ const model = {
     modalities: { input: ["text", "image"], output: ["text"] },
     structured_output: false,
     temperature: true,
+    interleaved: { field: "reasoning_content" },
+    canonical_model_id: "example/example",
     cost: { input: 1, output: 2, reasoning: 3, cache_read: 0.1, cache_write: 1.2 },
 };
 
@@ -50,6 +52,8 @@ test("{§model-catalog-projection} catalog projection preserves independent mode
                     reasoningOptions: model.reasoning_options,
                     toolCall: true, modalities: model.modalities,
                     structuredOutput: false, temperature: true,
+                    interleaved: { field: "reasoning_content" },
+                    canonicalModelId: "example/example",
                     cost: { inputPer1M: 1, outputPer1M: 2, reasoningPer1M: 3, cacheReadPer1M: 0.1, cacheWritePer1M: 1.2 },
                 },
             },
@@ -108,12 +112,18 @@ test("{§model-catalog-build} {§model-catalog-projection} catalog projection pr
 test("{§model-catalog-projection} catalog projection does not invent missing optional limits, controls, or rates", () => {
     const result = projectCatalog(source({
         ...model, reasoning: false, reasoning_options: undefined,
+        interleaved: undefined, canonical_model_id: undefined,
         limit: { context: 1024 }, cost: { input: 1 },
     })).catalog.example.example;
     assert.equal(result.reasoning, false);
-    for (const name of ["reasoningOptions", "maxInputTokens", "maxOutputTokens", "cost"]) {
+    for (const name of ["reasoningOptions", "maxInputTokens", "maxOutputTokens", "interleaved", "canonicalModelId", "cost"]) {
         assert.equal(Object.hasOwn(result, name), false, name);
     }
+    const booleanInterleaved = projectCatalog(source({
+        ...model,
+        interleaved: true,
+    })).catalog.example.example;
+    assert.equal(booleanInterleaved.interleaved, true);
 });
 
 for (const [change, message] of [
@@ -124,6 +134,7 @@ for (const [change, message] of [
     [{ reasoning_options: undefined }, "has no reasoning_options capability facts"],
     [{ reasoning_options: [{ type: "effort", values: ["imaginary"] }] }, "has invalid reasoning effort values"],
     [{ reasoning_options: [{ type: "unknown" }] }, "has an unknown reasoning option"],
+    [{ interleaved: { field: "bogus" } }, "has invalid interleaved fact"],
 ]) {
     test(`{§model-catalog-projection} catalog projection rejects invalid upstream facts: ${message}`, () => {
         assert.throws(() => projectCatalog(source({ ...model, ...change })), {

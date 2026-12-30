@@ -38,6 +38,46 @@ WHERE provider_id = $provider_id
   AND substr(id, length(id) - length($slash_suffix) + 1) = $slash_suffix
 LIMIT 2;
 
+-- PREP: catalog_lookup_model_by_lower_selector
+SELECT * FROM models
+WHERE lower(provider_id || '/' || id) = $selector_lower
+ORDER BY provider_id ASC, id ASC
+LIMIT 1;
+
+-- PREP: catalog_lookup_model_by_lower_canonical
+SELECT * FROM models
+WHERE canonical_model_id IS NOT NULL
+  AND lower(canonical_model_id) = $canonical_lower
+ORDER BY
+  (provider_id = $preferred_provider) DESC,
+  (provider_id NOT IN ('openrouter', 'synthetic', 'nano-gpt', 'venice', 'poe', 'requesty', 'helicone', 'vercel')) DESC,
+  provider_id ASC,
+  id ASC
+LIMIT 1;
+
+-- PREP: catalog_lookup_model_by_lower_id
+SELECT * FROM models
+WHERE lower(id) = $id_lower
+ORDER BY
+  (provider_id = $preferred_provider) DESC,
+  (canonical_model_id IS NOT NULL AND lower(canonical_model_id) = $id_lower) DESC,
+  (provider_id NOT IN ('openrouter', 'synthetic', 'nano-gpt', 'venice', 'poe', 'requesty', 'helicone', 'vercel')) DESC,
+  provider_id ASC,
+  id ASC
+LIMIT 1;
+
+-- PREP: catalog_lookup_model_by_lower_suffix
+SELECT * FROM models
+WHERE suffix IS NOT NULL
+  AND lower(suffix) = $suffix_lower
+ORDER BY
+  (provider_id = $preferred_provider) DESC,
+  (canonical_model_id IS NOT NULL AND lower(canonical_model_id) LIKE '%/' || $suffix_lower) DESC,
+  (provider_id NOT IN ('openrouter', 'synthetic', 'nano-gpt', 'venice', 'poe', 'requesty', 'helicone', 'vercel')) DESC,
+  provider_id ASC,
+  id ASC
+LIMIT 1;
+
 -- PREP: catalog_list_models
 SELECT * FROM models ORDER BY provider_id, id;
 

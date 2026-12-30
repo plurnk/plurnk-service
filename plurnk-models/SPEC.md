@@ -12,8 +12,10 @@
 
 | Function | Contract |
 |---|---|
-| `lookup(provider, model)` | Exact primary-key SQLite lookup in the active catalog (`ModelInfo` or `null`). Preserves independent `contextWindow`, `maxInputTokens`, `maxOutputTokens`, `reasoning`, `reasoningOptions`, `modalities`, and per-1M-token USD `cost` rates (`inputPer1M`, `outputPer1M`, `reasoningPer1M`, `cacheReadPer1M`, `cacheWritePer1M`). |
+| `lookup(provider, model)` | Exact primary-key SQLite lookup in the active catalog (`ModelInfo` or `null`). Preserves independent `contextWindow`, `maxInputTokens`, `maxOutputTokens`, `reasoning`, `reasoningOptions`, `interleaved` (`true \| { field: "reasoning_content" \| "reasoning_details" }`), `canonicalModelId`, `modalities`, and per-1M-token USD `cost` rates (`inputPer1M`, `outputPer1M`, `reasoningPer1M`, `cacheReadPer1M`, `cacheWritePer1M`). |
 | `resolveModel(provider, model)` | Exact `lookup` first; on miss, resolves a unique `/<model>` path suffix within `provider` (`{ id, info }`), returning `null` when absent or ambiguous. |
+| `lookupCanonicalModel(modelId)` | Indexed case-insensitive cross-provider lookup resolving router-decorated (`parseRoutedModelId`), vendor-aliased (`deepseek-ai`, `zai-org`, `Qwen`, `MiniMaxAI`), or quantization/date-stemmed (`-FP8`, `-AWQ`, `-GPTQ`, `.gguf`) model identifiers to offline `ModelInfo` capability/limit facts (`null` when unknown). |
+| `parseRoutedModelId(modelId)` | Decomposes leading `~`, `<vendor>/<slug>`, `@cf/<vendor>/<slug>`, `accounts/<org>/models/<slug>`, and trailing `:<route>` / `@<route>` router hints into `{ baseId, vendor, leaf, routeHint }`. |
 | `lookupProvider(provider)` | Returns `ProviderInfo` (`{ id, name, adapter, env, api? }`) or `null` (`ollama` is the built-in local rail; `ollama-cloud` is the cataloged cloud provider). |
 | `listProviders()` / `listCatalogProviders(options?)` | Returns sorted `ProviderInfo` records for all cataloged providers, or only providers with at least one model row (filtered by optional `toolCall` capability). |
 | `queryCatalog(query)` | Indexed SQLite filtering (including optional `toolCall` capability), case-insensitive substring search across selector/provider name/model name, binary selector ordering, and `LIMIT`/`OFFSET` pagination without materializing the full catalog in heap. |

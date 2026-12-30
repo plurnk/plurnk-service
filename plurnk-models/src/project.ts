@@ -2,7 +2,14 @@
 // Projects a Models.dev provider map (`api.json` or `@opencode-ai/models/snapshot`)
 // into the validated PLURNK model and provider catalogs.
 
-import type { ModelCost, ModelEffort, ModelInfo, ModelReasoningOption, ProviderInfo } from "./index.ts";
+import type {
+    ModelCost,
+    ModelEffort,
+    ModelInfo,
+    ModelInterleaved,
+    ModelReasoningOption,
+    ProviderInfo,
+} from "./index.ts";
 
 export const PROVIDER_ADAPTERS = [
     "amazon-bedrock",
@@ -109,6 +116,19 @@ const pruneReasoningOptions = (
     });
 };
 
+const pruneInterleaved = (
+    providerId: string,
+    modelId: string,
+    value: unknown,
+): ModelInterleaved | undefined => {
+    if (value === undefined || value === false) return undefined;
+    if (value === true) return true;
+    if (isRecord(value) && (value.field === "reasoning_content" || value.field === "reasoning_details")) {
+        return { field: value.field };
+    }
+    throw new Error(`Models.dev model ${providerId}/${modelId} has invalid interleaved fact`);
+};
+
 const prune = (providerId: string, modelId: string, m: unknown): ModelInfo | null => {
     if (!isRecord(m)) return null;
     const limit = isRecord(m.limit) ? m.limit : undefined;
@@ -140,6 +160,10 @@ const prune = (providerId: string, modelId: string, m: unknown): ModelInfo | nul
     const maxOutputTokens = typeof limit?.output === "number" && limit.output > 0 ? limit.output : undefined;
     const structuredOutput = typeof m.structured_output === "boolean" ? m.structured_output : undefined;
     const temperature = typeof m.temperature === "boolean" ? m.temperature : undefined;
+    const interleaved = pruneInterleaved(providerId, modelId, m.interleaved);
+    const canonicalModelId = typeof m.canonical_model_id === "string" && m.canonical_model_id.length > 0
+        ? m.canonical_model_id
+        : undefined;
 
     let cost: ModelCost | undefined;
     const c = isRecord(m.cost) ? m.cost : undefined;
@@ -166,6 +190,8 @@ const prune = (providerId: string, modelId: string, m: unknown): ModelInfo | nul
         ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
         ...(structuredOutput === undefined ? {} : { structuredOutput }),
         ...(temperature === undefined ? {} : { temperature }),
+        ...(interleaved === undefined ? {} : { interleaved }),
+        ...(canonicalModelId === undefined ? {} : { canonicalModelId }),
         ...(cost === undefined ? {} : { cost }),
     };
 
