@@ -89,6 +89,134 @@ test("{§schedule-rule} 5-field cron expressions normalize to canonical RRULE wi
     assert.equal(codeOf(() => normalizeRule("0 9 32 * *", "UTC", NOW)), "rule-invalid");
     assert.equal(codeOf(() => normalizeRule("0 9 * 13 *", "UTC", NOW)), "rule-invalid");
     assert.equal(codeOf(() => normalizeRule("0 9 * * 8", "UTC", NOW)), "rule-invalid");
+    assert.equal(codeOf(() => normalizeRule("0 9 30 FEB *", "UTC", NOW)), "rule-invalid");
+});
+
+test("{§schedule-rule} Vixie @ cron shorthand macros normalize identically to their canonical 5-field cron forms (#1867)", () => {
+    const macroMatrix: ReadonlyArray<readonly [string, string, boolean]> = [
+        ["@hourly", "0 * * * *", false],
+        ["@HOURLY", "0 * * * *", false],
+        ["@daily", "0 0 * * *", true],
+        ["@midnight", "0 0 * * *", true],
+        ["@weekly", "0 0 * * 0", true],
+        ["@monthly", "0 0 1 * *", true],
+        ["@yearly", "0 0 1 1 *", true],
+        ["@annually", "0 0 1 1 *", true],
+    ];
+    for (const [macro, equivalentCron, expectedCatchup] of macroMatrix) {
+        const parsedMacro = normalizeRule(macro, "America/New_York", NOW);
+        const parsedCron = normalizeRule(equivalentCron, "America/New_York", NOW);
+        assert.equal(parsedMacro.text, parsedCron.text, `${macro} matches ${equivalentCron}`);
+        assert.equal(defaultCatchup(parsedMacro), expectedCatchup, `defaultCatchup(${macro})`);
+        assert.deepEqual(
+            upcoming(parsedMacro, NOW, 4).map(isoString),
+            upcoming(parsedCron, NOW, 4).map(isoString),
+            `upcoming(${macro})`,
+        );
+    }
+    assert.equal(
+        normalizeRule("DTSTART:20261101T080000Z\n@weekly", "UTC", NOW).text,
+        normalizeRule("DTSTART:20261101T080000Z\n0 0 * * 0", "UTC", NOW).text,
+    );
+    assert.equal(codeOf(() => normalizeRule("@reboot", "UTC", NOW)), "rule-invalid");
+    assert.equal(codeOf(() => normalizeRule("@unknown", "UTC", NOW)), "rule-invalid");
+});
+
+test("{§schedule-rule} POSIX 5-field cron evaluates DOM ∪ DOW union when both fields are restricted while explicit RFC 5545 RRULE retains BYMONTHDAY ∩ BYDAY intersection (#1867)", () => {
+    // Anchor at 2026-05-01T00:00:00Z (Friday). May 2026 Fridays: 1, 8, 15, 22, 29.
+    // Note 2026-05-15 is BOTH the 15th AND Friday (must deduplicate and fire once);
+    // 2026-06-15 is Monday (fires via DOM); 2026-06-05 is Friday (fires via DOW).
+    const mayAnchor = Date.UTC(2026, 4, 1, 0, 0, 0);
+
+    // 1. Restricted DOM × restricted DOW (`0 9 15 * 5` = 15th OR Friday at 09:00)
+    const cronUnion = normalizeRule("0 9 15 * 5", "UTC", mayAnchor);
+    assert.equal(cronUnion.text, "DTSTART;TZID=UTC:20260501T000001\n0 9 15 * 5");
+    assert.equal(parseRule(cronUnion.text).text, cronUnion.text, "canonical cron-union round-trips through parseRule");
+    assert.equal(normalizeRule("0 9 15 * FRI", "UTC", mayAnchor).text, cronUnion.text, "weekday names canonicalize identically");
+    assert.equal(isOneShotRule(cronUnion), false);
+    assert.equal(defaultCatchup(cronUnion), true);
+    assert.match(describeRule(cronUnion), /\bor\b/u);
+
+    const unionOccs = upcoming(cronUnion, mayAnchor, 8).map(isoString);
+    assert.deepEqual(unionOccs, [
+        "2026-05-01T09:00:00+00:00[UTC]", // Fri May 1 (DOW)
+        "2026-05-08T09:00:00+00:00[UTC]", // Fri May 8 (DOW)
+        "2026-05-15T09:00:00+00:00[UTC]", // Fri May 15 (DOM ∩ DOW overlap — emitted once!)
+        "2026-05-22T09:00:00+00:00[UTC]", // Fri May 22 (DOW)
+        "2026-05-29T09:00:00+00:00[UTC]", // Fri May 29 (DOW)
+        "2026-06-05T09:00:00+00:00[UTC]", // Fri Jun 5 (DOW)
+        "2026-06-12T09:00:00+00:00[UTC]", // Fri Jun 12 (DOW)
+        "2026-06-15T09:00:00+00:00[UTC]", // Mon Jun 15 (DOM!)
+    ]);
+
+    // Backward queries (latestOnOrBefore, previousBefore) and occursOnDate across DOM-only, DOW-only, and overlap dates
+    const jun15Ms = Date.UTC(2026, 5, 15, 9, 0, 0);
+    const jun12Ms = Date.UTC(2026, 5, 12, 9, 0, 0);
+    assert.equal(latestOnOrBefore(cronUnion, jun15Ms)?.epochMilliseconds, jun15Ms);
+    assert.equal(latestOnOrBefore(cronUnion, jun15Ms - 1)?.epochMilliseconds, jun12Ms);
+    assert.equal(previousBefore(cronUnion, jun15Ms)?.epochMilliseconds, jun12Ms);
+    assert.equal(occursOnDate(cronUnion, "2026-06-15"), true);
+    assert.equal(occursOnDate(cronUnion, "2026-06-12"), true);
+    assert.equal(occursOnDate(cronUnion, "2026-06-14"), false);
+
+    // 2. Contrast with explicit RFC 5545 RRULE: BYMONTHDAY=15;BYDAY=FR retains strict AND-intersection (only Friday the 15th!)
+    const rfcIntersection = normalizeRule(
+        "DTSTART:20260501T000001Z\nRRULE:FREQ=MONTHLY;BYMONTHDAY=15;BYDAY=FR;BYHOUR=9;BYMINUTE=0;BYSECOND=0",
+        "UTC",
+        mayAnchor,
+    );
+    assert.deepEqual(upcoming(rfcIntersection, mayAnchor, 2).map(isoString), [
+        "2026-05-15T09:00:00+00:00[UTC]", // Fri May 15, 2026
+        "2027-01-15T09:00:00+00:00[UTC]", // Fri Jan 15, 2027
+    ]);
+
+    // 3. Matrix across ranges, lists, steps, month filters, EXDATE, sub-daily catchup, and full-domain collapse
+    const rangeStepUnion = normalizeRule("*/30 9-10 1-3/2 MAY MON,WED", "UTC", mayAnchor);
+    assert.equal(defaultCatchup(rangeStepUnion), true);
+    assert.deepEqual(upcoming(rangeStepUnion, mayAnchor, 6).map(isoString), [
+        "2026-05-01T09:00:00+00:00[UTC]", // Fri May 1 (DOM 1)
+        "2026-05-01T09:30:00+00:00[UTC]",
+        "2026-05-01T10:00:00+00:00[UTC]",
+        "2026-05-01T10:30:00+00:00[UTC]",
+        "2026-05-03T09:00:00+00:00[UTC]", // Sun May 3 (DOM 3)
+        "2026-05-03T09:30:00+00:00[UTC]",
+    ]);
+    assert.equal(occursOnDate(rangeStepUnion, "2026-05-04"), true, "Mon May 4 matches via DOW");
+    assert.equal(occursOnDate(rangeStepUnion, "2026-06-01"), false, "June excluded by MAY month filter");
+
+    const subDailyUnion = normalizeRule("0 * 15 * 7", "UTC", mayAnchor);
+    assert.equal(subDailyUnion.text, "DTSTART;TZID=UTC:20260501T000001\n0 * 15 * 0", "7 canonicalizes to 0 (Sunday)");
+    assert.equal(defaultCatchup(subDailyUnion), false);
+
+    // Full-domain restricted field (`1-31` ∪ `5` = every day; `15` ∪ `0-6` = every day)
+    assert.equal(
+        normalizeRule("0 9 1-31 * 5", "UTC", mayAnchor).text,
+        "DTSTART;TZID=UTC:20260501T000001\nRRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=0",
+    );
+    assert.equal(
+        normalizeRule("0 9 15 * 0-6", "UTC", mayAnchor).text,
+        "DTSTART;TZID=UTC:20260501T000001\nRRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=0",
+    );
+
+    // Impossible DOM branch (`30 FEB`) in union collapses cleanly to satisfiable DOW branch (`Fridays in Feb`)
+    const febUnion = normalizeRule("0 9 30 FEB 5", "UTC", Date.UTC(2026, 1, 1, 0, 0, 0));
+    assert.deepEqual(upcoming(febUnion, Date.UTC(2026, 1, 1, 0, 0, 0), 2).map(isoString), [
+        "2026-02-06T09:00:00+00:00[UTC]",
+        "2026-02-13T09:00:00+00:00[UTC]",
+    ]);
+
+    // EXDATE applies across both branches of a cron union
+    const unionWithExdate = normalizeRule(
+        "DTSTART:20260501T000001Z\n0 9 15 * 5\nEXDATE:20260508T090000Z,20260515T090000Z",
+        "UTC",
+        mayAnchor,
+    );
+    assert.deepEqual(upcoming(unionWithExdate, mayAnchor, 3).map(isoString), [
+        "2026-05-01T09:00:00+00:00[UTC]",
+        "2026-05-22T09:00:00+00:00[UTC]",
+        "2026-05-29T09:00:00+00:00[UTC]",
+    ]);
+    assert.equal(codeOf(() => normalizeRule("DTSTART;VALUE=DATE:20260501\n0 9 15 * 5", "UTC", mayAnchor)), "rule-invalid");
 });
 
 test("{§schedule-rule} a floating DTSTART is read in the effective zone; a zoned or UTC one keeps its own", () => {
