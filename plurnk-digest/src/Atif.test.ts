@@ -186,6 +186,29 @@ const validateAtifTrajectory = (value: unknown, label = "trajectory"): Record<st
     if (typeof agent.version !== "string" || agent.version.length === 0) {
         throw new Error(`${label}.agent.version must be a non-empty string`);
     }
+    if (agent.tool_definitions !== undefined) {
+        if (!Array.isArray(agent.tool_definitions) || agent.tool_definitions.length === 0) {
+            throw new Error(`${label}.agent.tool_definitions must be a non-empty array when present`);
+        }
+        for (const item of agent.tool_definitions) {
+            const def = asStrictObject(item, new Set(["type", "function"]), `${label}.agent.tool_definitions[]`);
+            if (def.type !== "function") {
+                throw new Error(`${label}.agent.tool_definitions[].type must be 'function'`);
+            }
+            const fn = asStrictObject(
+                def.function,
+                new Set(["name", "description", "parameters"]),
+                `${label}.agent.tool_definitions[].function`,
+            );
+            if (typeof fn.name !== "string" || fn.name.length === 0) {
+                throw new Error(`${label}.agent.tool_definitions[].function.name must be a non-empty string`);
+            }
+            if (fn.description !== undefined && typeof fn.description !== "string") {
+                throw new Error(`${label}.agent.tool_definitions[].function.description must be a string`);
+            }
+            assertOptionalRecord(fn.parameters, `${label}.agent.tool_definitions[].function.parameters`);
+        }
+    }
     assertOptionalRecord(agent.extra, `${label}.agent.extra`);
     assertOptionalRecord(trace.extra, `${label}.extra`);
 
@@ -202,7 +225,13 @@ const validateAtifTrajectory = (value: unknown, label = "trajectory"): Record<st
         if (typeof step.message !== "string") throw new Error(`${stepLabel}.message must be a string`);
         assertOptionalRecord(step.extra, `${stepLabel}.extra`);
         if (step.source !== "agent") {
-            if (step.tool_calls !== undefined || step.reasoning_content !== undefined || step.metrics !== undefined) {
+            if (
+                step.model_name !== undefined
+                || step.reasoning_effort !== undefined
+                || step.tool_calls !== undefined
+                || step.reasoning_content !== undefined
+                || step.metrics !== undefined
+            ) {
                 throw new Error(`${stepLabel} (${step.source}) cannot carry agent-only fields`);
             }
         }
@@ -1388,13 +1417,27 @@ test("{§atif-trajectory-export} {§digest-evidence-reader}: Atif.project preser
     assert.ok(helperSub);
     assert.equal(helperSub.steps[0]?.is_copied_context, true);
     assert.equal(helperSub.extra?.partial, false);
+    const bareSub = trajectory.subagent_trajectories?.find((s) => s.trajectory_id === "bare-1006");
+    assert.ok(bareSub);
+    assert.equal(bareSub.steps[0]?.reasoning_effort, undefined);
+    assert.equal(bareSub.steps[1]?.reasoning_effort, "high");
 
-    // FinalMetrics sums own tokens + total tree cost (0.025 + 0.015 + 0.005 + 0.002 = 0.047)
-    assert.equal(trajectory.final_metrics?.total_prompt_tokens, 2100);
-    assert.equal(trajectory.final_metrics?.total_completion_tokens, 450);
+    // FinalMetrics rolls up own + subagent tokens and cost symmetrically while preserving own_* and subagent_* breakdowns
+    assert.equal(trajectory.final_metrics?.total_prompt_tokens, 2500);
+    assert.equal(trajectory.final_metrics?.total_completion_tokens, 570);
     assert.equal(trajectory.final_metrics?.total_cached_tokens, 1800);
     assert.equal(trajectory.final_metrics?.total_steps, 4);
     assert.ok(Math.abs((trajectory.final_metrics?.total_cost_usd ?? 0) - 0.047) < 1e-9);
+    assert.equal(trajectory.final_metrics?.extra?.subagent_count, 2);
+    assert.equal(trajectory.final_metrics?.extra?.own_prompt_tokens, 2100);
+    assert.equal(trajectory.final_metrics?.extra?.own_completion_tokens, 450);
+    assert.equal(trajectory.final_metrics?.extra?.own_cached_tokens, 1800);
+    assert.ok(Math.abs((Number(trajectory.final_metrics?.extra?.own_cost_usd) || 0) - 0.04) < 1e-9);
+    assert.equal(trajectory.final_metrics?.extra?.subagent_prompt_tokens, 400);
+    assert.equal(trajectory.final_metrics?.extra?.subagent_completion_tokens, 120);
+    assert.equal(trajectory.final_metrics?.extra?.subagent_cached_tokens, 0);
+    assert.ok(Math.abs((Number(trajectory.final_metrics?.extra?.subagent_cost_usd) || 0) - 0.007) < 1e-9);
+    assert.equal(trajectory.agent.tool_definitions, undefined);
 
     const serialized = Atif.stringify(trajectory);
     assert.equal(validateWithHarborAndHlb(serialized), "ok");
@@ -1663,4 +1706,719 @@ test("{§atif-trajectory-export}: interrupted/unsettled runs set extra.partial=t
         () => Share.atif({ openEvidence: openSnapshotEvidence, dbPath, dest: fileTarget }),
         /already exists/u,
     );
+});
+
+test("{§atif-trajectory-export} {§digest-evidence-reader}: Atif.project and Share.atif populate OpenAI tool_definitions from materialized mcp:/// entries, align nested FinalMetrics, and attach bare reasoning_effort and proposal metadata", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-atif-tools-proposal-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const dbPath = join(root, "materialized.db");
+    {
+        using _db = new SqlRiteSync({ path: dbPath, dir: [] });
+    }
+    // Also populate real `entries` + `entry_channels` tables via SqlRiteCore for `Share.atif` snapshot testing.
+    const SqlRiteCore = (await import("@possumtech/sqlrite/core")).default;
+    {
+        using sqliteDb = SqlRiteCore.openDb({ path: dbPath });
+        sqliteDb.exec(`
+            CREATE TABLE entries (
+                id INTEGER PRIMARY KEY,
+                workspace_id INTEGER NOT NULL,
+                scheme TEXT NOT NULL,
+                authority TEXT NOT NULL,
+                pathname TEXT NOT NULL,
+                output INTEGER NOT NULL
+            );
+            CREATE TABLE entry_channels (
+                entry_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                content TEXT
+            );
+        `);
+        const insertEntry = sqliteDb.prepare(
+            "INSERT INTO entries (id, workspace_id, scheme, authority, pathname, output) VALUES (:id, :ws, :scheme, '', :pathname, 0)",
+        );
+        const insertChannel = sqliteDb.prepare(
+            "INSERT INTO entry_channels (entry_id, name, content) VALUES (:id, 'body', :content)",
+        );
+        insertEntry.run({ id: 1, ws: 1, scheme: "mcp", pathname: "/plurnk/edit.json" });
+        insertChannel.run({
+            id: 1,
+            content: JSON.stringify({
+                title: "plurnk: edit",
+                description: "Create or edit a file or entry.",
+                type: "object",
+                properties: {
+                    path: { type: "string" },
+                    text: { type: "string" },
+                },
+                required: ["path"],
+                additionalProperties: false,
+                annotations: { destructiveHint: false },
+            }),
+        });
+        insertEntry.run({ id: 2, ws: 1, scheme: "mcp", pathname: "/gitea/issue%2Fread.json" });
+        insertChannel.run({
+            id: 2,
+            content: JSON.stringify({
+                title: "gitea: issue/read",
+                description: "Read a Forge issue.",
+                type: "object",
+                properties: {
+                    issue_number: { type: "integer" },
+                },
+                required: ["issue_number"],
+                outputSchema: { type: "object" },
+            }),
+        });
+        insertEntry.run({ id: 3, ws: 1, scheme: "mcp", pathname: "/plurnk/unused.json" });
+        insertChannel.run({
+            id: 3,
+            content: JSON.stringify({
+                title: "plurnk: unused",
+                description: "Never called in this trajectory.",
+                type: "object",
+                properties: {},
+            }),
+        });
+        insertEntry.run({ id: 4, ws: 1, scheme: "mcp", pathname: "/catalogsrv.json" });
+        insertChannel.run({
+            id: 4,
+            content: JSON.stringify({
+                tools: [
+                    {
+                        name: "lookup",
+                        description: "Catalog fallback tool.",
+                        inputSchema: {
+                            type: "object",
+                            properties: { q: { type: "string" } },
+                            required: ["q"],
+                        },
+                    },
+                ],
+            }),
+        });
+    }
+
+    const baseRows: Partial<EvidenceRows> = {
+        workspaces: [{ id: 1, name: "ws" }],
+        sessions: [
+            { id: 10, workspace_id: 1, name: "lead", provider_identity: "lead-run", owner: "acp://op", origin: "model", parent_session_id: null },
+            { id: 11, workspace_id: 1, name: "worker", provider_identity: "worker-run", owner: "_plurnk", origin: "model", parent_session_id: 10 },
+        ],
+        loops: [
+            {
+                id: 100,
+                session_id: 10,
+                sequence: 1,
+                status: 200,
+                prompt: "Review and patch issue #42",
+                effort: "xhigh",
+                terminated_by: null,
+                terminal_result: JSON.stringify({ status: 200 }),
+                claimed_at: "2026-12-30T10:00:00.000Z",
+                terminated_at: "2026-12-30T10:02:00.000Z",
+            },
+            {
+                id: 110,
+                session_id: 11,
+                sequence: 1,
+                status: 200,
+                prompt: "Run bare check",
+                effort: null,
+                terminated_by: null,
+                terminal_result: JSON.stringify({ status: 200 }),
+                claimed_at: "2026-12-30T10:00:20.000Z",
+                terminated_at: "2026-12-30T10:01:00.000Z",
+            },
+        ],
+        turns: [
+            {
+                id: 1001,
+                loop_id: 100,
+                sequence: 1,
+                producer: "model",
+                kind: "inference",
+                status: 200,
+                timestamp: "2026-12-30T10:00:01.000Z",
+                completed_at: "2026-12-30T10:01:55.000Z",
+                has_packet: 0,
+                has_reasoning: 0,
+                finish_reason: "stop",
+                model: "openai/gpt-5.4",
+                meta: null,
+                program: null,
+                packetEchoes: 0,
+            },
+            {
+                id: 1101,
+                loop_id: 110,
+                sequence: 1,
+                producer: "model",
+                kind: "inference",
+                status: 200,
+                timestamp: "2026-12-30T10:00:21.000Z",
+                completed_at: "2026-12-30T10:00:55.000Z",
+                has_packet: 0,
+                has_reasoning: 0,
+                finish_reason: "stop",
+                model: "openai/gpt-5.4-mini",
+                meta: null,
+                program: null,
+                packetEchoes: 0,
+            },
+        ],
+        modelCalls: [
+            {
+                id: 901,
+                workspace_id: 1,
+                turn_id: 1001,
+                sequence: 1,
+                kind: "emission",
+                state: "response",
+                failure: null,
+                capacity: null,
+                attributions: "[]",
+                finish_reason: "stop",
+                model: "openai/gpt-5.4",
+                request_model: "openai/gpt-5.4",
+                response_model: "openai/gpt-5.4",
+                timestamp: "2026-12-30T10:00:02.000Z",
+                completed_at: "2026-12-30T10:00:10.000Z",
+                turn_attempt_id: 1,
+                accepted: 1,
+                parse_errors: "[]",
+                log_entry_id: null,
+            },
+            {
+                id: 902,
+                workspace_id: 1,
+                turn_id: 1101,
+                sequence: 1,
+                kind: "emission",
+                state: "response",
+                failure: null,
+                capacity: null,
+                attributions: "[]",
+                finish_reason: "stop",
+                model: "openai/gpt-5.4-mini",
+                request_model: "openai/gpt-5.4-mini",
+                response_model: "openai/gpt-5.4-mini",
+                timestamp: "2026-12-30T10:00:22.000Z",
+                completed_at: "2026-12-30T10:00:28.000Z",
+                turn_attempt_id: 2,
+                accepted: 1,
+                parse_errors: "[]",
+                log_entry_id: null,
+            },
+            {
+                id: 903,
+                workspace_id: 1,
+                turn_id: 1101,
+                sequence: 2,
+                kind: "bare",
+                state: "response",
+                failure: null,
+                capacity: null,
+                attributions: "[]",
+                finish_reason: "stop",
+                model: "openai/gpt-5.4-mini",
+                request_model: "openai/gpt-5.4-mini",
+                response_model: "openai/gpt-5.4-mini",
+                timestamp: "2026-12-30T10:00:30.000Z",
+                completed_at: "2026-12-30T10:00:35.000Z",
+                turn_attempt_id: null,
+                accepted: null,
+                parse_errors: null,
+                log_entry_id: 3006,
+            },
+        ],
+        providerRequests: [
+            {
+                id: 1,
+                inference_call_id: 901,
+                turn_attempt_id: 1,
+                kind: "emission",
+                turn_id: 1001,
+                loop_id: 100,
+                session_id: 10,
+                workspace_id: 1,
+                sequence: 1,
+                provider: "openai",
+                model: "gpt-5.4",
+                state: "settled",
+                outcome: "response",
+                status: 200,
+                usage_input: 500,
+                usage_output: 120,
+                usage_total: 620,
+                usage_input_no_cache: 100,
+                usage_input_cache_read: 400,
+                usage_input_cache_write: 0,
+                usage_output_text: 120,
+                usage_output_reasoning: 0,
+                cost_kind: "charged",
+                cost_amount: "0.01",
+                cost_currency: "USD",
+                cost_usd_equivalent: "0.01",
+                cost_source: "provider",
+                cost_reason: null,
+                started_at: "2026-12-30T10:00:02.000Z",
+                completed_at: "2026-12-30T10:00:10.000Z",
+                accounting: {
+                    provider: "openai",
+                    model: "gpt-5.4",
+                    outcome: "response",
+                    status: 200,
+                    usage: {
+                        inputTokens: 500,
+                        outputTokens: 120,
+                        totalTokens: 620,
+                        inputTokenDetails: { noCacheTokens: 100, cacheReadTokens: 400, cacheWriteTokens: 0 },
+                    },
+                    cost: { kind: "charged", amount: { amount: "0.01", currency: "USD" }, usdEquivalent: "0.01", source: "provider" },
+                },
+            },
+            {
+                id: 2,
+                inference_call_id: 902,
+                turn_attempt_id: 2,
+                kind: "emission",
+                turn_id: 1101,
+                loop_id: 110,
+                session_id: 11,
+                workspace_id: 1,
+                sequence: 1,
+                provider: "openai",
+                model: "gpt-5.4-mini",
+                state: "settled",
+                outcome: "response",
+                status: 200,
+                usage_input: 200,
+                usage_output: 60,
+                usage_total: 260,
+                usage_input_no_cache: 50,
+                usage_input_cache_read: 150,
+                usage_input_cache_write: 0,
+                usage_output_text: 60,
+                usage_output_reasoning: 0,
+                cost_kind: "charged",
+                cost_amount: "0.003",
+                cost_currency: "USD",
+                cost_usd_equivalent: "0.003",
+                cost_source: "provider",
+                cost_reason: null,
+                started_at: "2026-12-30T10:00:22.000Z",
+                completed_at: "2026-12-30T10:00:28.000Z",
+                accounting: {
+                    provider: "openai",
+                    model: "gpt-5.4-mini",
+                    outcome: "response",
+                    status: 200,
+                    usage: {
+                        inputTokens: 200,
+                        outputTokens: 60,
+                        totalTokens: 260,
+                        inputTokenDetails: { noCacheTokens: 50, cacheReadTokens: 150, cacheWriteTokens: 0 },
+                    },
+                    cost: { kind: "charged", amount: { amount: "0.003", currency: "USD" }, usdEquivalent: "0.003", source: "provider" },
+                },
+            },
+            {
+                id: 3,
+                inference_call_id: 903,
+                turn_attempt_id: null,
+                kind: "bare",
+                turn_id: 1101,
+                loop_id: 110,
+                session_id: 11,
+                workspace_id: 1,
+                sequence: 2,
+                provider: "openai",
+                model: "gpt-5.4-mini",
+                state: "settled",
+                outcome: "response",
+                status: 200,
+                usage_input: 80,
+                usage_output: 25,
+                usage_total: 105,
+                usage_input_no_cache: 30,
+                usage_input_cache_read: 50,
+                usage_input_cache_write: 0,
+                usage_output_text: 25,
+                usage_output_reasoning: 0,
+                cost_kind: "charged",
+                cost_amount: "0.001",
+                cost_currency: "USD",
+                cost_usd_equivalent: "0.001",
+                cost_source: "provider",
+                cost_reason: null,
+                started_at: "2026-12-30T10:00:30.000Z",
+                completed_at: "2026-12-30T10:00:35.000Z",
+                accounting: {
+                    provider: "openai",
+                    model: "gpt-5.4-mini",
+                    outcome: "response",
+                    status: 200,
+                    usage: {
+                        inputTokens: 80,
+                        outputTokens: 25,
+                        totalTokens: 105,
+                        inputTokenDetails: { noCacheTokens: 30, cacheReadTokens: 50, cacheWriteTokens: 0 },
+                    },
+                    cost: { kind: "charged", amount: { amount: "0.001", currency: "USD" }, usdEquivalent: "0.001", source: "provider" },
+                },
+            },
+        ],
+        logEntries: [
+            {
+                id: 3001,
+                session_id: 10,
+                loop_id: 100,
+                turn_id: 1001,
+                sequence: 1,
+                at: "2026-12-30T10:00:11.000Z",
+                origin: "model",
+                source: null,
+                model_call_id: null,
+                attrs: "{}",
+                op: "gitea",
+                scheme: null,
+                hostname: null,
+                port: null,
+                pathname: "/issue/read",
+                query: null,
+                fragment: null,
+                target: "issue/read",
+                rx: JSON.stringify({ status: 200, content: '{"number":42}' }),
+                mimetype_rx: "application/json",
+                status_rx: 200,
+                state: "resolved",
+                outcome: null,
+                body: '{"number":42}',
+                toolCall: { server: "gitea", tool: "issue/read", aside: "read issue", arguments: { issue_number: 42 } },
+                initial_folded: "[]",
+                projection_active: 1,
+                projection_folded: "[]",
+            },
+            {
+                id: 3002,
+                session_id: 10,
+                loop_id: 100,
+                turn_id: 1001,
+                sequence: 2,
+                at: "2026-12-30T10:00:15.000Z",
+                origin: "model",
+                source: null,
+                model_call_id: null,
+                attrs: JSON.stringify({ session: "worker" }),
+                op: "work",
+                scheme: "session",
+                hostname: "worker",
+                port: null,
+                pathname: null,
+                query: null,
+                fragment: null,
+                target: "session://worker",
+                rx: JSON.stringify({ status: 200 }),
+                mimetype_rx: "application/json",
+                status_rx: 200,
+                state: "resolved",
+                outcome: null,
+                body: "Run bare check",
+                toolCall: { server: "plurnk", tool: "work", aside: "spawn worker", arguments: { target: "session://worker", text: "Run bare check" } },
+                initial_folded: "[]",
+                projection_active: 1,
+                projection_folded: "[]",
+            },
+            {
+                id: 3003,
+                session_id: 10,
+                loop_id: 100,
+                turn_id: 1001,
+                sequence: 3,
+                at: "2026-12-30T10:01:20.000Z",
+                origin: "model",
+                source: null,
+                model_call_id: null,
+                attrs: "{}",
+                op: "edit",
+                scheme: "file",
+                hostname: null,
+                port: null,
+                pathname: "/repo/fix.ts",
+                query: null,
+                fragment: null,
+                target: "fix.ts",
+                rx: JSON.stringify({ status: 200 }),
+                mimetype_rx: "application/json",
+                status_rx: 200,
+                state: "resolved",
+                outcome: null,
+                body: "export const fixed = true;\n",
+                toolCall: { server: "plurnk", tool: "edit", aside: "apply fix", arguments: { path: "fix.ts", text: "export const fixed = true;\n" } },
+                proposalDecision: {
+                    decision: "accept",
+                    resolver: "acp://operator",
+                    body: "export const fixed = 42;\n",
+                    outcome: "allow_once",
+                    decided_at: "2026-12-30 10:01:19",
+                },
+                initial_folded: "[]",
+                projection_active: 1,
+                projection_folded: "[]",
+            },
+            {
+                id: 3004,
+                session_id: 10,
+                loop_id: 100,
+                turn_id: 1001,
+                sequence: 4,
+                at: "2026-12-30T10:01:30.000Z",
+                origin: "model",
+                source: null,
+                model_call_id: null,
+                attrs: "{}",
+                op: "catalogsrv",
+                scheme: null,
+                hostname: null,
+                port: null,
+                pathname: "/lookup",
+                query: null,
+                fragment: null,
+                target: "lookup",
+                rx: JSON.stringify({
+                    status: 403,
+                    problem: {
+                        type: "https://problems.plurnk.xyz/proposal/rejected",
+                        title: "Proposal rejected",
+                        status: 403,
+                        detail: "Proposal rejected by operator.",
+                    },
+                }),
+                mimetype_rx: "application/json",
+                status_rx: 403,
+                state: "resolved",
+                outcome: null,
+                toolCall: { server: "catalogsrv", tool: "lookup", aside: "query catalog", arguments: { q: "test" } },
+                proposalDecision: {
+                    decision: "reject",
+                    resolver: "acp://operator",
+                    body: null,
+                    outcome: null,
+                    decided_at: "2026-12-30T10:01:29.000Z",
+                },
+                initial_folded: "[]",
+                projection_active: 1,
+                projection_folded: "[]",
+            },
+            // Materialized mcp:/// schema read via logEntries fallback in child session (`plurnk/done.json`)
+            {
+                id: 3005,
+                session_id: 11,
+                loop_id: 110,
+                turn_id: 1101,
+                sequence: 1,
+                at: "2026-12-30T10:00:25.000Z",
+                origin: "_plurnk",
+                source: null,
+                model_call_id: null,
+                attrs: JSON.stringify({ kind: "entry_materialized" }),
+                op: "edit",
+                scheme: "mcp",
+                hostname: "",
+                port: null,
+                pathname: "/plurnk/done.json",
+                query: null,
+                fragment: null,
+                target: "mcp:///plurnk/done.json",
+                rx: JSON.stringify({ status: 200 }),
+                mimetype_rx: "application/json",
+                status_rx: 200,
+                state: "resolved",
+                outcome: null,
+                body: JSON.stringify({
+                    title: "plurnk: done",
+                    description: "Conclude the current loop.",
+                    type: "object",
+                    properties: { text: { type: "string" } },
+                }),
+                initial_folded: "[]",
+                projection_active: 1,
+                projection_folded: "[]",
+            },
+            {
+                id: 3006,
+                session_id: 11,
+                loop_id: 110,
+                turn_id: 1101,
+                sequence: 2,
+                at: "2026-12-30T10:00:30.000Z",
+                origin: "model",
+                source: null,
+                model_call_id: 903,
+                attrs: JSON.stringify({ effort: "low" }),
+                op: "bare",
+                scheme: null,
+                hostname: null,
+                port: null,
+                pathname: null,
+                query: null,
+                fragment: null,
+                target: null,
+                rx: JSON.stringify({ status: 200, content: "bare ok" }),
+                mimetype_rx: "application/json",
+                status_rx: 200,
+                state: "resolved",
+                outcome: null,
+                body: "bare ok",
+                toolCall: { server: "plurnk", tool: "bare", aside: "check", arguments: { text: "verify" } },
+                initial_folded: "[]",
+                projection_active: 1,
+                projection_folded: "[]",
+            },
+            {
+                id: 3007,
+                session_id: 11,
+                loop_id: 110,
+                turn_id: 1101,
+                sequence: 3,
+                at: "2026-12-30T10:00:40.000Z",
+                origin: "model",
+                source: null,
+                model_call_id: null,
+                attrs: "{}",
+                op: "done",
+                scheme: null,
+                hostname: null,
+                port: null,
+                pathname: null,
+                query: null,
+                fragment: null,
+                target: null,
+                rx: JSON.stringify({ status: 200, repliedTo: ["message://worker/m1"] }),
+                mimetype_rx: "application/json",
+                status_rx: 200,
+                state: "resolved",
+                outcome: null,
+                body: "Worker verified.",
+                toolCall: { server: "plurnk", tool: "done", aside: "finish", arguments: { text: "Worker verified." } },
+                initial_folded: "[]",
+                projection_active: 1,
+                projection_folded: "[]",
+            },
+        ],
+    };
+
+    const outPath = join(root, "exported-trajectory.json");
+    const { trajectory } = Share.atif({
+        openEvidence: () => makeEvidence(baseRows),
+        dbPath,
+        dest: outPath,
+        agentVersion: "14.10.0",
+    });
+
+    const serialized = await readFile(outPath, "utf8");
+    assert.equal(validateWithHarborAndHlb(serialized), "ok");
+
+    // 1. Root `agent.tool_definitions` includes only called tools with materialized `mcp:///` definitions, sorted by name.
+    assert.deepEqual(
+        trajectory.agent.tool_definitions?.map((d) => d.function.name),
+        ["catalogsrv.lookup", "gitea.issue/read", "plurnk.edit"],
+    );
+    const editDef = trajectory.agent.tool_definitions?.find((d) => d.function.name === "plurnk.edit");
+    assert.deepEqual(editDef, {
+        type: "function",
+        function: {
+            name: "plurnk.edit",
+            description: "Create or edit a file or entry.",
+            parameters: {
+                type: "object",
+                properties: {
+                    path: { type: "string" },
+                    text: { type: "string" },
+                },
+                required: ["path"],
+                additionalProperties: false,
+            },
+        },
+    });
+
+    // Child `worker` trajectory gets `plurnk.done` from materialized `logEntries` fallback; grandchild `bare` omits `tool_definitions`.
+    const workerSub = trajectory.subagent_trajectories?.find((s) => s.trajectory_id === "session-11-worker");
+    assert.ok(workerSub);
+    assert.deepEqual(
+        workerSub.agent.tool_definitions?.map((d) => d.function.name),
+        ["plurnk.done"],
+    );
+    const bareGrandchild = workerSub.subagent_trajectories?.find((s) => s.trajectory_id === "bare-3006");
+    assert.ok(bareGrandchild);
+    assert.equal(bareGrandchild.agent.tool_definitions, undefined);
+
+    // 2. `bare` step propagates explicit `attrs.effort` (`"low"`) even when parent loop effort is `null`.
+    assert.equal(bareGrandchild.steps[1]?.reasoning_effort, "low");
+    assert.equal(bareGrandchild.final_metrics?.extra?.own_prompt_tokens, 80);
+    assert.equal(bareGrandchild.final_metrics?.extra?.own_cached_tokens, 50);
+    assert.equal(bareGrandchild.final_metrics?.extra?.own_completion_tokens, 25);
+    assert.equal(bareGrandchild.final_metrics?.extra?.own_cost_usd, 0.001);
+
+    // 3. Settled proposal review metadata is attached on `ObservationResult.extra.proposal`.
+    const rootObs = trajectory.steps[0]?.observation?.results ?? [];
+    const editObs = rootObs.find((r) => r.extra?.log_entry_id === 3003);
+    assert.deepEqual(editObs?.extra?.proposal, {
+        decision: "accept",
+        resolver: "acp://operator",
+        decided_at: "2026-12-30T10:01:19Z",
+        body_overridden: true,
+        body: "export const fixed = 42;\n",
+        outcome: "allow_once",
+    });
+    const rejectedObs = rootObs.find((r) => r.extra?.log_entry_id === 3004);
+    assert.deepEqual(rejectedObs?.extra?.proposal, {
+        decision: "reject",
+        resolver: "acp://operator",
+        decided_at: "2026-12-30T10:01:29.000Z",
+        body_overridden: false,
+    });
+
+    // 4. 3-level nested FinalMetrics rollup (`lead` 500 + `worker` 200 + `bare` 80 = 780) agrees with recursive step summing without double-counting.
+    assert.equal(workerSub.final_metrics?.total_prompt_tokens, 280);
+    assert.equal(workerSub.final_metrics?.total_cached_tokens, 200);
+    assert.equal(workerSub.final_metrics?.total_completion_tokens, 85);
+    assert.ok(Math.abs((workerSub.final_metrics?.total_cost_usd ?? 0) - 0.004) < 1e-9);
+    assert.equal(workerSub.final_metrics?.extra?.own_prompt_tokens, 200);
+    assert.equal(workerSub.final_metrics?.extra?.subagent_prompt_tokens, 80);
+
+    assert.equal(trajectory.final_metrics?.total_prompt_tokens, 780);
+    assert.equal(trajectory.final_metrics?.total_cached_tokens, 600);
+    assert.equal(trajectory.final_metrics?.total_completion_tokens, 205);
+    assert.ok(Math.abs((trajectory.final_metrics?.total_cost_usd ?? 0) - 0.014) < 1e-9);
+    assert.equal(trajectory.final_metrics?.extra?.own_prompt_tokens, 500);
+    assert.equal(trajectory.final_metrics?.extra?.own_cached_tokens, 400);
+    assert.equal(trajectory.final_metrics?.extra?.own_completion_tokens, 120);
+    assert.equal(trajectory.final_metrics?.extra?.subagent_prompt_tokens, 280);
+    assert.equal(trajectory.final_metrics?.extra?.subagent_cached_tokens, 200);
+    assert.equal(trajectory.final_metrics?.extra?.subagent_completion_tokens, 85);
+
+    const sumStepsRecursively = (node: typeof trajectory): { prompt: number; cached: number; completion: number } => {
+        let prompt = 0;
+        let cached = 0;
+        let completion = 0;
+        for (const step of node.steps) {
+            prompt += step.metrics?.prompt_tokens ?? 0;
+            cached += step.metrics?.cached_tokens ?? 0;
+            completion += step.metrics?.completion_tokens ?? 0;
+        }
+        for (const sub of node.subagent_trajectories ?? []) {
+            const child = sumStepsRecursively(sub);
+            prompt += child.prompt;
+            cached += child.cached;
+            completion += child.completion;
+        }
+        return { prompt, cached, completion };
+    };
+    assert.deepEqual(sumStepsRecursively(trajectory), {
+        prompt: trajectory.final_metrics?.total_prompt_tokens,
+        cached: trajectory.final_metrics?.total_cached_tokens,
+        completion: trajectory.final_metrics?.total_completion_tokens,
+    });
 });

@@ -21,11 +21,22 @@ import type { DigestEvidence } from "./evidence.ts";
 
 export type AtifSchemaVersion = "ATIF-v1.7";
 
+export interface AtifToolFunctionDefinition {
+    readonly name: string;
+    readonly description?: string;
+    readonly parameters?: Readonly<Record<string, unknown>>;
+}
+
+export interface AtifToolDefinition {
+    readonly type: "function";
+    readonly function: AtifToolFunctionDefinition;
+}
+
 export interface AtifAgent {
     readonly name: string;
     readonly version: string;
     readonly model_name?: string;
-    readonly tool_definitions?: ReadonlyArray<Readonly<Record<string, unknown>>>;
+    readonly tool_definitions?: readonly AtifToolDefinition[];
     readonly extra?: Readonly<Record<string, unknown>>;
 }
 
@@ -250,12 +261,16 @@ const fallbackBodyOf = (row: LogRow): string => {
 };
 
 const fallbackToolCallOf = (row: LogRow): {
+    readonly server: string;
+    readonly tool: string;
     readonly functionName: string;
     readonly arguments: Record<string, unknown>;
     readonly extra: Record<string, unknown>;
 } => {
     if (row.toolCall != null) {
         return {
+            server: row.toolCall.server,
+            tool: row.toolCall.tool,
             functionName: `${row.toolCall.server}.${row.toolCall.tool}`,
             arguments: sanitizeRecord(row.toolCall.arguments),
             extra: {
@@ -271,6 +286,8 @@ const fallbackToolCallOf = (row: LogRow): {
     const aside = typeof txRec?.aside === "string" && txRec.aside.trim().length > 0 ? txRec.aside.trim() : undefined;
     if (row.op === "error") {
         return {
+            server: "plurnk",
+            tool: "error",
             functionName: "plurnk.error",
             arguments: row.target !== null ? { target: row.target } : {},
             extra: { wire_tool: "mcp", server: "plurnk", tool: "error" },
@@ -280,6 +297,8 @@ const fallbackToolCallOf = (row: LogRow): {
         if (row.op === "sh" || row.op === "js" || row.op === "python3") {
             const bodyText = fallbackBodyOf(row);
             return {
+                server: "plurnk",
+                tool: row.op,
                 functionName: `plurnk.${row.op}`,
                 arguments: {
                     ...(row.target !== null ? { script: row.target } : {}),
@@ -296,6 +315,8 @@ const fallbackToolCallOf = (row: LogRow): {
         const toolName = row.pathname?.replace(/^\/+/u, "") || "call";
         const parsedArgs = typeof txRec?.body === "string" ? parseJson(txRec.body, null) : null;
         return {
+            server: row.op,
+            tool: toolName,
             functionName: `${row.op}.${toolName}`,
             arguments: isRecord(parsedArgs)
                 ? sanitizeRecord(parsedArgs)
@@ -319,16 +340,110 @@ const fallbackToolCallOf = (row: LogRow): {
     if (bodyText.length > 0 && (opName === "edit" || opName === "note" || opName === "work" || opName === "fork" || opName === "bare" || opName === "send" || opName === "done" || opName === "fail")) {
         args.text = bodyText;
     }
+    const resolvedTool = isPlurnkOp(opName) ? opName : opName;
     return {
-        functionName: `plurnk.${isPlurnkOp(opName) ? opName : opName}`,
+        server: "plurnk",
+        tool: resolvedTool,
+        functionName: `plurnk.${resolvedTool}`,
         arguments: args,
         extra: {
             wire_tool: "mcp",
             server: "plurnk",
-            tool: opName,
+            tool: resolvedTool,
             ...(aside !== undefined ? { aside } : {}),
         },
     };
+};
+
+const NON_PARAMETER_SCHEMA_KEYS = new Set([
+    "title",
+    "description",
+    "name",
+    "outputSchema",
+    "annotations",
+    "execution",
+    "icons",
+    "_meta",
+]);
+
+const toOpenAiToolDefinition = (functionName: string, rawDoc: unknown): AtifToolDefinition | null => {
+    if (!isRecord(rawDoc)) return null;
+    if (rawDoc.type === "function" && isRecord(rawDoc.function)) {
+        const desc =
+            typeof rawDoc.function.description === "string" && rawDoc.function.description.trim().length > 0
+                ? rawDoc.function.description.trim()
+                : undefined;
+        const params = isRecord(rawDoc.function.parameters)
+            ? sanitizeRecord(rawDoc.function.parameters)
+            : { type: "object", properties: {} };
+        return {
+            type: "function",
+            function: {
+                name: functionName,
+                ...(desc !== undefined ? { description: desc } : {}),
+                parameters: params,
+            },
+        };
+    }
+    const description =
+        typeof rawDoc.description === "string" && rawDoc.description.trim().length > 0
+            ? rawDoc.description.trim()
+            : undefined;
+    let parameters: Record<string, unknown>;
+    if (isRecord(rawDoc.inputSchema)) {
+        parameters = sanitizeRecord(rawDoc.inputSchema);
+    } else if (isRecord(rawDoc.parameters)) {
+        parameters = sanitizeRecord(rawDoc.parameters);
+    } else {
+        const schemaFields: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(rawDoc)) {
+            if (!NON_PARAMETER_SCHEMA_KEYS.has(key)) {
+                schemaFields[key] = value;
+            }
+        }
+        parameters =
+            Object.keys(schemaFields).length > 0
+                ? sanitizeRecord(schemaFields)
+                : { type: "object", properties: {} };
+    }
+    return {
+        type: "function",
+        function: {
+            name: functionName,
+            ...(description !== undefined ? { description } : {}),
+            parameters,
+        },
+    };
+};
+
+const formatProposalMetadata = (
+    decision: NonNullable<LogRow["proposalDecision"]>,
+): Readonly<Record<string, unknown>> => ({
+    decision: decision.decision,
+    resolver: decision.resolver,
+    decided_at: normalizeIsoTimestamp(decision.decided_at) ?? decision.decided_at,
+    body_overridden: decision.body !== null,
+    ...(decision.body !== null ? { body: decision.body } : {}),
+    ...(decision.outcome !== null ? { outcome: decision.outcome } : {}),
+});
+
+const resolveBareReasoningEffort = (
+    row: LogRow,
+    loopEffort: string | null | undefined,
+): string | number | undefined => {
+    const argEffort = row.toolCall?.arguments.effort;
+    if (typeof argEffort === "string" && argEffort.trim().length > 0) return argEffort.trim();
+    if (typeof argEffort === "number" && Number.isFinite(argEffort)) return argEffort;
+    const parsedAttrs = parseJson(row.attrs, {});
+    if (isRecord(parsedAttrs)) {
+        if (typeof parsedAttrs.effort === "string" && parsedAttrs.effort.trim().length > 0) {
+            return parsedAttrs.effort.trim();
+        }
+        if (typeof parsedAttrs.effort === "number" && Number.isFinite(parsedAttrs.effort)) {
+            return parsedAttrs.effort;
+        }
+    }
+    return typeof loopEffort === "string" && loopEffort.length > 0 ? loopEffort : undefined;
 };
 
 const formatExecutionStreamContent = (outputs: readonly ExecutionOutputRow[]): string => {
@@ -598,12 +713,81 @@ export default class Atif {
             outputsByStream.set(key, list);
         }
 
+        const sessionsById = new Map(rows.sessions.map((s) => [s.id, s]));
+        const mcpToolSchemas = new Map<string, unknown>();
+        const ingestMcpJsonEntry = (workspaceId: number, pathname: string, rawContent: string): void => {
+            if (!pathname.startsWith("/") || !pathname.endsWith(".json")) return;
+            const parsed = parseJson(rawContent, null);
+            if (!isRecord(parsed)) return;
+            const toolMatch = /^\/([^/]+)\/([^/]+)\.json$/u.exec(pathname);
+            if (toolMatch !== null) {
+                const server = toolMatch[1];
+                const rawSegment = toolMatch[2];
+                let decodedTool = rawSegment;
+                try {
+                    decodedTool = decodeURIComponent(rawSegment);
+                } catch {
+                    decodedTool = rawSegment;
+                }
+                mcpToolSchemas.set(`${workspaceId}:${server}:${decodedTool}`, parsed);
+                if (rawSegment !== decodedTool && !mcpToolSchemas.has(`${workspaceId}:${server}:${rawSegment}`)) {
+                    mcpToolSchemas.set(`${workspaceId}:${server}:${rawSegment}`, parsed);
+                }
+                return;
+            }
+            const catalogMatch = /^\/([^/]+)\.json$/u.exec(pathname);
+            if (catalogMatch !== null && Array.isArray(parsed.tools)) {
+                const server = catalogMatch[1];
+                for (const item of parsed.tools) {
+                    if (isRecord(item) && typeof item.name === "string" && item.name.length > 0) {
+                        const key = `${workspaceId}:${server}:${item.name}`;
+                        if (!mcpToolSchemas.has(key)) {
+                            mcpToolSchemas.set(key, item);
+                        }
+                    }
+                }
+            }
+        };
+
+        for (const entry of rows.logEntries) {
+            if (entry.status_rx >= 400) continue;
+            const wsId = sessionsById.get(entry.session_id)?.workspace_id;
+            if (wsId === undefined) continue;
+            let mcpPath: string | null = null;
+            if (
+                entry.scheme === "mcp"
+                && (entry.hostname === null || entry.hostname === "")
+                && typeof entry.pathname === "string"
+                && entry.pathname.endsWith(".json")
+            ) {
+                mcpPath = entry.pathname;
+            } else if (
+                typeof entry.target === "string"
+                && entry.target.startsWith("mcp:///")
+                && entry.target.endsWith(".json")
+            ) {
+                mcpPath = entry.target.slice("mcp://".length);
+            }
+            if (mcpPath === null) continue;
+            const content = fallbackBodyOf(entry);
+            if (content.trim().length > 0) {
+                ingestMcpJsonEntry(wsId, mcpPath, content);
+            }
+        }
+
+        for (const ref of rows.referenceEntries ?? []) {
+            if (ref.scheme === "mcp" && ref.pathname.endsWith(".json") && ref.content.trim().length > 0) {
+                ingestMcpJsonEntry(ref.workspace_id, ref.pathname, ref.content);
+            }
+        }
+
         const visitedSessions = new Set<number>();
 
         const projectBareTrajectory = (
             row: LogRow,
             parentRunSessionId: string,
             fallbackModel: string | undefined,
+            reasoningEffort: string | number | undefined,
         ): AtifTrajectory => {
             const trajectoryId = `bare-${row.id}`;
             const call = row.model_call_id !== null ? modelCallsById.get(row.model_call_id) : undefined;
@@ -643,6 +827,7 @@ export default class Atif {
                     ...(tsEnd !== undefined ? { timestamp: tsEnd } : {}),
                     source: "agent",
                     ...(bareModel !== undefined ? { model_name: bareModel } : {}),
+                    ...(reasoningEffort !== undefined ? { reasoning_effort: reasoningEffort } : {}),
                     message: responseText,
                     ...(bareRequests.length > 0 ? { llm_call_count: bareRequests.length } : {}),
                     ...(stepMetrics !== undefined ? { metrics: stepMetrics } : {}),
@@ -654,12 +839,21 @@ export default class Atif {
                 },
             ];
 
+            const bareMetricsExtra: Record<string, unknown> = {
+                ...(stepMetrics?.prompt_tokens !== undefined ? { own_prompt_tokens: stepMetrics.prompt_tokens } : {}),
+                ...(stepMetrics?.completion_tokens !== undefined
+                    ? { own_completion_tokens: stepMetrics.completion_tokens }
+                    : {}),
+                ...(stepMetrics?.cached_tokens !== undefined ? { own_cached_tokens: stepMetrics.cached_tokens } : {}),
+                ...(stepMetrics?.cost_usd !== undefined ? { own_cost_usd: stepMetrics.cost_usd } : {}),
+            };
             const finalMetrics: AtifFinalMetrics = {
                 ...(stepMetrics?.prompt_tokens !== undefined ? { total_prompt_tokens: stepMetrics.prompt_tokens } : {}),
                 ...(stepMetrics?.completion_tokens !== undefined ? { total_completion_tokens: stepMetrics.completion_tokens } : {}),
                 ...(stepMetrics?.cached_tokens !== undefined ? { total_cached_tokens: stepMetrics.cached_tokens } : {}),
                 ...(stepMetrics?.cost_usd !== undefined ? { total_cost_usd: stepMetrics.cost_usd } : {}),
                 total_steps: steps.length,
+                ...(Object.keys(bareMetricsExtra).length > 0 ? { extra: bareMetricsExtra } : {}),
             };
 
             return {
@@ -705,6 +899,10 @@ export default class Atif {
 
             const sessionLoops = (loopsBySession.get(session.id) ?? []).toSorted((a, b) => a.sequence - b.sequence);
             const rawSteps: Array<Omit<AtifStep, "step_id">> = [];
+            const calledTools = new Map<
+                string,
+                { readonly server: string; readonly tool: string; readonly functionName: string }
+            >();
             let defaultModelName: string | undefined;
             let hasUnsettledWork = false;
 
@@ -813,6 +1011,9 @@ export default class Atif {
                                 ...(row.source !== null ? { source: row.source } : {}),
                                 status: row.status_rx,
                                 active_in_final_packet: row.projection_active === 1,
+                                ...(row.proposalDecision !== undefined
+                                    ? { proposal: formatProposalMetadata(row.proposalDecision) }
+                                    : {}),
                             },
                         }));
                         rawSteps.push({
@@ -854,6 +1055,11 @@ export default class Atif {
                         for (const row of actionRows) {
                             const callId = `call_${loop.sequence}_${turn.sequence}_${row.sequence}`;
                             const projectedCall = fallbackToolCallOf(row);
+                            calledTools.set(projectedCall.functionName, {
+                                server: projectedCall.server,
+                                tool: projectedCall.tool,
+                                functionName: projectedCall.functionName,
+                            });
                             toolCalls.push({
                                 tool_call_id: callId,
                                 function_name: projectedCall.functionName,
@@ -897,7 +1103,12 @@ export default class Atif {
                                     ];
                                 }
                             } else if (row.op === "bare") {
-                                const bareTrajectory = projectBareTrajectory(row, runSessionId, stepModel ?? defaultModelName);
+                                const bareTrajectory = projectBareTrajectory(
+                                    row,
+                                    runSessionId,
+                                    stepModel ?? defaultModelName,
+                                    resolveBareReasoningEffort(row, loop.effort),
+                                );
                                 subagentTrajectories.push(bareTrajectory);
                                 if (bareTrajectory.extra?.partial === true) {
                                     hasUnsettledWork = true;
@@ -920,6 +1131,9 @@ export default class Atif {
                                     status: row.status_rx,
                                     state: row.state,
                                     active_in_final_packet: row.projection_active === 1,
+                                    ...(row.proposalDecision !== undefined
+                                        ? { proposal: formatProposalMetadata(row.proposalDecision) }
+                                        : {}),
                                 },
                             });
                         }
@@ -965,6 +1179,11 @@ export default class Atif {
                         for (const row of actionRows) {
                             const callId = `call_${loop.sequence}_${turn.sequence}_${row.sequence}`;
                             const projectedCall = fallbackToolCallOf(row);
+                            calledTools.set(projectedCall.functionName, {
+                                server: projectedCall.server,
+                                tool: projectedCall.tool,
+                                functionName: projectedCall.functionName,
+                            });
                             toolCalls.push({
                                 tool_call_id: callId,
                                 function_name: projectedCall.functionName,
@@ -985,6 +1204,9 @@ export default class Atif {
                                     coordinate: `${loop.sequence}/${turn.sequence}/${row.sequence}`,
                                     status: row.status_rx,
                                     active_in_final_packet: row.projection_active === 1,
+                                    ...(row.proposalDecision !== undefined
+                                        ? { proposal: formatProposalMetadata(row.proposalDecision) }
+                                        : {}),
                                 },
                             });
                         }
@@ -1045,29 +1267,29 @@ export default class Atif {
             const subagentsPartial = subagentTrajectories.some((sub) => sub.extra?.partial === true);
             const partial = hasUnsettledWork || (!isSubagent && !hasAgentWork) || subagentsPartial;
 
-            // Aggregate FinalMetrics across steps (+ recursive subagent cost per ATIF FinalMetrics spec).
-            let totalPromptTokens = 0;
-            let hasPromptTokens = false;
-            let totalCompletionTokens = 0;
-            let hasCompletionTokens = false;
-            let totalCachedTokens = 0;
-            let hasCachedTokens = false;
+            // Aggregate FinalMetrics across own steps and recursive subagent trajectories symmetrically.
+            let ownPromptTokens = 0;
+            let hasOwnPrompt = false;
+            let ownCompletionTokens = 0;
+            let hasOwnCompletion = false;
+            let ownCachedTokens = 0;
+            let hasOwnCached = false;
             let ownCostUsd = 0;
             let hasOwnCost = false;
 
             for (const step of steps) {
                 if (step.metrics === undefined) continue;
                 if (typeof step.metrics.prompt_tokens === "number") {
-                    totalPromptTokens += step.metrics.prompt_tokens;
-                    hasPromptTokens = true;
+                    ownPromptTokens += step.metrics.prompt_tokens;
+                    hasOwnPrompt = true;
                 }
                 if (typeof step.metrics.completion_tokens === "number") {
-                    totalCompletionTokens += step.metrics.completion_tokens;
-                    hasCompletionTokens = true;
+                    ownCompletionTokens += step.metrics.completion_tokens;
+                    hasOwnCompletion = true;
                 }
                 if (typeof step.metrics.cached_tokens === "number") {
-                    totalCachedTokens += step.metrics.cached_tokens;
-                    hasCachedTokens = true;
+                    ownCachedTokens += step.metrics.cached_tokens;
+                    hasOwnCached = true;
                 }
                 if (typeof step.metrics.cost_usd === "number") {
                     ownCostUsd += step.metrics.cost_usd;
@@ -1075,32 +1297,70 @@ export default class Atif {
                 }
             }
 
+            let subagentPromptTokens = 0;
+            let hasSubagentPrompt = false;
+            let subagentCompletionTokens = 0;
+            let hasSubagentCompletion = false;
+            let subagentCachedTokens = 0;
+            let hasSubagentCached = false;
             let subagentCostUsd = 0;
             let hasSubagentCost = false;
             for (const sub of subagentTrajectories) {
+                if (typeof sub.final_metrics?.total_prompt_tokens === "number") {
+                    subagentPromptTokens += sub.final_metrics.total_prompt_tokens;
+                    hasSubagentPrompt = true;
+                }
+                if (typeof sub.final_metrics?.total_completion_tokens === "number") {
+                    subagentCompletionTokens += sub.final_metrics.total_completion_tokens;
+                    hasSubagentCompletion = true;
+                }
+                if (typeof sub.final_metrics?.total_cached_tokens === "number") {
+                    subagentCachedTokens += sub.final_metrics.total_cached_tokens;
+                    hasSubagentCached = true;
+                }
                 if (typeof sub.final_metrics?.total_cost_usd === "number") {
                     subagentCostUsd += sub.final_metrics.total_cost_usd;
                     hasSubagentCost = true;
                 }
             }
 
+            const totalPromptTokens =
+                hasOwnPrompt || hasSubagentPrompt ? ownPromptTokens + subagentPromptTokens : undefined;
+            const totalCompletionTokens =
+                hasOwnCompletion || hasSubagentCompletion
+                    ? ownCompletionTokens + subagentCompletionTokens
+                    : undefined;
+            const totalCachedTokens =
+                hasOwnCached || hasSubagentCached ? ownCachedTokens + subagentCachedTokens : undefined;
             const totalCostUsd = hasOwnCost || hasSubagentCost ? ownCostUsd + subagentCostUsd : undefined;
+            const finalMetricsExtra: Record<string, unknown> = {
+                ...(subagentTrajectories.length > 0 ? { subagent_count: subagentTrajectories.length } : {}),
+                ...(hasOwnPrompt ? { own_prompt_tokens: ownPromptTokens } : {}),
+                ...(hasOwnCompletion ? { own_completion_tokens: ownCompletionTokens } : {}),
+                ...(hasOwnCached ? { own_cached_tokens: ownCachedTokens } : {}),
+                ...(hasOwnCost ? { own_cost_usd: ownCostUsd } : {}),
+                ...(hasSubagentPrompt ? { subagent_prompt_tokens: subagentPromptTokens } : {}),
+                ...(hasSubagentCompletion ? { subagent_completion_tokens: subagentCompletionTokens } : {}),
+                ...(hasSubagentCached ? { subagent_cached_tokens: subagentCachedTokens } : {}),
+                ...(hasSubagentCost ? { subagent_cost_usd: subagentCostUsd } : {}),
+            };
             const finalMetrics: AtifFinalMetrics = {
-                ...(hasPromptTokens ? { total_prompt_tokens: totalPromptTokens } : {}),
-                ...(hasCompletionTokens ? { total_completion_tokens: totalCompletionTokens } : {}),
-                ...(hasCachedTokens ? { total_cached_tokens: totalCachedTokens } : {}),
+                ...(totalPromptTokens !== undefined ? { total_prompt_tokens: totalPromptTokens } : {}),
+                ...(totalCompletionTokens !== undefined ? { total_completion_tokens: totalCompletionTokens } : {}),
+                ...(totalCachedTokens !== undefined ? { total_cached_tokens: totalCachedTokens } : {}),
                 ...(totalCostUsd !== undefined ? { total_cost_usd: totalCostUsd } : {}),
                 total_steps: steps.length,
-                ...(subagentTrajectories.length > 0
-                    ? {
-                          extra: {
-                              subagent_count: subagentTrajectories.length,
-                              ...(hasOwnCost ? { own_cost_usd: ownCostUsd } : {}),
-                              ...(hasSubagentCost ? { subagent_cost_usd: subagentCostUsd } : {}),
-                          },
-                      }
-                    : {}),
+                ...(Object.keys(finalMetricsExtra).length > 0 ? { extra: finalMetricsExtra } : {}),
             };
+
+            const toolDefinitions: AtifToolDefinition[] = [...calledTools.values()]
+                .toSorted((a, b) => a.functionName.localeCompare(b.functionName))
+                .flatMap(({ server, tool, functionName }) => {
+                    const rawDoc = mcpToolSchemas.get(`${session.workspace_id}:${server}:${tool}`);
+                    if (rawDoc === undefined) return [];
+                    const def = toOpenAiToolDefinition(functionName, rawDoc);
+                    return def !== null ? [def] : [];
+                });
 
             return {
                 schema_version: Atif.SCHEMA_VERSION,
@@ -1110,6 +1370,7 @@ export default class Atif {
                     name: "plurnk",
                     version: agentVersion,
                     ...(defaultModelName !== undefined ? { model_name: defaultModelName } : {}),
+                    ...(toolDefinitions.length > 0 ? { tool_definitions: toolDefinitions } : {}),
                     extra: {
                         session_name: session.name,
                         ...(workspace !== undefined ? { workspace_name: workspace.name } : {}),
