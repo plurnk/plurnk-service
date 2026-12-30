@@ -4,13 +4,17 @@
 import type { Span, SpanOptions } from "@opentelemetry/api";
 import { observed as observedWith, observedSync as observedSyncWith } from "@plurnk/plurnk-meta";
 import { serviceTracer } from "./api.ts";
+import { observeGenAiOperation } from "./genai.ts";
 
 export const observed = <T>(
     name: string,
     attributes: Record<string, unknown>,
     fn: (span: Span) => Promise<T>,
     options?: SpanOptions,
-): Promise<T> => observedWith(serviceTracer(), name, attributes, fn, options);
+): Promise<T> =>
+    observeGenAiOperation(options, () =>
+        observedWith(serviceTracer(), name, attributes, fn, options),
+    );
 
 export const observedSync = <T>(
     name: string,

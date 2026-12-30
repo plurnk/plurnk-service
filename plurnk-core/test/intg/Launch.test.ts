@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn, type ChildProcess } from "node:child_process";
-import { serverProposals, TEST_OWNER } from "./_approval.ts";
+import { serverProposals, ownSession, TEST_OWNER } from "./_approval.ts";
 import { parseEnv } from "node:util";
 import { parsePath } from "@plurnk/plurnk-parser";
 import { isRecord, Validator, type OperationResult, type PlurnkStatement, TurnDisposition } from "@plurnk/plurnk-contracts";
@@ -687,11 +687,13 @@ test("{§observability-boundary} normal and BARE calls export provider identity,
         assert.ok(main);
         assert.equal(main.attributes["gen_ai.usage.input_tokens"], 12);
         assert.equal(main.attributes["gen_ai.usage.output_tokens"], 8);
+        assert.equal(main.attributes["gen_ai.response.model"], "mock");
         const bare = spans.filter((span) => span.attributes.kind === "bare");
         const success = bare.find((span) => span.status.code === SpanStatusCode.UNSET);
         assert.ok(success);
         assert.equal(success.attributes["gen_ai.usage.input_tokens"], 5);
         assert.equal(success.attributes["gen_ai.usage.output_tokens"], 3);
+        assert.equal(success.attributes["gen_ai.response.model"], "mock");
         assert.deepEqual(success.attributes["gen_ai.response.finish_reasons"], ["stop"]);
         const failure = bare.find((span) => span.status.code === SpanStatusCode.ERROR);
         assert.ok(failure);
@@ -762,7 +764,7 @@ test("{§observability-boundary} observe: prompts, bodies, hosts, URLs, and secr
         for (const forbidden of [SECRET, FACT, HOST, URL, "leak.example", "secret-"] as const) {
             assert.ok(!text.includes(forbidden), `span surface must not contain ${JSON.stringify(forbidden)}`);
         }
-        assert.ok(text.includes("loop.run"), "the boundary still exports its topology names");
+        assert.ok(text.includes("invoke_agent "), "the boundary still exports its GenAI invoke_agent topology names");
     } finally {
         await memory.shutdown();
     }
@@ -818,8 +820,9 @@ test("{§observability-boundary} observe: an invalid first emission retries unde
         const turn = spans.find((s) => s.name === "loop.turn");
         assert.ok(turn !== undefined);
         assert.equal(turn.status.code, 0, "the turn span stays OK after the retried child failure");
-        const loop = spans.find((s) => s.name === "loop.run");
+        const loop = spans.find((s) => s.attributes["gen_ai.operation.name"] === "invoke_agent");
         assert.ok(loop !== undefined);
+        assert.equal(loop.name, `invoke_agent ${String(loop.attributes["gen_ai.agent.name"])}`);
         assert.equal(loop.status.code, 0, "the loop span stays OK");
         assert.equal(loop.attributes.status, 200, "the loop records its terminal 200");
 
@@ -890,10 +893,11 @@ test("{§observability-boundary} observe: a real loop emits the loop → turn �
                 childrenByParent.set(parent, list);
             }
 
-            const loop = spans.find((s) => s.name === "loop.run");
-            assert.ok(loop !== undefined, `loop.run span exists; got names: ${spans.map((s) => s.name).join(", ")}`);
-            assert.ok(Number.isInteger(loop.attributes["loop.id"]), "loop.run carries the loop id");
-            assert.ok(Number.isInteger(loop.attributes["status"]), "loop.run records its terminal status");
+            const loop = spans.find((s) => s.attributes["gen_ai.operation.name"] === "invoke_agent");
+            assert.ok(loop !== undefined, `invoke_agent span exists; got names: ${spans.map((s) => s.name).join(", ")}`);
+            assert.equal(loop.name, `invoke_agent ${String(loop.attributes["gen_ai.agent.name"])}`);
+            assert.ok(Number.isInteger(loop.attributes["loop.id"]), "invoke_agent carries the loop id");
+            assert.ok(Number.isInteger(loop.attributes["status"]), "invoke_agent records its terminal status");
 
             const turns = (childrenByParent.get(loop.spanContext().spanId) ?? []).filter((s) => s.name === "loop.turn");
             assert.equal(turns.length, 1, "one loop iteration retains one warmed engine-cycle span");
@@ -925,7 +929,7 @@ test("{§observability-boundary} observe: a real loop emits the loop → turn �
             assert.ok(parse !== undefined, "the turn nests the parse because the mock supplied no ops");
             assert.equal(parse.attributes.statements, 1, "parse records the emitted SEND");
 
-            const dispatches = turnChildren.filter((s) => s.name === "op.dispatch");
+            const dispatches = turnChildren.filter((s) => s.attributes["gen_ai.operation.name"] === "execute_tool");
             const ops = dispatches.map((s) => s.attributes.op);
             assert.equal(ops.filter((op) => typeof op === "string" && TurnDisposition.isOp(op)).length, 0, "completion invents no lifecycle operation");
             assert.ok(ops.includes("find"), "initialization's surveys use ordinary dispatch");
@@ -937,6 +941,7 @@ test("{§observability-boundary} observe: a real loop emits the loop → turn �
             for (const d of dispatches) {
                 assert.ok(Number.isInteger(d.attributes.status), "every dispatched op records its result status");
                 assert.equal(d.attributes["gen_ai.operation.name"], "execute_tool");
+                assert.equal(d.name, `execute_tool ${String(d.attributes["gen_ai.tool.name"])}`);
             }
             assert.equal(loop.attributes["gen_ai.operation.name"], "invoke_agent");
             assert.match(String(loop.attributes["gen_ai.agent.id"]), /^session:\/\//u);
@@ -997,17 +1002,20 @@ test("{§observability-boundary} observe: inbound W3C traceContext parents the o
             await settleExports();
 
             const spans = memory.spans();
-            const loopSpans = spans.filter((s) => s.name === "loop.run");
+            const loopSpans = spans.filter((s) => s.attributes["gen_ai.operation.name"] === "invoke_agent");
             const parentLoops = loopSpans.filter((s) => s.attributes["gen_ai.agent.id"] === "session://parent");
             const childLoops = loopSpans.filter((s) => s.attributes["gen_ai.agent.id"] === "session://worker");
 
             assert.equal(parentLoops.length, 2, "parent emits opening slice (202) and post-park wake slice (200)");
-            assert.equal(childLoops.length, 1, "delegated worker emits one loop.run slice");
+            assert.equal(childLoops.length, 1, "delegated worker emits one invoke_agent slice");
 
             const openingParent = parentLoops.find((s) => s.attributes.status === 202);
             const wakeParent = parentLoops.find((s) => s.attributes.status === 200);
             const childLoop = childLoops[0];
             assert.ok(openingParent && wakeParent && childLoop);
+            assert.equal(openingParent.name, "invoke_agent parent");
+            assert.equal(wakeParent.name, "invoke_agent parent");
+            assert.equal(childLoop.name, "invoke_agent worker");
 
             // 1. Opening parent slice is parented directly under caller's W3C traceparent
             assert.equal(openingParent.spanContext().traceId, callerTraceId);
@@ -1032,9 +1040,9 @@ test("{§observability-boundary} observe: inbound W3C traceContext parents the o
                 "post-park wake slice links back to the caller's opening SpanContext",
             );
 
-            // 4. Model op.dispatch spans carry execute_tool + coordinate without leaking message bodies
+            // 4. Model execute_tool spans carry execute_tool + coordinate without leaking message bodies
             const workDispatch = spans.find(
-                (s) => s.name === "op.dispatch" && s.attributes["gen_ai.tool.name"] === "work",
+                (s) => s.name === "execute_tool work" && s.attributes["gen_ai.tool.name"] === "work",
             );
             assert.ok(workDispatch);
             assert.equal(workDispatch.attributes["gen_ai.operation.name"], "execute_tool");
@@ -1052,6 +1060,110 @@ test("{§observability-boundary} observe: inbound W3C traceContext parents the o
         }
     } finally {
         if (priorFiles === undefined) delete process.env.PLURNK_SERVICE_FILES_ITEMS; else process.env.PLURNK_SERVICE_FILES_ITEMS = priorFiles;
+    }
+});
+
+test("{§observability-boundary} {§proposal} observe: post-approval resumeAdmittedTurn emits complete execute_tool spans for rehydrated and trailing tools", async () => {
+    const priorFiles = process.env.PLURNK_SERVICE_FILES_ITEMS;
+    const priorHostEffect = process.env.PLURNK_SERVICE_EFFECT_HOST;
+    const priorProposals = process.env.PLURNK_SERVICE_PROPOSALS;
+    process.env.PLURNK_SERVICE_FILES_ITEMS = "0";
+    process.env.PLURNK_SERVICE_EFFECT_HOST = "review";
+    process.env.PLURNK_SERVICE_PROPOSALS = "review";
+    const projectRoot = await mkdtemp(join(tmpdir(), "plurnk-observe-resume-"));
+    try {
+        const memory = await mountMemoryTracing();
+        const db = await openMigrated();
+        try {
+            const provider1 = new Mock({
+                contextWindow: 16384,
+                responses: [
+                    mcpMockTurn([
+                        'await plurnk.edit({"path":"approved.txt","content":"hello\\n"});',
+                        'await plurnk.read({"path":"approved.txt"});',
+                    ].join("\n\n")),
+                ],
+            });
+            const daemon1 = new Daemon({ db, provider: provider1 });
+            await daemon1.start();
+            let workspaceId = 0;
+            let loopId = 0;
+            let proposalId = 0;
+            try {
+                const created = await daemon1.createWorkspace({ name: "observe-resume-approval", projectRoot });
+                workspaceId = created.workspaceId;
+                const session = await daemon1.createSession({ workspaceId, name: "reviewer" });
+                await ownSession(db, workspaceId, session.sessionId);
+                await daemon1.setWorkspaceProposalPolicy({ workspaceId, policy: "review" });
+                const run = await daemon1.runLoop({
+                    workspaceId,
+                    sessionId: session.sessionId,
+                    prompt: "Create approved.txt and finish.",
+                });
+                loopId = run.loopId;
+                const [pending] = await waitForDb(
+                    () => daemon1.pendingProposals(workspaceId),
+                    (items) => items.length === 1,
+                );
+                assert.ok(pending);
+                proposalId = pending.logEntryId;
+            } finally {
+                // Graceful stop suspends the 202 human review proposal in SQLite without settling it.
+                await daemon1.stop();
+            }
+
+            const beforeResume = memory.spans().length;
+            const provider2 = new Mock({
+                contextWindow: 16384,
+                responses: [mcpMockTurn('await plurnk.done({"text":"completed after approval"});')],
+            });
+            const daemon2 = new Daemon({ db, provider: provider2 });
+            await daemon2.start();
+            try {
+                await daemon2.resolveProposal(
+                    proposalId,
+                    { decision: "accept" },
+                    { workspaceId, address: TEST_OWNER },
+                );
+                await waitForDb(
+                    () => db.test_get_loop_status.get<{ status: number }>({ id: loopId }),
+                    (row) => row?.status === 200,
+                );
+            } finally {
+                await daemon2.stop();
+            }
+            await settleExports();
+
+            const resumedSpans = memory.spans().slice(beforeResume);
+            const wakeAgent = resumedSpans.find((s) => s.attributes["gen_ai.operation.name"] === "invoke_agent");
+            assert.ok(wakeAgent);
+            assert.equal(wakeAgent.name, "invoke_agent reviewer");
+
+            const editSpan = resumedSpans.find(
+                (s) => s.name === "execute_tool edit" && s.attributes["gen_ai.tool.name"] === "edit",
+            );
+            assert.ok(editSpan, "rehydrated human-approved proposal settles under an execute_tool edit span");
+            assert.equal(editSpan.attributes["gen_ai.operation.name"], "execute_tool");
+            assert.equal(editSpan.attributes["gen_ai.tool.type"], "function");
+            assert.equal(editSpan.attributes.status, 200);
+            assert.match(String(editSpan.attributes["gen_ai.tool.call.id"]), /^\d+\/\d+\/\d+$/u);
+
+            const readSpan = resumedSpans.find(
+                (s) => s.name === "execute_tool read" && s.attributes["gen_ai.tool.name"] === "read",
+            );
+            assert.ok(readSpan, "trailing statements in resumeAdmittedTurn emit execute_tool spans");
+            assert.equal(readSpan.attributes["gen_ai.operation.name"], "execute_tool");
+            assert.equal(readSpan.attributes["gen_ai.tool.type"], "function");
+            assert.equal(readSpan.attributes.status, 200);
+            assert.match(String(readSpan.attributes["gen_ai.tool.call.id"]), /^\d+\/\d+\/\d+$/u);
+        } finally {
+            try { await db.close(); } finally { await memory.shutdown(); }
+        }
+    } finally {
+        await rm(projectRoot, { recursive: true, force: true });
+        if (priorFiles === undefined) delete process.env.PLURNK_SERVICE_FILES_ITEMS; else process.env.PLURNK_SERVICE_FILES_ITEMS = priorFiles;
+        if (priorHostEffect === undefined) delete process.env.PLURNK_SERVICE_EFFECT_HOST; else process.env.PLURNK_SERVICE_EFFECT_HOST = priorHostEffect;
+        if (priorProposals === undefined) delete process.env.PLURNK_SERVICE_PROPOSALS; else process.env.PLURNK_SERVICE_PROPOSALS = priorProposals;
     }
 });
 });

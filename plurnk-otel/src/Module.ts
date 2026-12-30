@@ -44,6 +44,30 @@ const selectExporters = (env: Env, signal: SignalName): ExporterName[] => export
     );
 });
 
+// {§otel-module} Parse W3C/OTel `OTEL_RESOURCE_ATTRIBUTES` (`key1=value1,key2=value2` with percent-decoding);
+// per the OpenTelemetry SDK specification, any malformed entry discards the entire variable value.
+const parseResourceAttributes = (raw: string | undefined): Record<string, string> => {
+    if (raw === undefined || raw.trim() === "") return {};
+    const parsed: Record<string, string> = {};
+    for (const entry of raw.split(",")) {
+        if (entry.trim() === "") continue;
+        const parts = entry.split("=");
+        if (parts.length !== 2) return {};
+        const rawKey = parts[0]?.trim() ?? "";
+        const rawValue = parts[1]?.trim() ?? "";
+        if (rawKey.length === 0) return {};
+        try {
+            const key = decodeURIComponent(rawKey);
+            const value = decodeURIComponent(rawValue);
+            if (key.length > 255 || value.length > 255) return {};
+            parsed[key] = value;
+        } catch {
+            return {};
+        }
+    }
+    return parsed;
+};
+
 // {§otel-module} What `OTEL_*` selects: null when nothing is, or the SDK is disabled.
 export const select = (env: Env): Selection | null => {
     if (env.OTEL_SDK_DISABLED?.trim().toLowerCase() === "true") return null;
@@ -51,24 +75,58 @@ export const select = (env: Env): Selection | null => {
     const metrics = selectExporters(env, "OTEL_METRICS_EXPORTER");
     if (traces.length === 0 && metrics.length === 0) return null;
     const configuredServiceName = env.OTEL_SERVICE_NAME;
+    const attrServiceName = parseResourceAttributes(env.OTEL_RESOURCE_ATTRIBUTES)["service.name"];
+    const serviceName = configuredServiceName !== undefined && configuredServiceName.trim() !== ""
+        ? configuredServiceName
+        : attrServiceName !== undefined && attrServiceName.trim() !== ""
+            ? attrServiceName
+            : SERVICE_NAME;
     return {
         traces,
         metrics,
-        serviceName: configuredServiceName === undefined || configuredServiceName.trim() === ""
-            ? SERVICE_NAME
-            : configuredServiceName,
+        serviceName,
     };
 };
 
 // {§otel-module} Construct the selected exporters and providers and register them as the process's globals; a global
 // another owner already holds fails the registration, which is unwound ({§otel-module}) before its cause is thrown.
-const register = async (selection: Selection): Promise<Registration> => {
+const register = async (selection: Selection, env: Env): Promise<Registration> => {
     syncAmbientHttp();
-    const [{ context, metrics, propagation, trace }, { resourceFromAttributes }] = await Promise.all([
+    const [
+        { context, metrics, propagation, trace },
+        {
+            defaultResource,
+            detectResources,
+            resourceAttributesEnvDetector,
+            resourceFromAttributes,
+            serviceNameEnvDetector,
+        },
+    ] = await Promise.all([
         import("@opentelemetry/api"),
         import("@opentelemetry/resources"),
     ]);
-    const resource = resourceFromAttributes({ "service.name": selection.serviceName });
+    const detectEnvResource = (): ReturnType<typeof defaultResource> => {
+        if (env === process.env) {
+            return detectResources({ detectors: [resourceAttributesEnvDetector, serviceNameEnvDetector] });
+        }
+        const priorAttrs = process.env.OTEL_RESOURCE_ATTRIBUTES;
+        const priorName = process.env.OTEL_SERVICE_NAME;
+        if (env.OTEL_RESOURCE_ATTRIBUTES === undefined) delete process.env.OTEL_RESOURCE_ATTRIBUTES;
+        else process.env.OTEL_RESOURCE_ATTRIBUTES = env.OTEL_RESOURCE_ATTRIBUTES;
+        if (env.OTEL_SERVICE_NAME === undefined) delete process.env.OTEL_SERVICE_NAME;
+        else process.env.OTEL_SERVICE_NAME = env.OTEL_SERVICE_NAME;
+        try {
+            return detectResources({ detectors: [resourceAttributesEnvDetector, serviceNameEnvDetector] });
+        } finally {
+            if (priorAttrs === undefined) delete process.env.OTEL_RESOURCE_ATTRIBUTES;
+            else process.env.OTEL_RESOURCE_ATTRIBUTES = priorAttrs;
+            if (priorName === undefined) delete process.env.OTEL_SERVICE_NAME;
+            else process.env.OTEL_SERVICE_NAME = priorName;
+        }
+    };
+    const resource = defaultResource()
+        .merge(detectEnvResource())
+        .merge(resourceFromAttributes({ "service.name": selection.serviceName }));
     let traceProvider: TraceProviderOwner | null = null;
     let metricProvider: MetricProviderOwner | null = null;
     let contextRegistered = false;
@@ -172,20 +230,22 @@ export default class Module implements DaemonModule<ModuleSetupSeam, unknown> {
     // {§module-contract} An unsupported exporter name, with the module registering nothing.
     readonly contained?: readonly ContainedConfiguration[];
     readonly #selection: Selection | null;
+    readonly #env: Env;
     #registration: Registration | null = null;
 
     // {§module-contract} {§otel-module} The factory reads `OTEL_*`; an unsupported name is contained, not thrown.
     static init(env: Env = process.env): Module {
         try {
-            return new Module(select(env));
+            return new Module(select(env), env);
         } catch (cause) {
-            if (cause instanceof ConfigurationError) return new Module(null, [{ key: cause.key, message: cause.message }]);
+            if (cause instanceof ConfigurationError) return new Module(null, env, [{ key: cause.key, message: cause.message }]);
             throw cause;
         }
     }
 
-    private constructor(selection: Selection | null, contained?: readonly ContainedConfiguration[]) {
+    private constructor(selection: Selection | null, env: Env, contained?: readonly ContainedConfiguration[]) {
         this.#selection = selection;
+        this.#env = env;
         if (contained !== undefined) this.contained = contained;
     }
 
@@ -198,7 +258,7 @@ export default class Module implements DaemonModule<ModuleSetupSeam, unknown> {
     // {§otel-module} Registration happens once, at setup; an unconfigured module registers nothing.
     async setup(): Promise<void> {
         if (this.#selection === null || this.#registration !== null) return;
-        this.#registration = await register(this.#selection);
+        this.#registration = await register(this.#selection, this.#env);
     }
 
     // {§otel-module} Stopping releases the globals and shuts the providers down; a second stop is a no-op.

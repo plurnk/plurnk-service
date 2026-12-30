@@ -132,3 +132,56 @@ test("{§otel-module} a setup that finds a provider another owner registered fai
         }
     });
 });
+
+test("{§otel-module} OTEL_RESOURCE_ATTRIBUTES merges onto defaultResource() and obeys OTEL_SERVICE_NAME precedence", async () => {
+    const fromResourceAttrs = Module.init({
+        OTEL_METRICS_EXPORTER: "console",
+        OTEL_RESOURCE_ATTRIBUTES: "service.name=from-attrs,deployment.environment.name=staging,custom.tag=a%2Cb%3Dc",
+    });
+    assert.equal(fromResourceAttrs.selection?.serviceName, "from-attrs");
+    await quietly(async () => {
+        await fromResourceAttrs.setup();
+        try {
+            const provider = metrics.getMeterProvider();
+            assert.ok(provider instanceof MeterProvider);
+            const meter = provider.getMeter("resource-probe");
+            meter.createCounter("probe.counter").add(1);
+            const exportedAttrs = (provider as unknown as { _sharedState?: { resource?: { attributes?: Record<string, unknown> } } })
+                ._sharedState?.resource?.attributes;
+            assert.ok(exportedAttrs !== undefined, "MeterProvider holds the merged Resource attributes");
+            assert.equal(exportedAttrs["service.name"], "from-attrs");
+            assert.equal(exportedAttrs["deployment.environment.name"], "staging");
+            assert.equal(exportedAttrs["custom.tag"], "a,b=c");
+            assert.equal(exportedAttrs["telemetry.sdk.language"], "nodejs");
+        } finally {
+            await fromResourceAttrs.stop();
+        }
+    });
+
+    const explicitOverride = Module.init({
+        OTEL_TRACES_EXPORTER: "console",
+        OTEL_SERVICE_NAME: "explicit-service",
+        OTEL_RESOURCE_ATTRIBUTES: "service.name=from-attrs,deployment.environment.name=production",
+    });
+    assert.equal(explicitOverride.selection?.serviceName, "explicit-service");
+    const printed: string[] = [];
+    const dir = console.dir.bind(console);
+    console.dir = (obj: unknown): void => { printed.push(JSON.stringify(obj)); };
+    try {
+        await explicitOverride.setup();
+        tracer().startSpan("resource-precedence-probe").end();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const output = printed.join("\n");
+        assert.ok(output.includes('"explicit-service"'), "OTEL_SERVICE_NAME overrides service.name in OTEL_RESOURCE_ATTRIBUTES");
+        assert.ok(!output.includes('"from-attrs"'), "overridden service.name from OTEL_RESOURCE_ATTRIBUTES is replaced");
+    } finally {
+        console.dir = dir;
+        await explicitOverride.stop();
+    }
+
+    const malformed = Module.init({
+        OTEL_TRACES_EXPORTER: "console",
+        OTEL_RESOURCE_ATTRIBUTES: "invalid_entry_without_equals,service.name=discarded",
+    });
+    assert.equal(malformed.selection?.serviceName, "plurnk-service", "malformed OTEL_RESOURCE_ATTRIBUTES discards all entries per OTel spec");
+});

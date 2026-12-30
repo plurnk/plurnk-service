@@ -35,7 +35,7 @@ import type LoopLifecycle from "../session/LoopLifecycle.ts";
 import { readOptimisticSettlementMs } from "../loop/optimistic-settlement.ts";
 import Results, { OperationFailureError, type SchemeResult } from "../sql/results.ts";
 import WorkspaceConfig from "../config/WorkspaceConfig.ts";
-import { genAiAgentAttributes } from "../observe/genai.ts";
+import { genAiAgentAttributes, genAiAgentSpanName } from "../observe/genai.ts";
 import { LOOP_TERMINALS, recordCounter } from "../observe/metrics.ts";
 import { observed } from "../observe/spans.ts";
 import { daemonFailure } from "./daemon-results.ts";
@@ -863,7 +863,7 @@ export default class SessionProcess {
                 : {};
         const runObservedSlice = () =>
             observed(
-                "loop.run",
+                genAiAgentSpanName(agentAttrs["gen_ai.agent.name"]),
                 {
                     workspaceId,
                     sessionId: this.sessionId,
