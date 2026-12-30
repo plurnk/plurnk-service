@@ -4,7 +4,7 @@
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
 import type { ScheduleAccessLevel } from "./Capabilities.ts";
 import { isRecord } from "./guards.ts";
-import type { FunctionalityCandidate, FunctionalityDiscoverQuery, FunctionalityProvenance, ProblemDetails } from "./types.ts";
+import { SKILL_NAME, type FunctionalityCandidate, type FunctionalityDiscoverQuery, type FunctionalityProvenance, type ProblemDetails } from "./types.ts";
 
 export type FunctionalityOrigin = "host" | "service" | "workspace" | "session";
 export type FunctionalityScope = "service" | "workspace" | "session";
@@ -171,6 +171,55 @@ export interface FunctionalityFamilyHandle {
     // Republish every currently resident workspace for this family (e.g., after a daemon-wide service OAuth grant).
     refreshAll?(options?: { readonly gate?: WorkspaceCapabilityGate; readonly ifChanged?: boolean }): Promise<void>;
 }
+
+export const MCP_SERVER_ALIAS = /^[a-z][a-z0-9_-]*$/u;
+
+export type FunctionalitySelectorFamily = "skills" | "mcp";
+
+export type FunctionalitySelectorNormalizationResult =
+    | { readonly ok: true; readonly selectors: readonly string[] }
+    | {
+          readonly ok: false;
+          readonly reason: "builtin-plurnk" | "invalid-selector";
+          readonly token: string;
+      };
+
+// {§functionality-coordinator} — deduplicates and validates ordered `*` / `!<alias>` / `<alias>`
+// selector tokens for Persona `skills` and `mcp` masks. Built-in skill `plurnk` cannot be
+// negated (`!plurnk`), and built-in server `plurnk` cannot be targeted (`plurnk` or `!plurnk`).
+export const normalizeFunctionalitySelectors = (
+    family: FunctionalitySelectorFamily,
+    rawTokens: readonly string[],
+): FunctionalitySelectorNormalizationResult => {
+    const seen = new Set<string>();
+    const selectors: string[] = [];
+    for (const token of rawTokens) {
+        if (token !== "*") {
+            const negated = token.startsWith("!");
+            const alias = negated ? token.slice(1) : token;
+            if (family === "skills") {
+                if (negated && alias === "plurnk") {
+                    return { ok: false, reason: "builtin-plurnk", token };
+                }
+                if (alias.length === 0 || !SKILL_NAME.test(alias)) {
+                    return { ok: false, reason: "invalid-selector", token };
+                }
+            } else {
+                if (alias === "plurnk") {
+                    return { ok: false, reason: "builtin-plurnk", token };
+                }
+                if (alias.length === 0 || !MCP_SERVER_ALIAS.test(alias)) {
+                    return { ok: false, reason: "invalid-selector", token };
+                }
+            }
+        }
+        if (!seen.has(token)) {
+            seen.add(token);
+            selectors.push(token);
+        }
+    }
+    return { ok: true, selectors };
+};
 
 export const parseFunctionalityProvenance = (raw: unknown): FunctionalityProvenance | undefined =>
     isRecord(raw) && typeof raw.kind === "string" && typeof raw.source === "string"

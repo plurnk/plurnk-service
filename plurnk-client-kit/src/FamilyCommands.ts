@@ -3,6 +3,7 @@ import {
     SKILL_NAME,
     isRecord,
     isSessionVisibility,
+    normalizeFunctionalitySelectors,
     normalizeSessionCapabilityScope,
     type ApplicationServiceUpdateResult,
     type ProblemDetails,
@@ -41,7 +42,6 @@ const SHELL_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const MCP_ENV_REF_RE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u;
 const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
-const MCP_SERVER_ALIAS_RE = /^[a-z][a-z0-9_-]*$/u;
 
 export const parsePersonaFunctionalityTokens = (
     flag: "--skills" | "--mcp",
@@ -77,34 +77,19 @@ export const parsePersonaFunctionalityTokens = (
             .map((s) => s.trim())
             .filter((s) => s.length > 0);
     }
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const token of rawTokens) {
-        if (token !== "*") {
-            const negated = token.startsWith("!");
-            const alias = negated ? token.slice(1) : token;
-            if (flag === "--skills") {
-                if (negated && alias === "plurnk") {
-                    throw new FamilyCommandUsageError(`${flag} cannot disable built-in skill 'plurnk' ('!plurnk').`);
-                }
-                if (alias.length === 0 || !SKILL_NAME.test(alias)) {
-                    throw new FamilyCommandUsageError(`Invalid ${flag} selector '${token}'.`);
-                }
-            } else {
-                if (alias === "plurnk") {
-                    throw new FamilyCommandUsageError(`${flag} cannot target built-in server 'plurnk' ('${token}').`);
-                }
-                if (alias.length === 0 || !MCP_SERVER_ALIAS_RE.test(alias)) {
-                    throw new FamilyCommandUsageError(`Invalid ${flag} selector '${token}'.`);
-                }
-            }
+    const family = flag === "--skills" ? "skills" : "mcp";
+    const normalized = normalizeFunctionalitySelectors(family, rawTokens);
+    if (!normalized.ok) {
+        if (normalized.reason === "builtin-plurnk") {
+            throw new FamilyCommandUsageError(
+                family === "skills"
+                    ? `${flag} cannot disable built-in skill 'plurnk' ('!plurnk').`
+                    : `${flag} cannot target built-in server 'plurnk' ('${normalized.token}').`,
+            );
         }
-        if (!seen.has(token)) {
-            seen.add(token);
-            out.push(token);
-        }
+        throw new FamilyCommandUsageError(`Invalid ${flag} selector '${normalized.token}'.`);
     }
-    return out;
+    return normalized.selectors;
 };
 
 export const parsePersonaScopesInput = (raw: string, sub: string): readonly string[] | "none" => {
