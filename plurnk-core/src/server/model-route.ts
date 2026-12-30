@@ -51,11 +51,13 @@ export const projectModelRoute = (
     spec: ProviderSpec,
     effort: Effort | null = null,
     effortSource: "default" | "explicit" = "default",
-): ModelRoute => ({
-    ...(spec.alias === undefined ? {} : { alias: spec.alias }),
-    provider: spec.provider,
-    model: spec.model,
-    ...(effort === null || resolveModel(spec.provider, spec.model)?.info.reasoning === false
-        ? {}
-        : { effort, effortSource }),
-});
+): ModelRoute => {
+    const base = {
+        ...(spec.alias === undefined ? {} : { alias: spec.alias }),
+        provider: spec.provider,
+        model: spec.model,
+    };
+    return effort === null || resolveModel(spec.provider, spec.model)?.info.reasoning === false
+        ? base
+        : { ...base, effort, effortSource };
+};

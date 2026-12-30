@@ -720,7 +720,7 @@ test("{§skills-sources} concurrent operations of independent people discover th
         const workspaceId = (created.result as { id: number }).id;
         const results = await Promise.all(Array.from({ length: 8 }, async (_, index) => (await daemon.dispatchClientAction({
             workspaceId, actor: `test://person-${index}`,
-            statements: [{ ...findStmt(parsePath("skill://*/SKILL.md")), lineMarker: { marks: [1, -1] } }],
+            statements: [{ ...findStmt(parsePath("skill://*/SKILL.md")), lineMarker: { marks: [1, -1] satisfies [number, number] } }],
         }))[0]));
         for (const result of results) {
             assert.equal(result.status, 200, JSON.stringify(result));
@@ -751,7 +751,7 @@ test("{§skills-sources} live trees preserve authority isolation, pattern compos
         const dispatch = async (statement: PlurnkStatement) =>
             (await daemon.dispatchClientAction({ workspaceId, actor: TEST_OWNER, statements: [statement] }))[0];
         const find = async (target: string, body: ReturnType<typeof regex> | null = null) => {
-            const result = await dispatch({ ...findStmt(parsePath(target), body), lineMarker: { marks: [1, -1] } });
+            const result = await dispatch({ ...findStmt(parsePath(target), body), lineMarker: { marks: [1, -1] satisfies [number, number] } });
             assert.equal(result.status, 200, JSON.stringify(result));
             assert.ok(Array.isArray(result.results));
             return result.results.flat() as Array<{ path: string; items?: number; aside?: string; mimetype?: string; sourceMimetype?: string }>;

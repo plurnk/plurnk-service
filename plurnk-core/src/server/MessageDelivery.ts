@@ -242,7 +242,7 @@ export default class MessageDelivery {
             // model and no separate override of its own.
             childProviderSpec = null;
             await this.#sessionModels.persistGenerationPolicy(sessionId, {
-                model_route_id: await routeForSpec(this.#db, providerSpec),
+                model_route_id: await routeForSpec(this.#db, resolved.providerSpec),
                 child_model_route_id: null,
                 effort,
                 effort_source: resolved.effortSource }, { spawn: true });

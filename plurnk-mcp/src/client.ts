@@ -401,14 +401,14 @@ const resolveDefinition = (
         ...(authorization?.type === "oauth" && authorization.authorizationParams !== undefined
             ? { authorizationParams: authorization.authorizationParams }
             : {}),
-        ...(authorization !== undefined && "clientMetadataUrl" in authorization ? { clientMetadataUrl: authorization.clientMetadataUrl } : {}),
-        ...(authorization !== undefined && "clientId" in authorization
+        ...(authorization?.clientMetadataUrl !== undefined ? { clientMetadataUrl: authorization.clientMetadataUrl } : {}),
+        ...(authorization?.clientId !== undefined && authorization.clientSecret !== undefined
             ? { clientId: authorization.clientId, clientSecret: expandReferences(authorization.clientSecret, environ, `${field}.clientSecret`) }
             : {}),
     });
-    const cachePartition = authorization !== undefined && "clientMetadataUrl" in authorization
+    const cachePartition = authorization?.clientMetadataUrl !== undefined
         ? `oauth:cimd:${authorization.clientMetadataUrl}`
-        : authorization !== undefined && "clientId" in authorization
+        : authorization?.clientId !== undefined
             ? `oauth:client:${authorization.clientId}`
             : "oauth:dynamic";
     return {

@@ -1853,7 +1853,7 @@ export const createHarness = async (options?: {
         },
         setSessionChildModel: async ({ selector }) => {
             currentChildModel = selector
-                ? { provider: "mocktest", model: selector, effortSource: "default" }
+                ? { provider: "mocktest", model: selector }
                 : null;
             return currentChildModel;
         },

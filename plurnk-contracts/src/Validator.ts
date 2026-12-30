@@ -585,7 +585,7 @@ export default class Validator {
 
     static assertEntryReadResult(value: unknown): EntryReadResult {
         const exact = Validator.#assert<EntryReadResult>(entryReadResultSchema, "EntryReadResult", value);
-        if ("problem" in exact && exact.problem.status !== exact.status) {
+        if (exact.problem !== undefined && exact.problem.status !== exact.status) {
             throw new TypeError(`EntryReadResult status ${exact.status} does not match problem status ${exact.problem.status}`);
         }
         if (exact.entry !== null) {

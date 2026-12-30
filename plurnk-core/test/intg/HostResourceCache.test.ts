@@ -71,7 +71,7 @@ test("{§host-resource-cache} {§storage-quota} skill://plurnk/** serves full ca
     });
 
     // 1. Path-only FIND skill://plurnk/** returns all installed PlurnkSkill docs + packages contracts.
-    const allDocs = await dispatch({ ...findStmt(parsePath("skill://plurnk/**"), null), lineMarker: { marks: [1, -1] } });
+    const allDocs = await dispatch({ ...findStmt(parsePath("skill://plurnk/**"), null), lineMarker: { marks: [1, -1] satisfies [number, number] } });
     assert.equal(allDocs.status, 200, JSON.stringify(allDocs));
     const allItems = (allDocs.results as Array<Array<{ path: string; weight?: number }>>).flat();
     assert.ok(allItems.length >= 20, `expected full PlurnkSkill corpus in host.db, got ${allItems.length}`);
@@ -79,7 +79,7 @@ test("{§host-resource-cache} {§storage-quota} skill://plurnk/** serves full ca
     assert.ok(allItems.some((i) => i.path === "skill://plurnk/configuration/.env.defaults"));
 
     // 2. Shallow FIND skill://plurnk/* reports exact precomputed folder token weights (not omitted, not 0).
-    const shallow = await dispatch({ ...findStmt(parsePath("skill://plurnk/*"), null), lineMarker: { marks: [1, -1] } });
+    const shallow = await dispatch({ ...findStmt(parsePath("skill://plurnk/*"), null), lineMarker: { marks: [1, -1] satisfies [number, number] } });
     assert.equal(shallow.status, 200);
     const shallowItems = (shallow.results as Array<Array<{ path: string; items?: number; weight?: number }>>).flat();
     const configFolder = shallowItems.find((i) => i.path === "skill://plurnk/configuration/**");
@@ -264,7 +264,7 @@ test("{§host-resource-cache} cross-authority pattern FIND preserves multi-hit m
     // 1. Multi-authority exact filename (`skill://*/SKILL.md /Plurnk/`): returns BOTH host `skill://plurnk/SKILL.md` AND tenant `skill://zextra/SKILL.md`, with exact multi-hit matchLocationCount!
     const both = await dispatch({
         ...findStmt(parsePath("skill://*/SKILL.md"), { dialect: "regex", raw: "/Plurnk/", pattern: "Plurnk", flags: "" }),
-        lineMarker: { marks: [1, -1] },
+        lineMarker: { marks: [1, -1] satisfies [number, number] },
     });
     assert.equal(both.status, 200, JSON.stringify(both));
     const bothItems = (both.results as Array<Array<{ path: string; matchLocationCount?: number }>>).flat();
@@ -282,7 +282,7 @@ test("{§host-resource-cache} cross-authority pattern FIND preserves multi-hit m
     // 2. Pagination (`range: "2,2"`) across merged host + tenant results returns page 2 (`skill://zextra/SKILL.md`) without double-slicing!
     const page2 = await dispatch({
         ...findStmt(parsePath("skill://*/SKILL.md"), { dialect: "regex", raw: "/Plurnk/", pattern: "Plurnk", flags: "" }),
-        lineMarker: { marks: [2, 2] },
+        lineMarker: { marks: [2, 2] satisfies [number, number] },
     });
     assert.equal(page2.status, 200, JSON.stringify(page2));
     const page2Items = (page2.results as Array<Array<{ path: string }>>).flat();

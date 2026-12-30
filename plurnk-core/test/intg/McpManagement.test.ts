@@ -631,7 +631,7 @@ test("{§teaching-corpus} {§tools-resource-materialization} defaults are the op
         const dispatch = async (statement: PlurnkStatement) =>
             (await daemon.dispatchClientAction({ workspaceId, actor: TEST_OWNER, statements: [statement] }))[0];
         const read = (uri: string) => dispatch(readStmt(parsePath(uri), { marks: [1, -1] }));
-        const catalog = await dispatch({ ...findStmt(parsePath("skill://*/SKILL.md")), lineMarker: { marks: [1, -1] } });
+        const catalog = await dispatch({ ...findStmt(parsePath("skill://*/SKILL.md")), lineMarker: { marks: [1, -1] satisfies [number, number] } });
         assert.equal(catalog.status, 200);
         assert.match(JSON.stringify(catalog.results), /skill:\/\/plurnk\/SKILL\.md/);
         assert.doesNotMatch(JSON.stringify(catalog.results), /PLURNK_SERVICE_MAX_TURNS/,
@@ -644,7 +644,7 @@ test("{§teaching-corpus} {§tools-resource-materialization} defaults are the op
         assert.equal(defaults.status, 200);
         const expected = EnvDefaults.renderCatalog(await EnvDefaults.collect(resolve("."), resolve("../node_modules")));
         assert.equal(defaults.content, expected.trimEnd(), "the source matches the operator's complete installed catalog");
-        const matches = await dispatch({ ...findStmt(parsePath("skill://plurnk/configuration/.env.defaults"), regex("PLURNK_PROVIDERS_OUTPUT_BUDGET")), lineMarker: { marks: [1, -1] } });
+        const matches = await dispatch({ ...findStmt(parsePath("skill://plurnk/configuration/.env.defaults"), regex("PLURNK_PROVIDERS_OUTPUT_BUDGET")), lineMarker: { marks: [1, -1] satisfies [number, number] } });
         assert.equal(matches.status, 200);
         assert.match(JSON.stringify(matches.results), /PLURNK_PROVIDERS_OUTPUT_BUDGET/);
         assert.equal((await dispatch(copyStmt(parsePath("skill://plurnk/configuration/.env.defaults")!, parsePath("workspace:///defaults.md")!))).status, 201);

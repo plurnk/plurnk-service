@@ -84,7 +84,6 @@ for (const file of files) {
         },
         declareExternallyReferenced: true,
         additionalProperties: false,
-        format: false,
         style: { singleQuote: false, useTabs: false, tabWidth: 4 },
     });
     const normalized = source.replace(/[ \t]+$/gm, "");

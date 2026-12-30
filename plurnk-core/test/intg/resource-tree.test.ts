@@ -42,7 +42,7 @@ test("{§resource-tree-scheme} a public module supplies live trees while the hos
     const dispatch = async (statement: PlurnkStatement) =>
         (await daemon.dispatchClientAction({ workspaceId, actor: TEST_OWNER, statements: [statement] }))[0];
     const find = async (path: string, matcher: ReturnType<typeof regex> | null = null) => {
-        const result = await dispatch({ ...findStmt(parsePath(path), matcher), lineMarker: { marks: [1, -1] } });
+        const result = await dispatch({ ...findStmt(parsePath(path), matcher), lineMarker: { marks: [1, -1] satisfies [number, number] } });
         assert.equal(result.status, 200, JSON.stringify(result));
         assert.ok(Array.isArray(result.results));
         return (result.results.flat() as Array<{ path: string }>).map((item) => item.path);
@@ -148,7 +148,7 @@ test("{§resource-tree-scheme} path-only FIND lists resources with tokens/lines/
     const dispatch = async (statement: PlurnkStatement) =>
         (await daemon.dispatchClientAction({ workspaceId, actor: TEST_OWNER, statements: [statement] }))[0];
 
-    const listed = await dispatch({ ...findStmt(parsePath("catalog://alpha/**"), null), lineMarker: { marks: [1, -1] } });
+    const listed = await dispatch({ ...findStmt(parsePath("catalog://alpha/**"), null), lineMarker: { marks: [1, -1] satisfies [number, number] } });
     assert.equal(listed.status, 200, JSON.stringify(listed));
     const items = (listed.results as Array<Array<{ path: string; weight?: number; lines?: number; aside?: string }>>).flat();
     assert.deepEqual(items.map((i) => i.path), ["catalog://alpha/nested/deep.ts", "catalog://alpha/SKILL.md"]);
@@ -167,7 +167,7 @@ test("{§resource-tree-scheme} path-only FIND lists resources with tokens/lines/
     assert.equal(persistedAfterFind.length, 0, "path-only FIND must not materialize read-only resource tree entries into SQLite");
 
     // Shallow FIND still returns folder summaries with zero DB writes!
-    const shallow = await dispatch({ ...findStmt(parsePath("catalog://alpha/*"), null), lineMarker: { marks: [1, -1] } });
+    const shallow = await dispatch({ ...findStmt(parsePath("catalog://alpha/*"), null), lineMarker: { marks: [1, -1] satisfies [number, number] } });
     assert.equal(shallow.status, 200);
     const shallowItems = (shallow.results as Array<Array<{ path: string; weight?: number }>>).flat();
     assert.deepEqual(shallowItems.map((i) => i.path), ["catalog://alpha/nested/**", "catalog://alpha/SKILL.md"]);
