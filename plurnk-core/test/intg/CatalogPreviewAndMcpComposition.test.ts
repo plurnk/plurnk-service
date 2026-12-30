@@ -278,7 +278,7 @@ test("{§turn-source-resources} {§session-initialization-entry} the turn-0 init
                 );
                 assert.match(
                     program.content,
-                    /^plurnk\.find\(\{"path":"\*"\}\) \/\/ find project folder entries$/mu,
+                    /^plurnk\.find\(\{"path":"\*"\}\) \/\/ find member entries$/mu,
                     "{§session-initialization-entry}: the project-root survey names project folder entries",
                 );
                 assert.match(

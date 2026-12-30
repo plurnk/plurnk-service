@@ -1080,10 +1080,11 @@ test("{§membership-auto-add} FIND: a listing shows the universe without admitti
     const listed = await h.model("await plurnk.find({\"path\":\"*\"});") as { status: number; results?: unknown };
     assert.equal(listed.status, 200, JSON.stringify(listed));
     const listing = h.paths(listed);
-    for (const shown of ["README.md", "loose.md", "blob.bin"]) assert.match(listing, new RegExp(`"${shown}"`, "u"), `${shown} is listed`);
+    for (const shown of ["README.md", "loose.md", "blob.bin", "docs/\\*\\*"]) assert.match(listing, new RegExp(`"${shown}"`, "u"), `${shown} is listed`);
     for (const hidden of ["ignored.log", "loose2.md"]) assert.doesNotMatch(listing, new RegExp(hidden, "u"), `${hidden} is outside the universe`);
     assert.match(listing, /"aside":"untracked"/u, "a listed candidate is marked untracked");
     assert.equal(await h.member("loose.md"), false, "listing admits nothing");
+    assert.equal(await h.member("docs/guide.md"), false, "shallow folder rollup admits nothing");
     assert.equal(h.notices.length, 0);
 
     const exact = await h.model("await plurnk.find({\"path\":\"loose.md\"});") as { status: number };

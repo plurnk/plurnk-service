@@ -583,7 +583,7 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     );
     assert.match(
         indexDoc.content,
-        /^`read` `\{"path": ""\}` — Read files, entries, streams, or only the lines a pattern selects \(`range` "1,100", "-50,-1", or "1,-1" bounds source lines\)\./m,
+        /^`read` `\{"path": ""\}` — Read files \(admitting untracked on-disk paths when `autoAdd` is `true`, as `find` does\), entries, streams, or only the lines a pattern selects \(`range` "1,100", "-50,-1", or "1,-1" bounds source lines\)\./m,
     );
     assert.match(
         indexDoc.content,

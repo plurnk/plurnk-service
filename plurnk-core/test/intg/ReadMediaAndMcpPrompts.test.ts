@@ -1025,7 +1025,7 @@ ${step("note")}`),
             const initProgram = chatMessageText(provider.received[0][2]);
             assert.match(
                 initProgram,
-                /"tool":"note","aside":"plan","arguments":\{"text":"Surveyed workspace capabilities, reference docs, and root entries; next turn, inspect Open Work, distill findings and plans into notes alongside tool calls, and resolve every open obligation\."\}/u,
+                /"tool":"note","aside":"plan","arguments":\{"text":"Surveyed workspace capabilities, reference docs, and current members; next turn, inspect Open Work, distill findings and plans into notes alongside tool calls, and resolve every open obligation\."\}/u,
                 "turn 1/1 replays the initialization survey as an assistant emission",
             );
             const noted = (turnSeq: number, ordinal: number) => JSON.stringify({

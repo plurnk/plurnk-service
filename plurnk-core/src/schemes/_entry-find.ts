@@ -376,8 +376,16 @@ export default class EntryFind {
             multipleAuthorities ? EntryManifest.toPath(scheme, candidate.authority, candidate.pathname) : candidate.pathname,
             { authority: candidate.authority, pathname: candidate.pathname },
         ]));
-        const ambientKeys = await EntryFind.#ambientKeys(statement, address, found, superset);
-        const folders = EntryFind.#folderSummaries(statement, address, found, coordinateByKey, ambientKeys);
+        const ambientSuperset = await EntryFind.#ambientSuperset(statement, address, found, superset);
+        let ambientKeys = ambientSuperset;
+        if (scope !== null) {
+            try {
+                ambientKeys = ambientSuperset.filter((key) => pathScopeMatches(scope, key, address.pathBase));
+            } catch {
+                ambientKeys = [];   // a malformed glob is reported below, by the members' own filter
+            }
+        }
+        const folders = EntryFind.#folderSummaries(statement, address, found, coordinateByKey, ambientSuperset);
         const inScope = EntryFind.#scopeCandidates(superset, found, address, fragment, ambientKeys);
         if ("status" in inScope) return inScope;
         const candidates = multipleAuthorities
@@ -402,7 +410,7 @@ export default class EntryFind {
             ? pathScope(EntryManifest.toPath(scheme, authority, scopePathname), manifest.folderScopes === true)
             : scope;
         return { status: 200, matches, channel: fragment ?? candidates[0]?.channel, ...(projectedScope === null ? {} : { scope: projectedScope }), folders,
-            ...(ambientKeys.length === 0 ? {} : { ambient: new Set(ambientKeys) }) };
+            ...(ambientSuperset.length === 0 ? {} : { ambient: new Set(ambientSuperset) }) };
     }
 
     // The channel the FIND addresses, refused when the scheme has no default or does not declare it.
@@ -538,23 +546,19 @@ export default class EntryFind {
         return candidates;
     }
 
-    // {§membership-auto-add} The universe beyond membership that joins the listing and the text match.
-    static async #ambientKeys(statement: FindStatement, address: FindAddress, found: FindScope, candidates: readonly Candidate[]): Promise<string[]> {
+    // {§membership-auto-add} The universe beyond membership that joins folder rollups, the listing, and the text match.
+    static async #ambientSuperset(statement: FindStatement, address: FindAddress, found: FindScope, candidates: readonly Candidate[]): Promise<string[]> {
         const { scheme, multipleAuthorities, scope } = found;
         // {§membership-auto-add} — the universe beyond membership joins the listing and the text match;
         // the indexed dialects (`~`, `&`) see members only, since nothing unadmitted is indexed.
-        let ambientKeys: string[] = [];
+        let ambientSuperset: string[] = [];
         if (address.ambient !== undefined && scheme === "file" && !multipleAuthorities
             && !(statement.matcher !== null && (statement.matcher.dialect === "fts" || statement.matcher.dialect === "graph"))) {
             const known = new Set(candidates.map((candidate) => candidate.pathname));
-            try {
-                ambientKeys = (await address.ambient.candidates(scope?.candidatePrefix ?? null))
-                    .filter((key) => !known.has(key) && (scope === null || pathScopeMatches(scope, key, address.pathBase)));
-            } catch {
-                ambientKeys = [];   // a malformed glob is reported below, by the members' own filter
-            }
+            ambientSuperset = (await address.ambient.candidates(scope?.candidatePrefix ?? null))
+                .filter((key) => !known.has(key));
         }
-        return ambientKeys;
+        return ambientSuperset;
     }
 
     // A listing's folder rows, grouped by authority when the target spans several.
