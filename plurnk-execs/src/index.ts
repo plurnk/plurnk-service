@@ -2,7 +2,7 @@ import Discover from "./discover.ts";
 
 // Framework surface
 export { default as BaseExecutor } from "./BaseExecutor.ts";
-export { default as SubprocessExecutor, ErrorDetail, ERROR_DETAIL_LIMIT } from "./SubprocessExecutor.ts";
+export { default as SubprocessExecutor, ErrorDetail, ERROR_DETAIL_LIMIT, PIPE_DRAIN_MS } from "./SubprocessExecutor.ts";
 export { default as SpawnAccounts, SPAWN_USER } from "./SpawnAccount.ts";
 export { default as SpawnLauncher, SPAWN_LAUNCHER } from "./SpawnLauncher.ts";
 export type { WrappedSpawn } from "./SpawnLauncher.ts";

@@ -1,5 +1,5 @@
 import { errnoCode, isRecord } from "@plurnk/plurnk-contracts";
-import { ErrorDetail as BoundErrorDetail } from "@plurnk/plurnk-meta";
+import { ErrorDetail as BoundErrorDetail, Knob } from "@plurnk/plurnk-meta";
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { Results } from "@plurnk/plurnk-schemes";
@@ -11,6 +11,7 @@ import { CommandSyntaxError, tokenizeArgv } from "./tokenizeArgv.ts";
 import type { ChannelDecl, Effect, ExecArgs, ExecResult, RuntimeAvailability, SpawnArgs } from "./types.ts";
 
 export const ERROR_DETAIL_LIMIT = "PLURNK_EXECS_ERROR_DETAIL_LIMIT";
+export const PIPE_DRAIN_MS = "PLURNK_EXECS_PIPE_DRAIN_MS";
 
 // {§env-knob} — this package's bound, shared by the executors built on it.
 export const ErrorDetail = new BoundErrorDetail(ERROR_DETAIL_LIMIT);
@@ -137,6 +138,7 @@ export default class SubprocessExecutor extends BaseExecutor {
             ));
         }
         const { cmd, args, useShell, stdin } = spawnArgs;
+        const pipeDrainMs = Knob.integer(PIPE_DRAIN_MS, 0);
         return new Promise<ExecResult>((resolve) => {
             // Already cancelled before we start — don't launch a doomed process.
             if (signal.aborted) {
@@ -159,6 +161,9 @@ export default class SubprocessExecutor extends BaseExecutor {
 
             let settled = false;
             let killTimer: NodeJS.Timeout | undefined;
+            let exitWatchTimer: NodeJS.Timeout | undefined;
+            let abortDrainTimer: NodeJS.Timeout | undefined;
+            let exitStatus: { readonly code: number | null; readonly terminatedBy: NodeJS.Signals | null } | null = null;
 
             // `detached` makes the child its own process-group leader, so abort
             // can signal the WHOLE group (`-pid`) — reaching shell grandchildren
@@ -208,50 +213,50 @@ export default class SubprocessExecutor extends BaseExecutor {
                 if (child.pid === undefined) return;
                 try { process.kill(-child.pid, sig); } catch { /* group already gone */ }
             };
-            const onAbort = (): void => {
-                const reason = signal.reason;
-                // A KILL signal delivers exactly that signal once, fire-and-forget.
-                const override = overrideSignal(reason);
-                if (override !== null) { killGroup(override); return; }
-                // Default KILL is the polite ask — SIGHUP, once. We trust the
-                // model; whether the process then dies is its concern, not ours.
-                killGroup("SIGHUP");
-                // Loop-end housekeeping ONLY: hard-kill the straggler after the
-                // consumer's grace. `close` fires once the group's pipes drain.
-                const graceMs = housekeepingGrace(reason);
-                if (graceMs !== null) killTimer = setTimeout(() => killGroup("SIGKILL"), graceMs);
+            const isGroupAlive = (): boolean => {
+                if (child.pid === undefined) return false;
+                try {
+                    process.kill(-child.pid, 0);
+                    return true;
+                } catch (cause) {
+                    return errnoCode(cause) !== "ESRCH";
+                }
+            };
+            const onStdout = (chunk: Buffer): void => write("stdout", chunk.toString("utf8"));
+            const onStderr = (chunk: Buffer): void => write("stderr", chunk.toString("utf8"));
+            const detachPipes = (): void => {
+                for (const [channel, stream, listener] of [
+                    ["stdout", child.stdout, onStdout],
+                    ["stderr", child.stderr, onStderr],
+                ] as const) {
+                    if (!stream) continue;
+                    stream.off("data", listener);
+                    if (stream.readableLength > 0) {
+                        const rest: unknown = stream.read();
+                        if (Buffer.isBuffer(rest) && rest.length > 0) write(channel, rest.toString("utf8"));
+                        else if (typeof rest === "string" && rest.length > 0) write(channel, rest);
+                    }
+                    stream.on("error", () => { /* detaching orphaned pipe read-FD */ });
+                    stream.destroy();
+                }
+                if (child.stdin && !child.stdin.destroyed) {
+                    child.stdin.on("error", () => { /* detaching stdin */ });
+                    child.stdin.destroy();
+                }
+                child.unref();
             };
             const finish = (result: ExecResult, state: "closed" | "errored"): void => {
                 if (settled) return;
                 settled = true;
-                if (killTimer) clearTimeout(killTimer);
+                if (killTimer !== undefined) clearTimeout(killTimer);
+                if (exitWatchTimer !== undefined) clearTimeout(exitWatchTimer);
+                if (abortDrainTimer !== undefined) clearTimeout(abortDrainTimer);
                 signal.removeEventListener("abort", onAbort);
                 setState("stdout", state);
                 setState("stderr", state);
                 resolve(result);
             };
-
-            signal.addEventListener("abort", onAbort, { once: true });
-            child.stdout?.on("data", (chunk: Buffer) => write("stdout", chunk.toString("utf8")));
-            child.stderr?.on("data", (chunk: Buffer) => write("stderr", chunk.toString("utf8")));
-
-            child.on("error", (err) => {
-                finish(Results.failure(
-                    "executor:subprocess",
-                    "spawn-failed",
-                    500,
-                    `Could not start '${runtime}': ${ErrorDetail.preview(err)}`,
-                    { exitCode: -1 },
-                    {
-                        runtime,
-                        stage: "spawn",
-                        errorCode: errnoCode(err),
-                        retryable: false,
-                    },
-                ), "errored");
-            });
-
-            child.on("close", (code, terminatedBy) => {
+            const settleOutcome = (code: number | null, terminatedBy: NodeJS.Signals | null): void => {
                 if (signal.aborted) {
                     finish(Results.failure(
                         "executor:subprocess",
@@ -282,6 +287,84 @@ export default class SubprocessExecutor extends BaseExecutor {
                         retryable: false,
                     },
                 ), "errored");
+            };
+            const scheduleAbortSettle = (): void => {
+                if (settled || abortDrainTimer !== undefined) return;
+                abortDrainTimer = setTimeout(() => {
+                    if (settled) return;
+                    detachPipes();
+                    settleOutcome(exitStatus?.code ?? null, exitStatus?.terminatedBy ?? null);
+                }, pipeDrainMs);
+            };
+            const onAbort = (): void => {
+                const reason = signal.reason;
+                // A KILL signal delivers exactly that signal once, fire-and-forget.
+                const override = overrideSignal(reason);
+                if (override !== null) {
+                    killGroup(override);
+                    if (!isGroupAlive()) scheduleAbortSettle();
+                    return;
+                }
+                // Default KILL is the polite ask — SIGHUP, once.
+                killGroup("SIGHUP");
+                if (!isGroupAlive()) {
+                    scheduleAbortSettle();
+                    return;
+                }
+                // Escalate to SIGKILL onto `-child.pid` after the consumer's grace and detach any
+                // orphaned pipe FDs held outside `-child.pid` ({§executor-subprocess}).
+                const graceMs = housekeepingGrace(reason);
+                if (graceMs !== null) {
+                    killTimer = setTimeout(() => {
+                        killGroup("SIGKILL");
+                        scheduleAbortSettle();
+                    }, graceMs);
+                }
+            };
+
+            signal.addEventListener("abort", onAbort, { once: true });
+            child.stdout?.on("data", onStdout);
+            child.stderr?.on("data", onStderr);
+
+            child.on("error", (err) => {
+                finish(Results.failure(
+                    "executor:subprocess",
+                    "spawn-failed",
+                    500,
+                    `Could not start '${runtime}': ${ErrorDetail.preview(err)}`,
+                    { exitCode: -1 },
+                    {
+                        runtime,
+                        stage: "spawn",
+                        errorCode: errnoCode(err),
+                        retryable: false,
+                    },
+                ), "errored");
+            });
+
+            // {§executor-subprocess}: when the direct child exits after spawning a detached session
+            // (`setsid ... &`, daemonized servers) that keeps inherited stdout/stderr pipe FDs open,
+            // wait until `-child.pid` has no remaining members (`ESRCH`) plus `pipeDrainMs` for pipe
+            // buffers to flush, then detach the pipes without signalling processes outside `-child.pid`.
+            child.on("exit", (code, terminatedBy) => {
+                exitStatus = { code, terminatedBy };
+                const watchOrphanedPipes = (): void => {
+                    if (settled) return;
+                    if (isGroupAlive()) {
+                        exitWatchTimer = setTimeout(watchOrphanedPipes, pipeDrainMs);
+                        return;
+                    }
+                    exitWatchTimer = setTimeout(() => {
+                        if (settled) return;
+                        detachPipes();
+                        settleOutcome(code, terminatedBy);
+                    }, pipeDrainMs);
+                };
+                watchOrphanedPipes();
+            });
+
+            child.on("close", (code, terminatedBy) => {
+                settleOutcome(code, terminatedBy);
             });
         });
     }

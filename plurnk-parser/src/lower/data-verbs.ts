@@ -466,6 +466,10 @@ export const buildTransfer = (
     });
 };
 
+const acceptsNetworkKillOptions = (target: KillStatement["target"]): boolean =>
+    target?.kind === "url"
+    && (target.scheme === "http" || target.scheme === "https" || target.scheme === "ws" || target.scheme === "wss");
+
 export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillStatement | KillStatement[] => {
     const pos = ctx.position();
     const { tier } = ctx;
@@ -506,7 +510,7 @@ export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillS
             target,
             lineMarker,
             matcher,
-            remote,
+            remote: tier === "model" && !acceptsNetworkKillOptions(target) ? null : remote,
             headers,
             body: null,
             position: pos,
@@ -559,7 +563,7 @@ export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillS
                             target,
                             lineMarker,
                             matcher,
-                            remote,
+                            remote: tier === "model" && !acceptsNetworkKillOptions(target) ? null : remote,
                             headers,
                             body: null,
                             position: pos,
@@ -586,7 +590,7 @@ export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillS
             target,
             lineMarker,
             matcher,
-            remote,
+            remote: tier === "model" && !acceptsNetworkKillOptions(target) ? null : remote,
             headers,
             body: null,
             position: pos,

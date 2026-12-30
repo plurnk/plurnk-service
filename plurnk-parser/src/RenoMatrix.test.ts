@@ -1375,4 +1375,79 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
             },
         });
     });
+
+    test("{§reno} {§slot-order}: model-tier kill strips remote on non-http(s)/ws(s) targets while preserving http(s)/ws(s) and statements-tier strictness (#1859)", () => {
+        for (const localTarget of [
+            "exec:///sh/8f2ddc02",
+            "log:///1/2/3/read",
+            "session://worker",
+            "workspace:///notes.md",
+            "file:///tmp/out.txt",
+            "src/local.ts",
+        ]) {
+            for (const remoteVal of [true, false]) {
+                const stmt = singleStatement(
+                    PlurnkParser.lowerMcpCall({
+                        name: "mcp",
+                        arguments: {
+                            server: "plurnk",
+                            tool: "kill",
+                            aside: "stop or delete local target",
+                            arguments: { path: localTarget, remote: remoteVal },
+                        },
+                    }),
+                );
+                assert.equal(stmt.op, "kill");
+                assert.equal(stmt.op === "kill" ? stmt.remote : "wrong", null, `${localTarget} strips remote=${String(remoteVal)}`);
+                assert.deepEqual(PlurnkParser.toMcpCall(stmt), {
+                    server: "plurnk",
+                    tool: "kill",
+                    aside: "stop or delete local target",
+                    arguments: { path: localTarget },
+                });
+                assert.equal(
+                    PlurnkParser.stringify([stmt]),
+                    `plurnk.kill({"path":${JSON.stringify(localTarget)}}) // stop or delete local target`,
+                );
+            }
+        }
+
+        // Mixed multi-target `paths` array strips `remote: true` on local targets while retaining it on `https://` and `wss://`.
+        const mixed = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "kill",
+                aside: "mixed targets",
+                arguments: {
+                    paths: ["exec:///sh/8f2ddc02", "https://api.example.com/items/1", "wss://api.example.com/live"],
+                    remote: true,
+                },
+            },
+        });
+        assert.equal(mixed.items.length, 3);
+        const [localStmt, httpsStmt, wssStmt] = mixed.items.map((item) => {
+            assert.equal(item.kind, "statement");
+            return item.statement;
+        });
+        assert.equal(localStmt.op === "kill" ? localStmt.remote : "wrong", null);
+        assert.equal(httpsStmt.op === "kill" ? httpsStmt.remote : "wrong", true);
+        assert.equal(wssStmt.op === "kill" ? wssStmt.remote : "wrong", true);
+
+        // Non-boolean `remote` remains a validation error even on local targets; statements tier preserves `remote: true` for runtime refusal.
+        const badBoolean = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "kill",
+                arguments: { path: "exec:///sh/8f2ddc02", remote: "yes" },
+            },
+        });
+        assert.equal(badBoolean.items[0]?.kind, "error");
+
+        const strictLocalRemote = singleStatement(
+            PlurnkParser.parseStatements('plurnk.kill({"path":"exec:///sh/8f2ddc02","remote":true})'),
+        );
+        assert.equal(strictLocalRemote.op === "kill" ? strictLocalRemote.remote : null, true);
+    });
 });

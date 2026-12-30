@@ -326,10 +326,11 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                 if (entry.workspaceId === core.workspaceId && entry.pathname === pathname) {
                     if (hasOutputScope) return refuseActiveScoped();
                     if (core.writer === "model") this.liveSubscriptions().asked(subscriptionId, core.sessionId);
-                    entry.controller.abort(ExecAbort.killReason(null));
+                    const conclusion = this.liveSubscriptions().concluded(subscriptionId);
                     if (!await this.liveSubscriptions().cancel(subscriptionId)) {
                         throw new Error(`Active execution subscription ${subscriptionId} has no cancellation owner.`);
                     }
+                    await conclusion;
                     return { status: 200 };
                 }
             }
@@ -346,7 +347,9 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                 if (activeSub !== null) {
                     if (hasOutputScope) return refuseActiveScoped();
                     if (core.writer === "model") this.liveSubscriptions().asked(activeSub.id, core.sessionId);
+                    const conclusion = this.liveSubscriptions().concluded(activeSub.id);
                     if (await this.liveSubscriptions().cancel(activeSub.id)) {
+                        await conclusion;
                         return { status: 200 };
                     }
                     return refuseActiveScoped();

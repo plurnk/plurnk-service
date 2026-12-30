@@ -6,6 +6,7 @@ const SHAPE_TEXT = "[a-z][a-z0-9+._-]*";
 const RESERVED = new Map([
     ["only", "PLURNK_EXECS_ONLY"],
     ["error_detail_limit", "PLURNK_EXECS_ERROR_DETAIL_LIMIT"],
+    ["pipe_drain_ms", "PLURNK_EXECS_PIPE_DRAIN_MS"],
     ["spawn_user", "PLURNK_EXECS_SPAWN_USER"],
     ["launcher", "PLURNK_EXECS_LAUNCHER"],
     ["exec", "the execution scheme"],

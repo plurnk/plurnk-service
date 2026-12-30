@@ -577,7 +577,7 @@
                     "$ref": "#/$defs/HeadersOrNull"
                 },
                 "remote": {
-                    "description": "Optional confirmation for remote HTTP DELETE (`true`); null when omitted.",
+                    "description": "HTTP(S) only (`http://`, `https://`): `true` sends remote HTTP DELETE instead of evicting the cached response; `null` when omitted.",
                     "type": ["boolean", "null"]
                 },
                 "target": {

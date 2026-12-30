@@ -1,7 +1,7 @@
 import test from "node:test";
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -319,6 +319,100 @@ test("{§executor-subprocess} C3: a command aborted before launch never spawns a
     c.abort();
     const { result } = await exec("sh", "echo should-not-run", { signal: c.signal });
     assert.equal(result.status, 499);
+});
+
+const isPidAlive = (pid: number): boolean => {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+const reapTestPid = (pidFile: string): void => {
+    if (!existsSync(pidFile)) return;
+    const pid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+    if (Number.isSafeInteger(pid) && pid > 1) {
+        try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+};
+
+test("{§executor-subprocess} {§executor-results} post-exit orphaned pipe detachment settles exited shell while preserving detached setsid daemon and same-pgrp subshells (#1859)", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "executor-setsid-"));
+    const naturalPidFile = join(dir, "natural.pid");
+    const abortPidFile = join(dir, "abort.pid");
+    const hupPidFile = join(dir, "hup.pid");
+    const hupReadyFile = join(dir, "hup.ready");
+    const abortReadyFile = join(dir, "abort.ready");
+    t.after(async () => {
+        reapTestPid(naturalPidFile);
+        reapTestPid(abortPidFile);
+        reapTestPid(hupPidFile);
+        await rm(dir, { recursive: true, force: true });
+    });
+
+    // 1. Natural shell exit after spawning a detached `setsid` background process holding stdout/stderr open.
+    const natural = await exec(
+        "sh",
+        `printf 'boot-ok\\n'; printf 'warn-line\\n' >&2; setsid sh -c 'echo $$ > ${JSON.stringify(naturalPidFile)}; exec sleep 30' & exit 7`,
+    );
+    assert.deepEqual(natural.result, { status: 200, exitCode: 7 });
+    assert.equal(natural.out.stdout, "boot-ok\n");
+    assert.equal(natural.out.stderr, "warn-line\n");
+    assert.deepEqual(natural.states, [
+        { channel: "stdout", state: "closed" },
+        { channel: "stderr", state: "closed" },
+    ]);
+    await until("detached setsid pid file", () => existsSync(naturalPidFile));
+    const naturalPid = Number.parseInt(readFileSync(naturalPidFile, "utf8").trim(), 10);
+    assert.equal(isPidAlive(naturalPid), true, "detached setsid daemon outside -child.pid stays alive");
+    reapTestPid(naturalPidFile);
+
+    // 2. Same-pgrp background subshell (`(sleep 0.12; echo same-pgrp) &` without setsid) keeps streaming until -child.pid exits.
+    const sameGroup = await exec("sh", "(sleep 0.12; printf 'same-pgrp\\n') & printf 'parent\\n'");
+    assert.deepEqual(sameGroup.result, { status: 200, exitCode: 0 });
+    assert.match(sameGroup.out.stdout, /parent\n/);
+    assert.match(sameGroup.out.stdout, /same-pgrp\n/);
+
+    // 3. Explicit AbortSignal cancellation while shell waits and detached `setsid` daemon holds stdout/stderr open.
+    const abortCtrl = new AbortController();
+    const abortRun = exec(
+        "sh",
+        `setsid sh -c 'echo $$ > ${JSON.stringify(abortPidFile)}; exec sleep 30' & : > ${JSON.stringify(abortReadyFile)}; sleep 30`,
+        { signal: abortCtrl.signal },
+    );
+    await until("abort test ready", () => existsSync(abortReadyFile) && existsSync(abortPidFile));
+    const abortDaemonPid = Number.parseInt(readFileSync(abortPidFile, "utf8").trim(), 10);
+    abortCtrl.abort({ housekeeping: true, graceMs: 100 });
+    const aborted = await abortRun;
+    assert.equal(aborted.result.status, 499);
+    assert.equal(aborted.result.problem?.type, "https://problems.plurnk.xyz/executor/subprocess/cancelled");
+    assert.equal(isPidAlive(abortDaemonPid), true, "abort signals only -child.pid and detaches pipes without killing setsid daemon");
+    reapTestPid(abortPidFile);
+
+    // 4. Housekeeping SIGKILL escalation + orphaned setsid pipe holder when -child.pid ignores SIGHUP.
+    const hupCtrl = new AbortController();
+    const hupRun = exec(
+        "js",
+        [
+            "const { spawn } = process.getBuiltinModule('node:child_process');",
+            "const fs = process.getBuiltinModule('node:fs');",
+            "process.on('SIGHUP', () => {});",
+            `const d = spawn('sh', ['-c', 'echo $$ > ' + ${JSON.stringify(JSON.stringify(hupPidFile))} + '; exec sleep 30'], { detached: true, stdio: 'inherit' });`,
+            "d.unref();",
+            `fs.writeFileSync(${JSON.stringify(hupReadyFile)}, '');`,
+            "setInterval(() => {}, 1e9);",
+        ].join(" "),
+        { signal: hupCtrl.signal },
+    );
+    await until("hup-ignoring parent + detached holder ready", () => existsSync(hupReadyFile) && existsSync(hupPidFile));
+    const hupDaemonPid = Number.parseInt(readFileSync(hupPidFile, "utf8").trim(), 10);
+    hupCtrl.abort({ housekeeping: true, graceMs: 80 });
+    const hupAborted = await hupRun;
+    assert.equal(hupAborted.result.status, 499);
+    assert.equal(isPidAlive(hupDaemonPid), true, "detached child session survives after -child.pid SIGKILL and pipe detachment");
+    reapTestPid(hupPidFile);
 });
 
 const currentShell = Shell.current().path;
