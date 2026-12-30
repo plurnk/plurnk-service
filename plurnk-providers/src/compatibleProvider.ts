@@ -347,7 +347,7 @@ export const compatibleProviderFromEnv = async (
         reasoningBudget: effort.budget,
         supportedEfforts,
         ...(estimateCost === undefined ? {} : { estimateCost }),
-        normalizeCost: providerCostNormalizer(adapter ?? "openai-compatible"),
+        normalizeCost: providerCostNormalizer(adapter ?? "openai-compatible", { hasCostOverride: costOverride !== null }),
         fetchTimeoutMs: timeout,
         operationTimeoutMs: parseTimeoutMs(env.PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS, "PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS", provider),
         effort,

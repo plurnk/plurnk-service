@@ -1,7 +1,9 @@
 import { isRecord } from "@plurnk/plurnk-contracts";
+import type { ModelInfo } from "@plurnk/plurnk-models";
 import {
     assertProviderEgressTarget,
     contextWindowFromEnv,
+    declaredInputModalities,
     effectiveContextWindow,
     parseTimeoutMs,
     providerEgressPolicyFromEnv,
@@ -10,9 +12,14 @@ import {
 } from "./env.ts";
 import { providerFromModelAdapter } from "./catalogProvider.ts";
 import type { ProviderFetch } from "./ModelProvider.ts";
-import type { Provider, ProviderModel, ProviderOptions } from "./types.ts";
+import type { Effort, Provider, ProviderModel, ProviderOptions } from "./types.ts";
 
-const fetchContextWindow = async ({
+type OllamaModelShow = {
+    readonly contextWindow: number;
+    readonly capabilities: ReadonlySet<string> | null;
+};
+
+const fetchOllamaModelShow = async ({
     baseUrl,
     model,
     timeout,
@@ -22,7 +29,7 @@ const fetchContextWindow = async ({
     model: string;
     timeout: number;
     fetchFn: ProviderFetch;
-}): Promise<number> => {
+}): Promise<OllamaModelShow> => {
     const response = await fetchFn(`${baseUrl}/api/show`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -32,10 +39,25 @@ const fetchContextWindow = async ({
     if (!response.ok) throw new Error(`ollama provider: /api/show returned ${response.status}`);
     const data: unknown = await response.json();
     const info = isRecord(data) && isRecord(data.model_info) ? data.model_info : {};
+    let contextWindow: number | null = null;
     for (const [key, value] of Object.entries(info)) {
-        if (key.endsWith(".context_length") && typeof value === "number" && value > 0) return value;
+        if (key.endsWith(".context_length") && typeof value === "number" && value > 0) {
+            contextWindow = value;
+            break;
+        }
     }
-    throw new Error(`ollama provider: /api/show has no *.context_length key for "${model}"`);
+    if (contextWindow === null) {
+        throw new Error(`ollama provider: /api/show has no *.context_length key for "${model}"`);
+    }
+    const capabilities = isRecord(data) && Array.isArray(data.capabilities)
+        ? new Set(
+            data.capabilities
+                .filter((entry): entry is string => typeof entry === "string")
+                .map((entry) => entry.trim().toLowerCase())
+                .filter((entry) => entry.length > 0),
+        )
+        : null;
+    return { contextWindow, capabilities };
 };
 
 export const ollamaProviderFromEnv = async (
@@ -58,18 +80,64 @@ export const ollamaProviderFromEnv = async (
         "ollama",
     );
     // {§model-fact-resolution}
+    const show = await fetchOllamaModelShow({ baseUrl, model, timeout, fetchFn });
     const contextWindow = effectiveContextWindow(
         contextWindowFromEnv(env, "ollama"),
-        await fetchContextWindow({ baseUrl, model, timeout, fetchFn }),
+        show.contextWindow,
     );
+    const hasVision = show.capabilities?.has("vision") === true;
+    const hasThinking = show.capabilities?.has("thinking") === true;
+    const explicitModalities = declaredInputModalities("ollama", env);
+    const allowImageWire = explicitModalities !== null
+        ? explicitModalities.has("image")
+        : (show.capabilities === null || hasVision);
+    const info: ModelInfo | undefined = show.capabilities === null
+        ? undefined
+        : hasThinking
+            ? {
+                name: model,
+                contextWindow,
+                attachment: hasVision,
+                toolCall: show.capabilities.has("tools"),
+                reasoning: true,
+                reasoningOptions: [
+                    { type: "toggle" },
+                    { type: "effort", values: ["none", "low", "medium", "high", "xhigh", "max"] },
+                ],
+                modalities: {
+                    input: hasVision ? ["text", "image"] : ["text"],
+                    output: ["text"],
+                },
+            }
+            : {
+                name: model,
+                contextWindow,
+                attachment: hasVision,
+                toolCall: show.capabilities.has("tools"),
+                reasoning: false,
+                modalities: {
+                    input: hasVision ? ["text", "image"] : ["text"],
+                    output: ["text"],
+                },
+            };
+    const ollamaReasoningRequestBody = hasThinking
+        ? (mode: Effort, budget: number | null): Record<string, unknown> => {
+            if (budget !== null) {
+                throw new TypeError("ollama provider: reasoning budget is unsupported on this route");
+            }
+            if (mode === "off") return { think: false, reasoning_effort: "none" };
+            if (mode === "adaptive") return { think: true };
+            return { think: true, reasoning_effort: mode };
+        }
+        : undefined;
     const providerModel: ProviderModel = {
         id: model,
         name: model,
         api: "openai-completions",
         provider: "ollama",
         baseUrl: `${baseUrl}/v1`,
-        reasoning: true,
-        input: ["text", "image"],
+        reasoning: hasThinking || show.capabilities === null,
+        input: allowImageWire ? ["text", "image"] : ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow,
         maxTokens: 16_384,
@@ -90,5 +158,7 @@ export const ollamaProviderFromEnv = async (
         providerModel,
         endpoint: `${baseUrl}/v1`,
         contextWindow,
+        ...(info === undefined ? {} : { info }),
+        ...(ollamaReasoningRequestBody === undefined ? {} : { customReasoningRequestBody: ollamaReasoningRequestBody }),
     });
 };

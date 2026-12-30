@@ -24,10 +24,5 @@ export const fixedEffort = (mode: Effort): "low" | "medium" | "high" | "xhigh" |
     throw new TypeError(`effort '${mode}' is not a fixed effort`);
 };
 
-// The native SDK effort surface tops at xhigh; admission never grants a native
-// route "max", so reaching it here is a contract violation, not a fallback site.
-export const nativeFixedEffort = (mode: Effort): "low" | "medium" | "high" | "xhigh" => {
-    const effort = fixedEffort(mode);
-    if (effort === "max") throw new TypeError(`effort 'max' has no native SDK effort surface`);
-    return effort;
-};
+export const nativeFixedEffort = (mode: Effort): "low" | "medium" | "high" | "xhigh" | "max" =>
+    fixedEffort(mode);

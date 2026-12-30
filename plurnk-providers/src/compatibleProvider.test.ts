@@ -1421,4 +1421,126 @@ test("{§provider-effort} {§provider-request-authority} {§model-fact-resolutio
     assert.equal(unknownMultiRow.contextWindow, null);
     assert.ok(seenUrls.includes("http://127.0.0.1:8787/v1/models"));
 });
+
+test("{§model-fact-resolution} {§provider-effort} {§provider-monetary-evidence} Ollama /api/show capabilities wire vision and thinking controls, and PLURNK_PROVIDERS_PROVIDER_<ID>_COST_* overrides x-litellm-response-cost (#1863)", async () => {
+    const defaults = parseEnv(await readFile(new URL("../.env.defaults", import.meta.url), "utf8"));
+    let showCapabilities: string[] = ["completion", "tools", "vision", "thinking"];
+    const ollamaBodies: Array<Record<string, unknown>> = [];
+
+    mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url === "http://127.0.0.1:11434/api/show") {
+            return Response.json({
+                model_info: { "qwen3.context_length": 65_536 },
+                capabilities: showCapabilities,
+            });
+        }
+        if (url === "http://127.0.0.1:11434/v1/chat/completions") {
+            ollamaBodies.push(JSON.parse(requestBody(init)) as Record<string, unknown>);
+            return new Response([
+                `data: ${JSON.stringify({
+                    id: "ollama-cmpl",
+                    object: "chat.completion.chunk",
+                    created: 1,
+                    model: "qwen3-vl:30b",
+                    choices: [{ index: 0, delta: { content: "ollama-ok" }, finish_reason: "stop" }],
+                })}`,
+                "data: [DONE]",
+            ].join("\n\n"), { headers: { "content-type": "text/event-stream" } });
+        }
+        if (url === "http://127.0.0.1:4000/v1/models") {
+            return Response.json({ data: [{ id: "litellm-model", context_length: 128_000 }] });
+        }
+        if (url === "http://127.0.0.1:4000/v1/chat/completions") {
+            return new Response([
+                `data: ${JSON.stringify({
+                    id: "litellm-1",
+                    object: "chat.completion.chunk",
+                    created: 1,
+                    model: "litellm-model",
+                    choices: [{ index: 0, delta: { content: "litellm-ok" }, finish_reason: "stop" }],
+                    usage: { prompt_tokens: 1_000, completion_tokens: 500, total_tokens: 1_500 },
+                })}`,
+                "data: [DONE]",
+            ].join("\n\n"), {
+                headers: {
+                    "content-type": "text/event-stream",
+                    "x-litellm-response-cost": "0.042",
+                },
+            });
+        }
+        throw new Error(`unexpected fetch ${url}`);
+    });
+
+    // 1. Ollama with vision + thinking capabilities
+    const ollamaEnvBase: NodeJS.ProcessEnv = {
+        ...defaults,
+        OLLAMA_BASE_URL: "http://127.0.0.1:11434",
+        PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
+    };
+    const ollamaOff = await ollamaProviderFromEnv({ ...ollamaEnvBase, PLURNK_PROVIDERS_EFFORT: "off" }, "qwen3-vl:30b");
+    assert.ok(ollamaOff.inputModalities.has("image"));
+    assert.deepEqual(ollamaOff.supportedEfforts, ["off", "adaptive", "low", "medium", "high", "xhigh", "max"]);
+    await ollamaOff.generate({ sessionId: "oll-off", messages: [{ role: "user", content: "hi" }] });
+    assert.equal(ollamaBodies.at(-1)?.think, false);
+    assert.equal(ollamaBodies.at(-1)?.reasoning_effort, "none");
+
+    const ollamaAdaptive = await ollamaProviderFromEnv({ ...ollamaEnvBase, PLURNK_PROVIDERS_EFFORT: "adaptive" }, "qwen3-vl:30b");
+    await ollamaAdaptive.generate({ sessionId: "oll-adapt", messages: [{ role: "user", content: "hi" }] });
+    assert.equal(ollamaBodies.at(-1)?.think, true);
+    assert.equal(ollamaBodies.at(-1)?.reasoning_effort, undefined);
+
+    const ollamaMax = await ollamaProviderFromEnv({ ...ollamaEnvBase, PLURNK_PROVIDERS_EFFORT: "max" }, "qwen3-vl:30b");
+    await ollamaMax.generate({ sessionId: "oll-max", messages: [{ role: "user", content: "hi" }] });
+    assert.equal(ollamaBodies.at(-1)?.think, true);
+    assert.equal(ollamaBodies.at(-1)?.reasoning_effort, "max");
+
+    // Ollama without vision or thinking omits image modality and restricts supportedEfforts to ["off", "adaptive"].
+    showCapabilities = ["completion", "tools"];
+    const ollamaTextOnly = await ollamaProviderFromEnv({ ...ollamaEnvBase, PLURNK_PROVIDERS_EFFORT: "adaptive" }, "qwen2.5-coder:7b");
+    assert.equal(ollamaTextOnly.inputModalities.has("image"), false);
+    assert.deepEqual(ollamaTextOnly.supportedEfforts, ["off", "adaptive"]);
+
+    // 2. LiteLLM response cost header vs PLURNK_PROVIDERS_PROVIDER_<ID>_COST_* and route COST_* precedence.
+    const litellmEnvBase: NodeJS.ProcessEnv = {
+        ...defaults,
+        PLURNK_PROVIDERS_PROVIDER_MYLITELLM_BASE_URL: "http://127.0.0.1:4000",
+        PLURNK_PROVIDERS_PROBE_ATTEMPTS: "1",
+        PLURNK_PROVIDERS_PROBE_DELAY_MS: "0",
+        PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
+    };
+    const headerCharged = await compatibleProviderFromEnv(litellmEnvBase, "litellm-model", undefined, "mylitellm");
+    const headerRes = await headerCharged.generate({ sessionId: "ll-hdr", messages: [{ role: "user", content: "hi" }] });
+    assert.deepEqual(headerRes.accounting[0]?.cost, {
+        kind: "charged",
+        amount: { amount: "0.042", currency: "USD" },
+        source: "LiteLLM response x-litellm-response-cost header",
+    });
+
+    const providerCostEnv: NodeJS.ProcessEnv = {
+        ...litellmEnvBase,
+        PLURNK_PROVIDERS_PROVIDER_MYLITELLM_COST_INPUT: "1",
+        PLURNK_PROVIDERS_PROVIDER_MYLITELLM_COST_OUTPUT: "2",
+    };
+    const providerOverridden = await compatibleProviderFromEnv(providerCostEnv, "litellm-model", undefined, "mylitellm");
+    const providerCostRes = await providerOverridden.generate({ sessionId: "ll-prov-cost", messages: [{ role: "user", content: "hi" }] });
+    assert.deepEqual(providerCostRes.accounting[0]?.cost, {
+        kind: "estimated",
+        amount: { amount: "0.002", currency: "USD" },
+        source: "operator PLURNK_PROVIDERS_COST_* override over Models.dev catalog rates",
+    });
+
+    // Route/alias PLURNK_PROVIDERS_COST_* wins over PLURNK_PROVIDERS_PROVIDER_<ID>_COST_*.
+    const aliasOverridden = await compatibleProviderFromEnv({
+        ...providerCostEnv,
+        PLURNK_PROVIDERS_COST_INPUT: "3",
+        PLURNK_PROVIDERS_COST_OUTPUT: "4",
+    }, "litellm-model", undefined, "mylitellm");
+    const aliasCostRes = await aliasOverridden.generate({ sessionId: "ll-alias-cost", messages: [{ role: "user", content: "hi" }] });
+    assert.deepEqual(aliasCostRes.accounting[0]?.cost, {
+        kind: "estimated",
+        amount: { amount: "0.005", currency: "USD" },
+        source: "operator PLURNK_PROVIDERS_COST_* override over Models.dev catalog rates",
+    });
+});
 }

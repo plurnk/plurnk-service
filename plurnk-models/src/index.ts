@@ -29,6 +29,12 @@ export type ModelCost = {
     readonly cacheWritePer1M?: number;
 };
 
+export type ModelCostTier = ModelCost & {
+    readonly contextOver: number;       // threshold input token count above which this tier's rates apply
+};
+
+export type ModelApiShape = "responses" | "completions";
+
 export type ModelEffort =
     | null
     | "none"
@@ -100,11 +106,13 @@ type ModelInfoBase = {
     readonly temperature?: boolean;
     readonly interleaved?: ModelInterleaved;
     readonly canonicalModelId?: string;
+    readonly shape?: ModelApiShape;
     readonly modalities: {
         readonly input: readonly string[];
         readonly output: readonly string[];
     };
     readonly cost?: ModelCost;          // absent without complete input and output rates
+    readonly costTiers?: readonly ModelCostTier[];
 };
 
 export type ModelInfo = ModelInfoBase & (
@@ -124,6 +132,7 @@ export type ProviderInfo = {
     readonly adapter: string;
     readonly env: readonly string[];
     readonly api?: string;
+    readonly shape?: ModelApiShape;
 };
 
 export type CatalogUpdateReport = {
@@ -448,6 +457,7 @@ export const queryCatalog = (query: CatalogModelQuery): CatalogModelQueryResult 
                 adapter: row.provider_adapter,
                 env: row.provider_env,
                 api: row.provider_api,
+                shape: row.provider_shape,
             }),
             id: row.id,
             info: rowToModelInfo(row),

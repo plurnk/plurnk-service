@@ -425,6 +425,39 @@ test("{§provider-sdk-boundary} explicit prompt-cache breakpoints exist only whe
     assert.equal(breakpoints("openrouter", "openai/gpt-5", { OPENROUTER_API_KEY: "key" }), undefined);
     assert.equal(breakpoints("deepseek", "deepseek-v4-flash", { DEEPSEEK_API_KEY: "key" }), undefined);
     assert.equal(breakpoints("subconscious", "subconscious/glm-5.3-marathon", { SUBCONSCIOUS_API_KEY: "key" }), undefined, "another provider on the Anthropic adapter declares none");
+
+    // Custom operator-declared proxy providers retain prompt-cache breakpoints and affinity by catalog.adapter (#1863).
+    assert.equal(breakpoints("corp-claude", "claude-sonnet-4-6", {
+        PLURNK_PROVIDERS_PROVIDER_CORP_CLAUDE_ADAPTER: "anthropic",
+        PLURNK_PROVIDERS_PROVIDER_CORP_CLAUDE_BASE_URL: "https://anthropic.corp.test",
+        CORP_CLAUDE_API_KEY: "sk-corp-anth",
+    }), "ephemeral");
+    assert.equal(breakpoints("corp-bedrock", "us.anthropic.claude-sonnet-4-6", {
+        PLURNK_PROVIDERS_PROVIDER_CORP_BEDROCK_ADAPTER: "amazon-bedrock",
+        PLURNK_PROVIDERS_PROVIDER_CORP_BEDROCK_BASE_URL: "https://bedrock.corp.test",
+        AWS_BEARER_TOKEN_BEDROCK: "tok",
+    }), "ephemeral");
+    const corpOpenAI = createProviderModel("corp-openai", "gpt-5.6", withProviderDefaults({
+        PLURNK_PROVIDERS_PROVIDER_CORP_OPENAI_ADAPTER: "openai",
+        PLURNK_PROVIDERS_PROVIDER_CORP_OPENAI_BASE_URL: "https://openai.corp.test/v1",
+        CORP_OPENAI_API_KEY: "sk-corp-oai",
+    }));
+    assert.equal(corpOpenAI?.promptCacheBreakpoints, "openai-explicit");
+    assert.deepEqual(corpOpenAI?.cacheAffinity, { target: "body", name: "prompt_cache_key" });
+
+    // OpenAI shape === "responses" (from catalog provider.shape or PLURNK_PROVIDERS_PROVIDER_<ID>_SHAPE=responses) routes to openai-responses (#1863).
+    const catalogResponses = createProviderModel("aixy", "openai/gpt-6-luna", withProviderDefaults({
+        AIXY_API_KEY: "sk-aixy",
+    }));
+    assert.equal(catalogResponses?.providerModel?.api, "openai-responses");
+    const customResponses = createProviderModel("corp-oai-resp", "gpt-5.4", withProviderDefaults({
+        PLURNK_PROVIDERS_PROVIDER_CORP_OAI_RESP_ADAPTER: "openai",
+        PLURNK_PROVIDERS_PROVIDER_CORP_OAI_RESP_SHAPE: "responses",
+        PLURNK_PROVIDERS_PROVIDER_CORP_OAI_RESP_BASE_URL: "https://openai.corp.test/v1",
+        CORP_OAI_RESP_API_KEY: "sk-resp",
+    }));
+    assert.equal(customResponses?.providerModel?.api, "openai-responses");
+    assert.equal(customResponses?.providerModel?.baseUrl, "https://openai.corp.test/v1");
 });
 
 test("{§provider-sdk-boundary} an operator-declared compatible provider receives no guessed cache extension", () => {

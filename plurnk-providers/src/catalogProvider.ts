@@ -64,8 +64,17 @@ export const inputModalitiesOf = (input: readonly string[] | undefined): Readonl
 const activationPolicies = Object.freeze(["off", "adaptive"] as const);
 
 const nativeEfforts: ReadonlySet<string> = new Set<NativeEffort>([
-    "minimal", "low", "medium", "high", "xhigh",
+    "minimal", "low", "medium", "high", "xhigh", "max",
 ]);
+
+const adapterSupportsNativeMax = (
+    adapter: string | undefined,
+    api: ProviderModel["api"] | undefined,
+): boolean =>
+    adapter !== "google"
+    && adapter !== "google-vertex"
+    && api !== "google-generative-ai"
+    && api !== "google-vertex";
 
 const catalogWireEfforts = (
     info: ModelInfo,
@@ -131,6 +140,7 @@ const reasoningCapabilities = (
     env: NodeJS.ProcessEnv,
     info: ModelInfo | undefined,
     native: boolean,
+    nativeSupportsMax = true,
 ): {
     readonly declaredEfforts: readonly Exclude<ModelEffort, null>[];
     readonly efforts: readonly [Effort, ...Effort[]];
@@ -141,6 +151,7 @@ const reasoningCapabilities = (
     const wireEfforts = info === undefined ? [...declaredEfforts] : catalogWireEfforts(info, declaredEfforts);
     const wireEffortSet = new Set<string>(wireEfforts);
     const customProjection = !native || CUSTOM_REASONING_PROVIDERS.has(name);
+    const supportsMax = customProjection || nativeSupportsMax;
     const needsAdaptiveWireEffort = info?.reasoning !== false && (
         (CUSTOM_REASONING_PROVIDERS.has(name) && name !== "fireworks-ai" && (name !== "cloudflare-workers-ai" || info !== undefined || declaredEfforts.length > 0))
         || (!native && declaredEfforts.length > 0)
@@ -155,7 +166,7 @@ const reasoningCapabilities = (
             || policy === "off" && allowOff
             || allowFixed
                 && (policy === "low" || policy === "medium" || policy === "high" || policy === "xhigh"
-                    || policy === "max" && customProjection)
+                    || policy === "max" && supportsMax)
                 && wireEffortSet.has(policy));
     const [first, ...rest] = supported;
     if (first === undefined) throw new TypeError(`${name} provider: no portable effort is representable`);
@@ -247,33 +258,45 @@ export const catalogEfforts = (
     provider: ProviderInfo,
     info: ModelInfo,
     env: NodeJS.ProcessEnv,
-): readonly [Effort, ...Effort[]] => reasoningCapabilities(
-    provider.id, withProviderDefaults(env), info, provider.adapter !== "openai-compatible",
-).efforts;
+): readonly [Effort, ...Effort[]] => {
+    const usesNativeTransport = provider.adapter !== "openai-compatible"
+        || (info.shape ?? provider.shape) === "responses";
+    return reasoningCapabilities(
+        provider.id,
+        withProviderDefaults(env),
+        info,
+        usesNativeTransport,
+        adapterSupportsNativeMax(provider.adapter, undefined),
+    ).efforts;
+};
 
 const adaptiveEffortProjection = ({
     name,
     env,
     model,
+    providerModel,
     reasoningCapable,
     info,
     declared,
+    nativeSupportsMax,
 }: {
     name: string;
     env: NodeJS.ProcessEnv;
     model: string;
+    providerModel?: ProviderModel;
     reasoningCapable: boolean;
     info?: ModelInfo;
     declared: readonly Exclude<ModelEffort, null>[];
+    nativeSupportsMax: boolean;
 }): Pick<ModelProviderConfig, "adaptiveEffort" | "nativeAdaptiveThinking"> => {
     if (!reasoningCapable) return { adaptiveEffort: "provider-default" };
-    if (name === "anthropic" && model.includes("claude-")) {
+    if ((name === "anthropic" || providerModel?.api === "anthropic-messages") && model.includes("claude-")) {
         return {
             adaptiveEffort: "provider-default",
             nativeAdaptiveThinking: true,
         };
     }
-    if (name === "amazon-bedrock" && model.includes("claude-")) {
+    if ((name === "amazon-bedrock" || providerModel?.api === "bedrock-converse-stream") && model.includes("claude-")) {
         return {
             adaptiveEffort: "provider-default",
             nativeAdaptiveThinking: true,
@@ -282,7 +305,10 @@ const adaptiveEffortProjection = ({
     if (info !== undefined) {
         return {
             adaptiveEffort: adaptiveEffortFromEnv(env, catalogWireEfforts(info, declared)
-                .filter((effort): effort is NativeEffort => effort !== null && nativeEfforts.has(effort))) ?? "provider-default",
+                .filter((effort): effort is NativeEffort =>
+                    effort !== null
+                    && nativeEfforts.has(effort)
+                    && (effort !== "max" || nativeSupportsMax))) ?? "provider-default",
         };
     }
     return { adaptiveEffort: "provider-default" };
@@ -304,6 +330,7 @@ export const providerFromModelAdapter = ({
     additiveReasoningProvider,
     requestControls,
     endpoint,
+    customReasoningRequestBody,
 }: {
     name: string;
     env: NodeJS.ProcessEnv;
@@ -320,6 +347,7 @@ export const providerFromModelAdapter = ({
     additiveReasoningProvider?: "anthropic" | "bedrock";
     requestControls?: NativeRequestControls;
     endpoint?: string;
+    customReasoningRequestBody?: (mode: Effort, reasoningBudget: number | null) => Record<string, unknown>;
 }): Provider => {
     emitWarningOnce(
         `${name} provider: request-level prompt counting is a chars/2 estimate; capacity is deferred to the provider`,
@@ -340,24 +368,36 @@ export const providerFromModelAdapter = ({
     );
     const effort = effortFromEnv(env, name, envelope.reasoningBudget);
     const reasoningCapable = info?.reasoning === true;
+    const nativeSupportsMax = adapterSupportsNativeMax(undefined, providerModel?.api);
     const {
         declaredEfforts,
         efforts,
         outputTokenField,
-        reasoningRequestBody,
+        reasoningRequestBody: catalogReasoningRequestBody,
     } = reasoningCapabilities(
-        name, env, info, providerModel !== undefined,
+        name, env, info, providerModel !== undefined, nativeSupportsMax,
     );
+    const reasoningRequestBody = customReasoningRequestBody ?? catalogReasoningRequestBody;
     const adaptiveEffort = adaptiveEffortProjection({
         name,
         env,
         model,
+        providerModel,
         reasoningCapable,
         info,
         declared: declaredEfforts,
+        nativeSupportsMax,
     });
 
     const catalogCost = info?.cost;
+    const catalogTiers = info?.costTiers?.map((tier) => ({
+        contextOver: tier.contextOver,
+        input: tier.inputPer1M,
+        output: tier.outputPer1M,
+        ...(tier.reasoningPer1M === undefined ? {} : { reasoning: tier.reasoningPer1M }),
+        ...(tier.cacheReadPer1M === undefined ? {} : { cacheRead: tier.cacheReadPer1M }),
+        ...(tier.cacheWritePer1M === undefined ? {} : { cacheWrite: tier.cacheWritePer1M }),
+    }));
     const catalogRates = catalogCost === undefined ? null : {
         input: catalogCost.inputPer1M,
         output: catalogCost.outputPer1M,
@@ -370,19 +410,34 @@ export const providerFromModelAdapter = ({
         ...(catalogCost.cacheWritePer1M === undefined
             ? {}
             : { cacheWrite: catalogCost.cacheWritePer1M }),
+        ...(catalogTiers === undefined || catalogTiers.length === 0
+            ? {}
+            : { tiers: catalogTiers }),
     };
     // {§provider-monetary-evidence} (#1357): the catalog is the starting point; a declared
     // override merges over it, and the estimate's source names the overlay.
     const costOverride = costOverrideFromEnv(env, name);
     let rates = catalogRates;
     if (costOverride !== null) {
-        const merged = { ...catalogRates, ...costOverride };
+        const { tiers: inheritedTiers, ...baseCatalogRates } = catalogRates ?? {};
+        const merged = { ...baseCatalogRates, ...costOverride };
         if (merged.input === undefined || merged.output === undefined) {
             throw new Error(
                 `${name} provider: PLURNK_PROVIDERS_COST_INPUT and PLURNK_PROVIDERS_COST_OUTPUT must both be set when catalog rates are absent`,
             );
         }
-        rates = { ...merged, input: merged.input, output: merged.output };
+        const retainTiers =
+            inheritedTiers !== undefined
+            && costOverride.input === undefined
+            && costOverride.output === undefined;
+        rates = {
+            ...merged,
+            input: merged.input,
+            output: merged.output,
+            ...(retainTiers
+                ? { tiers: inheritedTiers.map((tier) => ({ ...tier, ...costOverride })) }
+                : {}),
+        };
     }
     const rateSource = costOverride === null
         ? "Models.dev catalog rates"
@@ -510,7 +565,7 @@ export const catalogProviderFromEnv = (
             `${name} provider: context window unresolved for "${wireModel}" — set PLURNK_PROVIDERS_CONTEXT_WINDOW or update the Models.dev snapshot`,
         );
     }
-    const adapted = createProviderModel(name, wireModel, env, baseUrlOverride);
+    const adapted = createProviderModel(name, wireModel, env, baseUrlOverride, info?.shape);
     if (adapted === null) return null;
 
     return providerFromModelAdapter({

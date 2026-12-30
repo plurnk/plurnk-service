@@ -112,7 +112,7 @@ export {
     validateProviderRequestAccounting,
     type ProviderRequestStorageColumns,
 } from "./accounting.ts";
-export type { RawUsage, TokenRates } from "./usage.ts";
+export type { RawUsage, TokenRateTier, TokenRates } from "./usage.ts";
 export { ProviderError, RETRYABLE_PROVIDER_KINDS, classifyProviderError, toProviderError } from "./errors.ts";
 export { providerSource } from "./notices.ts";
 export type { ProviderErrorKind } from "./errors.ts";

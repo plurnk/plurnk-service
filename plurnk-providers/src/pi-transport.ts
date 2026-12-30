@@ -450,7 +450,7 @@ export const executePiTransportStream = async (opts: PiTransportOptions): Promis
             case "anthropic-messages": {
                 const streamAnthropic = await loadAnthropicStream();
                 const effortOption = reasoning !== "none" && reasoning !== "provider-default"
-                    ? (reasoning === "minimal" ? "low" : reasoning === "xhigh" ? "max" : reasoning)
+                    ? (reasoning === "minimal" ? "low" : reasoning)
                     : undefined;
                 return streamAnthropic(
                     {
@@ -525,7 +525,7 @@ export const executePiTransportStream = async (opts: PiTransportOptions): Promis
                 syncAmbientHttp();
                 const bedrockReasoning = reasoning === "none" || reasoning === "provider-default"
                     ? undefined
-                    : (reasoning === "xhigh" ? "max" : reasoning);
+                    : reasoning;
                 const bedrockEnv = effectiveModel.env === undefined
                     ? undefined
                     : Object.fromEntries(

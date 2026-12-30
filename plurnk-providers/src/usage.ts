@@ -249,6 +249,15 @@ export const normalizeUsage = (
     return Object.keys(usage).length === 0 ? undefined : usage;
 };
 
+export type TokenRateTier = {
+    contextOver: number;
+    input: number;
+    output: number;
+    reasoning?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+};
+
 // Models.dev rates are USD per million tokens. Optional cache rates inherit the
 // input rate, so a missing usage detail matters only when its rate differs.
 export type TokenRates = {
@@ -257,6 +266,7 @@ export type TokenRates = {
     reasoning?: number;
     cacheRead?: number;
     cacheWrite?: number;
+    tiers?: readonly TokenRateTier[];
 };
 
 const decimalParts = (value: number): { coefficient: bigint; scale: number } => {
@@ -289,19 +299,38 @@ export const calculateCostUsdDecimal = (
     validateProviderUsage(usage);
     if (usage.inputTokens === undefined || usage.outputTokens === undefined) return null;
 
-    const cacheReadRate = rates.cacheRead ?? rates.input;
-    const cacheWriteRate = rates.cacheWrite ?? rates.input;
-    const reasoningRate = rates.reasoning ?? rates.output;
+    let activeRates: Omit<TokenRates, "tiers"> = rates;
+    if (rates.tiers !== undefined && rates.tiers.length > 0) {
+        let matchedTier: TokenRateTier | undefined;
+        for (const tier of rates.tiers) {
+            if (!Number.isFinite(tier.contextOver) || tier.contextOver <= 0) {
+                throw new TypeError("token rate tier contextOver must be a positive finite number");
+            }
+            if (
+                usage.inputTokens > tier.contextOver
+                && (matchedTier === undefined || tier.contextOver >= matchedTier.contextOver)
+            ) {
+                matchedTier = tier;
+            }
+        }
+        if (matchedTier !== undefined) {
+            activeRates = matchedTier;
+        }
+    }
+
+    const cacheReadRate = activeRates.cacheRead ?? activeRates.input;
+    const cacheWriteRate = activeRates.cacheWrite ?? activeRates.input;
+    const reasoningRate = activeRates.reasoning ?? activeRates.output;
     const cacheReadTokens = usage.inputTokenDetails?.cacheReadTokens;
     const cacheWriteTokens = usage.inputTokenDetails?.cacheWriteTokens;
     const reasoningTokens = usage.outputTokenDetails?.reasoningTokens;
-    if (cacheReadRate !== rates.input && cacheReadTokens === undefined) return null;
-    if (cacheWriteRate !== rates.input && cacheWriteTokens === undefined) return null;
-    if (reasoningRate !== rates.output && reasoningTokens === undefined) return null;
+    if (cacheReadRate !== activeRates.input && cacheReadTokens === undefined) return null;
+    if (cacheWriteRate !== activeRates.input && cacheWriteTokens === undefined) return null;
+    if (reasoningRate !== activeRates.output && reasoningTokens === undefined) return null;
 
     const parts = {
-        input: decimalParts(rates.input),
-        output: decimalParts(rates.output),
+        input: decimalParts(activeRates.input),
+        output: decimalParts(activeRates.output),
         reasoning: decimalParts(reasoningRate),
         cacheRead: decimalParts(cacheReadRate),
         cacheWrite: decimalParts(cacheWriteRate),

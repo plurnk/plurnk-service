@@ -5,13 +5,13 @@
 SELECT value FROM meta WHERE key = $key;
 
 -- PREP: catalog_lookup_provider
-SELECT id, name, adapter, env, api FROM providers WHERE id = $id;
+SELECT id, name, adapter, env, api, shape FROM providers WHERE id = $id;
 
 -- PREP: catalog_list_providers
-SELECT id, name, adapter, env, api FROM providers ORDER BY id;
+SELECT id, name, adapter, env, api, shape FROM providers ORDER BY id;
 
 -- PREP: catalog_list_populated_providers
-SELECT p.id, p.name, p.adapter, p.env, p.api
+SELECT p.id, p.name, p.adapter, p.env, p.api, p.shape
 FROM providers p
 WHERE EXISTS (
     SELECT 1 FROM models m
@@ -92,7 +92,8 @@ SELECT m.*,
        p.name AS provider_name,
        p.adapter AS provider_adapter,
        p.env AS provider_env,
-       p.api AS provider_api
+       p.api AS provider_api,
+       p.shape AS provider_shape
 FROM models m
 JOIN providers p ON p.id = m.provider_id
 WHERE m.provider_id IN (SELECT value FROM json_each($providers))

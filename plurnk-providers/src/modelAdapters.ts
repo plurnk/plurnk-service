@@ -7,12 +7,13 @@ import {
     providerCatalogSnapshot,
     providerCredentialEnvNames,
     resolveModel,
+    type ModelApiShape,
     type ProviderInfo,
 } from "@plurnk/plurnk-models";
 import type { ProviderSpec } from "@plurnk/plurnk-aliases";
 import { errnoCode, Validator, type ModelReadiness, type ModelReadinessCause } from "@plurnk/plurnk-contracts";
 import { providerCostNormalizer } from "./accounting.ts";
-import { providerEgressPolicyFromEnv, scopeEnvToAlias } from "./env.ts";
+import { costOverrideFromEnv, providerEgressPolicyFromEnv, scopeEnvToAlias } from "./env.ts";
 import { providerSetting, providerEnvPrefix as envPrefix } from "./provider-env.ts";
 import type {
     CacheAffinity,
@@ -301,12 +302,24 @@ export const configuredProviderInfo = (
             keyNames = [defaultKeyName];
         }
     }
+    const explicitShape = env[`${propPrefix}_SHAPE`]?.trim();
+    let shape: ModelApiShape | undefined;
+    if (explicitShape !== undefined && explicitShape.length > 0) {
+        if (explicitShape !== "responses" && explicitShape !== "completions") {
+            throw keyDeclarationError(
+                `${propPrefix}_SHAPE`,
+                `${provider} provider: ${propPrefix}_SHAPE must be "responses" or "completions".`,
+            );
+        }
+        shape = explicitShape;
+    }
     return {
         id: provider,
         name: provider,
         adapter,
         env: [...keyNames],
         ...(hasBaseUrl ? { api } : {}),
+        ...(shape === undefined ? {} : { shape }),
     };
 };
 
@@ -742,7 +755,11 @@ const resolveAdapterProvider = (
     return { catalog, url: baseUrl(provider, env, catalog, baseUrlOverride) };
 };
 
-const providerCacheAffinity = (provider: string): CacheAffinity | undefined => {
+const providerCacheAffinity = (
+    provider: string,
+    catalog: ProviderInfo,
+    isCustomProvider: boolean,
+): CacheAffinity | undefined => {
     switch (provider) {
         case "openai":
         case "deepinfra":
@@ -757,6 +774,17 @@ const providerCacheAffinity = (provider: string): CacheAffinity | undefined => {
         case "cloudflare-workers-ai":
         case "fireworks-ai":
             return { target: "header", name: "x-session-affinity" };
+        default:
+            break;
+    }
+    if (!isCustomProvider) return undefined;
+    switch (catalog.adapter) {
+        case "openai":
+        case "deepinfra":
+        case "xai":
+            return { target: "body", name: "prompt_cache_key" };
+        case "openrouter":
+            return { target: "header", name: "x-session-id" };
         default:
             return undefined;
     }
@@ -782,15 +810,20 @@ const minimaxAnthropicPromptCaching = (provider: string): boolean =>
     || provider === "minimax-coding-plan"
     || provider === "minimax-cn-coding-plan";
 
-const openAIExplicitPromptCaching = (provider: string, model: string): boolean => {
+const openAIExplicitPromptCaching = (
+    provider: string,
+    model: string,
+    catalog: ProviderInfo,
+    isCustomProvider: boolean,
+): boolean => {
     const trimmed = model.trim();
     const tildePrefix = /^(~+)/u.exec(trimmed)?.[1] ?? "";
     const baseModel = parseRoutedModelId(trimmed).baseId;
     const lookupKey = tildePrefix.length > 0 ? `${tildePrefix}${baseModel}` : baseModel;
     let bareModel: string | undefined;
-    if (provider === "openai") {
+    if (provider === "openai" || (isCustomProvider && catalog.adapter === "openai")) {
         bareModel = baseModel;
-    } else if (provider === "openrouter") {
+    } else if (provider === "openrouter" || (isCustomProvider && catalog.adapter === "openrouter")) {
         if (baseModel.startsWith("openai/")) bareModel = baseModel.slice("openai/".length);
     }
     if (bareModel === undefined) return false;
@@ -801,7 +834,10 @@ const openAIExplicitPromptCaching = (provider: string, model: string): boolean =
         || normalized.includes("-image")) {
         return false;
     }
-    const resolved = resolveModel(provider, lookupKey) ?? resolveModel(provider, baseModel);
+    const resolved =
+        resolveModel(provider, lookupKey)
+        ?? resolveModel(provider, baseModel)
+        ?? (isCustomProvider && catalog.adapter === "openai" ? resolveModel("openai", baseModel) : null);
     if ((resolved?.info.cost?.cacheWritePer1M ?? 0) > 0) return true;
     if (normalized.startsWith("gpt-daybreak-")) return true;
     const match = /^gpt-(\d+)(?:\.(\d+))?(?:$|-)/u.exec(normalized);
@@ -811,14 +847,22 @@ const openAIExplicitPromptCaching = (provider: string, model: string): boolean =
     return major > 5 || (major === 5 && minor >= 6);
 };
 
-const providerPromptCacheBreakpoints = (provider: string, model: string): PromptCacheStyle | undefined => {
+const providerPromptCacheBreakpoints = (
+    provider: string,
+    model: string,
+    catalog: ProviderInfo,
+    isCustomProvider: boolean,
+): PromptCacheStyle | undefined => {
     if (provider === "anthropic"
         || minimaxAnthropicPromptCaching(provider)
-        || provider === "openrouter" && (model.startsWith("anthropic/") || model.startsWith("~anthropic/"))
-        || provider === "amazon-bedrock" && bedrockClaudePromptCaching(model)) {
+        || (isCustomProvider && catalog.adapter === "anthropic")
+        || ((provider === "openrouter" || (isCustomProvider && catalog.adapter === "openrouter"))
+            && (model.startsWith("anthropic/") || model.startsWith("~anthropic/")))
+        || ((provider === "amazon-bedrock" || (isCustomProvider && catalog.adapter === "amazon-bedrock"))
+            && bedrockClaudePromptCaching(model))) {
         return "ephemeral";
     }
-    if (openAIExplicitPromptCaching(provider, model)) {
+    if (openAIExplicitPromptCaching(provider, model, catalog, isCustomProvider)) {
         return "openai-explicit";
     }
     return undefined;
@@ -842,17 +886,24 @@ export const createProviderModel = (
     model: string,
     env: NodeJS.ProcessEnv,
     baseUrlOverride?: string,
+    modelShape?: ModelApiShape,
 ): ProviderModelAdapter | null => {
     const resolved = resolveAdapterProvider(provider, env, baseUrlOverride);
     if (resolved === null) return null;
     const { catalog, url } = resolved;
-    const cacheAffinity = providerCacheAffinity(provider);
-    const promptCacheBreakpoints = providerPromptCacheBreakpoints(provider, model);
+    const isCustomProvider = lookupProvider(provider) === null || configuredProviderInfo(provider, env) !== null;
+    const cacheAffinity = providerCacheAffinity(provider, catalog, isCustomProvider);
+    const promptCacheBreakpoints = providerPromptCacheBreakpoints(provider, model, catalog, isCustomProvider);
     const endpoint = catalog.adapter === "google" && url !== undefined
         ? normalizeGoogleBaseUrl(url)
         : url;
+    const resolvedShape =
+        modelShape
+        ?? resolveModel(provider, parseRoutedModelId(model).baseId)?.info.shape
+        ?? resolveModel(provider, model)?.info.shape
+        ?? catalog.shape;
     return {
-        ...modelFromAdapter(provider, model, { ...env }, catalog, url),
+        ...modelFromAdapter(provider, model, { ...env }, catalog, url, resolvedShape),
         ...(promptCacheBreakpoints === undefined ? {} : { promptCacheBreakpoints }),
         ...(cacheAffinity === undefined ? {} : { cacheAffinity }),
         endpoint,
@@ -917,11 +968,42 @@ const modelFromAdapter = (
     env: NodeJS.ProcessEnv,
     catalog: ProviderInfo,
     url: string | undefined,
+    shape?: ModelApiShape,
 ): ProviderModelAdapter => {
-    const normalizeCost = providerCostNormalizer(catalog.adapter);
+    const hasCostOverride = costOverrideFromEnv(env, provider) !== null;
+    const normalizeCost = providerCostNormalizer(catalog.adapter, { hasCostOverride });
     const attributionHeaders = catalog.adapter === "openrouter"
         ? openRouterAttributionHeaders(provider, env)
         : undefined;
+    if ((catalog.adapter === "openai" || catalog.adapter === "openai-compatible") && shape === "responses") {
+        const responsesUrl = url ?? (catalog.adapter === "openai" ? "https://api.openai.com/v1" : undefined);
+        if (responsesUrl === undefined) {
+            throw new Error(`${provider} provider: Models.dev supplies no API URL and no base URL was configured`);
+        }
+        const keyNames = configuredKeyNames(provider, env, catalog);
+        const apiKey = catalog.adapter === "openai-compatible" && keyNames.length === 0
+            ? undefined
+            : requireApiKey(provider, env, catalog);
+        return {
+            providerModel: {
+                id: model,
+                name: model,
+                api: "openai-responses",
+                provider: "openai",
+                baseUrl: responsesUrl.replace(/\/+$/, ""),
+                reasoning: true,
+                input: ["text", "image"],
+                cost: ZERO_COST,
+                contextWindow: 128_000,
+                maxTokens: 16_384,
+                ...(apiKey === undefined ? {} : { apiKey }),
+                includeTopK: false,
+            },
+            ...(normalizeCost === undefined ? {} : { normalizeCost }),
+            requestControls: { namespace: "openai", serviceTier: true, logprobs: true },
+            catalog,
+        };
+    }
     const completionsSpec = OPENAI_COMPLETIONS_ADAPTERS[catalog.adapter];
     if (completionsSpec !== undefined) {
         return {
@@ -931,7 +1013,7 @@ const modelFromAdapter = (
                 apiKey: requireApiKey(provider, env, catalog),
                 ...(attributionHeaders && Object.keys(attributionHeaders).length > 0 ? { headers: attributionHeaders } : {}),
                 includeTopK: completionsSpec.includeTopK ?? false,
-                maxTokensField: "max_tokens",
+                maxTokensField: catalog.adapter === "openai" ? "max_completion_tokens" : "max_tokens",
             }),
             ...(normalizeCost === undefined ? {} : { normalizeCost }),
             requestControls: {

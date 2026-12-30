@@ -6,7 +6,9 @@ import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isProviderAdapter } from "./project.ts";
 import type {
+    ModelApiShape,
     ModelCost,
+    ModelCostTier,
     ModelInfo,
     ModelInterleaved,
     ModelReasoningOption,
@@ -14,7 +16,7 @@ import type {
 } from "./index.ts";
 import type { SqlRiteOptions, SqlRiteSync as CatalogSqlRite } from "../SqlRite.js";
 
-const CATALOG_SCHEMA_VERSION = "2";
+const CATALOG_SCHEMA_VERSION = "3";
 
 const WRITE_SQL_DIR = fileURLToPath(new URL("./sql/write", import.meta.url));
 const READ_SQL_DIR = fileURLToPath(new URL("./sql/read", import.meta.url));
@@ -28,6 +30,7 @@ export type ProviderRow = {
     readonly adapter: string;
     readonly env: string;
     readonly api: string | null;
+    readonly shape: string | null;
 };
 
 export type ModelRow = {
@@ -51,8 +54,10 @@ export type ModelRow = {
     readonly cost_reasoning: number | null;
     readonly cost_cache_read: number | null;
     readonly cost_cache_write: number | null;
+    readonly cost_tiers: string | null;
     readonly interleaved: string | null;
     readonly canonical_model_id: string | null;
+    readonly shape: string | null;
 };
 
 export type QueryModelRow = ModelRow & {
@@ -60,6 +65,7 @@ export type QueryModelRow = ModelRow & {
     readonly provider_adapter: string;
     readonly provider_env: string;
     readonly provider_api: string | null;
+    readonly provider_shape: string | null;
 };
 
 type CatalogReadHandle = Pick<
@@ -249,15 +255,20 @@ const leafSuffixOf = (id: string): string | null => {
     return slash === -1 ? null : id.slice(slash + 1);
 };
 
+const decodeShape = (raw: string | null): ModelApiShape | undefined =>
+    raw === "responses" || raw === "completions" ? raw : undefined;
+
 export const rowToProviderInfo = (row: ProviderRow): ProviderInfo => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- env is JSON-serialized string[] checked by STRICT schema
     const env = JSON.parse(row.env) as readonly string[];
+    const shape = decodeShape(row.shape);
     return {
         id: row.id,
         name: row.name,
         adapter: row.adapter,
         env,
         ...(row.api === null ? {} : { api: row.api }),
+        ...(shape === undefined ? {} : { shape }),
     };
 };
 
@@ -288,6 +299,12 @@ export const rowToModelInfo = (row: ModelRow): ModelInfo => {
             ...(row.cost_cache_write === null ? {} : { cacheWritePer1M: row.cost_cache_write }),
         }
         : undefined;
+    const costTiers = row.cost_tiers === null
+        ? undefined
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- costTiers JSON array validated by projectCatalog
+        : JSON.parse(row.cost_tiers) as readonly ModelCostTier[];
+    const interleaved = decodeInterleaved(row.interleaved);
+    const shape = decodeShape(row.shape);
     const base = {
         name: row.name,
         contextWindow: row.context_window,
@@ -297,10 +314,12 @@ export const rowToModelInfo = (row: ModelRow): ModelInfo => {
         toolCall: row.tool_call === 1,
         ...(row.structured_output === null ? {} : { structuredOutput: row.structured_output === 1 }),
         ...(row.temperature === null ? {} : { temperature: row.temperature === 1 }),
-        ...(decodeInterleaved(row.interleaved) === undefined ? {} : { interleaved: decodeInterleaved(row.interleaved)! }),
+        ...(interleaved === undefined ? {} : { interleaved }),
         ...(row.canonical_model_id === null ? {} : { canonicalModelId: row.canonical_model_id }),
+        ...(shape === undefined ? {} : { shape }),
         modalities: { input, output },
         ...(cost === undefined ? {} : { cost }),
+        ...(costTiers === undefined ? {} : { costTiers }),
     };
     if (row.reasoning === 1) {
         const reasoningOptions = row.reasoning_options === null
@@ -338,6 +357,7 @@ export const writeCatalogDatabase = (
                 adapter: provider.adapter,
                 env: JSON.stringify(provider.env),
                 api: provider.api ?? null,
+                shape: provider.shape ?? null,
             });
         }
         for (const [providerId, models] of Object.entries(projected.catalog)) {
@@ -363,8 +383,10 @@ export const writeCatalogDatabase = (
                     cost_reasoning: info.cost?.reasoningPer1M ?? null,
                     cost_cache_read: info.cost?.cacheReadPer1M ?? null,
                     cost_cache_write: info.cost?.cacheWritePer1M ?? null,
+                    cost_tiers: info.costTiers === undefined ? null : JSON.stringify(info.costTiers),
                     interleaved: encodeInterleaved(info.interleaved),
                     canonical_model_id: info.canonicalModelId ?? null,
+                    shape: info.shape ?? null,
                 });
             }
         }

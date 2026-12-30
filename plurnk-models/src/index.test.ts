@@ -102,6 +102,17 @@ test("{§model-catalog-projection} lookupCanonicalModel and parseRoutedModelId p
     const stemmedQwen = lookupCanonicalModel("Qwen/Qwen3-VL-Plus-AWQ.gguf");
     assert.equal(stemmedQwen?.contextWindow, qwenVlm.contextWindow);
     assert.deepEqual(stemmedQwen?.modalities, qwenVlm.modalities);
+
+    const tieredEntry = Object.values(snap)
+        .flatMap((models) => Object.values(models))
+        .find((candidate) => (candidate.costTiers?.length ?? 0) > 0);
+    assert.ok(tieredEntry !== undefined, "expected catalog to project context-threshold costTiers");
+    assert.ok((tieredEntry.costTiers?.[0]?.contextOver ?? 0) > 0);
+
+    const shapedEntry = Object.values(snap)
+        .flatMap((models) => Object.values(models))
+        .find((candidate) => candidate.shape === "responses");
+    assert.ok(shapedEntry !== undefined, "expected catalog to project provider.shape === 'responses'");
 });
 
 test("{§model-catalog-projection} resolveModel: a unique provider-native suffix resolves to its catalog id", () => {

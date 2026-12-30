@@ -4,7 +4,7 @@
 import { EFFORTS, MAX_TIMER_MS, Validator, type Effort } from "@plurnk/plurnk-contracts";
 import { GuardBlockedError, isPublicUrl, matchesHostPatterns, outboundFetch, parseHostPatterns } from "@plurnk/plurnk-meta";
 import type { ModelEffort } from "@plurnk/plurnk-models";
-import { providerSetting } from "./provider-env.ts";
+import { providerEnvPrefix, providerSetting } from "./provider-env.ts";
 import InferenceAdmission from "./InferenceAdmission.ts";
 import { ProviderError } from "./providerError.ts";
 import { providerSource } from "./notices.ts";
@@ -632,23 +632,29 @@ export const PROVIDERS_KNOBS = Object.freeze([
 // scalar knobs (input, output, reasoning, cacheRead, cacheWrite). Alias-scoped like every
 // provider knob.
 const COST_OVERRIDE_KNOBS = Object.freeze([
-    ["input", "PLURNK_PROVIDERS_COST_INPUT"],
-    ["output", "PLURNK_PROVIDERS_COST_OUTPUT"],
-    ["reasoning", "PLURNK_PROVIDERS_COST_REASONING"],
-    ["cacheRead", "PLURNK_PROVIDERS_COST_CACHE_READ"],
-    ["cacheWrite", "PLURNK_PROVIDERS_COST_CACHE_WRITE"],
+    ["input", "COST_INPUT"],
+    ["output", "COST_OUTPUT"],
+    ["reasoning", "COST_REASONING"],
+    ["cacheRead", "COST_CACHE_READ"],
+    ["cacheWrite", "COST_CACHE_WRITE"],
 ] as const);
 export type CostOverride = Partial<Record<(typeof COST_OVERRIDE_KNOBS)[number][0], number>>;
 export const costOverrideFromEnv = (env: NodeJS.ProcessEnv, label: string): CostOverride | null => {
     const out: CostOverride = {};
-    for (const [key, knob] of COST_OVERRIDE_KNOBS) {
-        const raw = env[knob];
+    const prefix = providerEnvPrefix(label);
+    for (const [key, suffix] of COST_OVERRIDE_KNOBS) {
+        const routeKnob = `PLURNK_PROVIDERS_${suffix}`;
+        const providerKnob = `PLURNK_PROVIDERS_PROVIDER_${prefix}_${suffix}`;
+        const routeRaw = env[routeKnob];
+        const useRoute = routeRaw !== undefined && routeRaw.trim().length > 0;
+        const activeKnob = useRoute ? routeKnob : providerKnob;
+        const raw = useRoute ? routeRaw : env[providerKnob];
         if (raw === undefined || raw.trim().length === 0) continue;
         const trimmed = raw.trim();
         const parsed = Number(trimmed);
         if (!Number.isFinite(parsed) || parsed < 0) {
             throw new Error(
-                `${label} provider: ${knob} must be a non-negative per-1M-token USD rate; got ${JSON.stringify(raw)}`,
+                `${label} provider: ${activeKnob} must be a non-negative per-1M-token USD rate; got ${JSON.stringify(raw)}`,
             );
         }
         out[key] = parsed;

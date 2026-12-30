@@ -76,7 +76,7 @@ export type ProviderFetch = typeof globalThis.fetch;
 // Local protocol toggles; catalog transports use request-field declarations.
 export type ReasoningStyle = "none" | "think" | "template";
 
-export type NativeEffort = "minimal" | "low" | "medium" | "high" | "xhigh";
+export type NativeEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export type CacheAffinity = { readonly target: "header" | "body"; readonly name: string };
 export type CacheBreakpoints = Exclude<CacheWritePolicy, "off">;

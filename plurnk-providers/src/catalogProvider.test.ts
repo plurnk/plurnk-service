@@ -179,22 +179,32 @@ test("{§provider-effort}: catalog discovery and construction agree on native an
     assert.equal(fetch.mock.callCount(), 0);
 });
 
-test("{§provider-effort}: discovery never offers a fixed effort the installed transport rejects", () => {
+test("{§provider-effort}: discovery admits max on native adapters supporting it while excluding max on Google transports (#1863)", () => {
     const info = resolveModel("deepseek", "deepseek-v4-flash")?.info;
     assert.ok(info);
     const declared = withProviderDefaults({
         ...env,
         PLURNK_PROVIDERS_EFFORT: "adaptive",
-        PLURNK_PROVIDERS_PROVIDER_OPENAI_REASONING_EFFORTS: "medium,xhigh",
+        PLURNK_PROVIDERS_PROVIDER_GOOGLE_REASONING_EFFORTS: "medium,xhigh",
     });
-    const catalog = lookupProvider("openai");
-    assert.ok(catalog);
-    assert.deepEqual(catalogEfforts(catalog, info, declared), ["off", "adaptive", "low", "medium", "high", "xhigh"]);
+    const googleCatalog = lookupProvider("google");
+    assert.ok(googleCatalog);
+    assert.deepEqual(catalogEfforts(googleCatalog, info, declared), ["off", "adaptive", "low", "medium", "high", "xhigh"]);
     assert.throws(() => providerFromModelAdapter({
+        name: "google", model: "fixture", contextWindow: 32_768, info,
+        env: { ...declared, PLURNK_PROVIDERS_EFFORT: "max" },
+        providerModel: createProviderModel("google", "fixture", { GEMINI_API_KEY: "test-key" })!.providerModel!,
+    }), UnsupportedEffortError);
+
+    const openaiCatalog = lookupProvider("openai");
+    assert.ok(openaiCatalog);
+    assert.deepEqual(catalogEfforts(openaiCatalog, info, declared), ["off", "adaptive", "low", "high", "max"]);
+    const openaiMax = providerFromModelAdapter({
         name: "openai", model: "fixture", contextWindow: 32_768, info,
         env: { ...declared, PLURNK_PROVIDERS_EFFORT: "max" },
         providerModel: createProviderModel("openai", "fixture", { OPENAI_API_KEY: "test-key" })!.providerModel!,
-    }), UnsupportedEffortError);
+    });
+    assert.ok(openaiMax.supportedEfforts.includes("max"));
 });
 
 test("{§provider-effort} Models.dev controls Cloudflare's exact effort vocabulary", async () => {
@@ -371,7 +381,8 @@ test("{§provider-effort} native OpenAI adapter owns the request while PLURNK ow
     assert.equal(calls[0]?.body.temperature, 0.2);
     assert.equal(calls[0]?.body.top_p, 0.8);
     assert.equal(calls[0]?.body.seed, 7);
-    assert.equal(calls[0]?.body.max_tokens, 64);
+    assert.equal(calls[0]?.body.max_completion_tokens, 64);
+    assert.equal("max_tokens" in (calls[0]?.body ?? {}), false);
     assert.equal(calls[0]?.body.prompt_cache_key, "session", "the OpenAI adapter projects the documented affinity key");
 });
 
@@ -487,7 +498,7 @@ test("{§provider-effort} native graded requests use only the supported configur
         [["low", "medium", "high", "xhigh", "max"], "high", "high"],
         [["low", "medium", "xhigh"], "high", undefined],
         [["low", "medium", "high", "xhigh"], "medium", "medium"],
-        [["high", "max"], "max", undefined],
+        [["high", "max"], "max", "max"],
         [["high", "xhigh"], "", undefined],
     ] as const) {
         const provider = providerFromModelAdapter({

@@ -3,7 +3,9 @@
 // into the validated PLURNK model and provider catalogs.
 
 import type {
+    ModelApiShape,
     ModelCost,
+    ModelCostTier,
     ModelEffort,
     ModelInfo,
     ModelInterleaved,
@@ -60,6 +62,60 @@ const isModelEffort = (value: unknown): value is ModelEffort =>
 
 const isStringArray = (value: unknown): value is string[] =>
     Array.isArray(value) && value.every((item): item is string => typeof item === "string");
+
+const NON_CHAT_MODEL_TYPES: ReadonlySet<string> = new Set([
+    "decision",
+    "embedding",
+    "image",
+    "moderation",
+    "realtime",
+    "rerank",
+    "reranking",
+    "speech",
+    "stt",
+    "transcription",
+    "tts",
+    "video",
+]);
+
+const pruneShape = (value: unknown): ModelApiShape | undefined =>
+    value === "responses" || value === "completions" ? value : undefined;
+
+const pruneCostRate = (c: Record<string, unknown>): ModelCost | undefined => {
+    if (typeof c.input !== "number" || typeof c.output !== "number") return undefined;
+    return {
+        inputPer1M: c.input,
+        outputPer1M: c.output,
+        ...(typeof c.reasoning === "number" ? { reasoningPer1M: c.reasoning } : {}),
+        ...(typeof c.cache_read === "number" ? { cacheReadPer1M: c.cache_read } : {}),
+        ...(typeof c.cache_write === "number" ? { cacheWritePer1M: c.cache_write } : {}),
+    };
+};
+
+const pruneCostTiers = (c: Record<string, unknown>): readonly ModelCostTier[] | undefined => {
+    if (Array.isArray(c.tiers)) {
+        const byThreshold = new Map<number, ModelCostTier>();
+        for (const entry of c.tiers) {
+            if (!isRecord(entry) || !isRecord(entry.tier)) continue;
+            if (entry.tier.type !== "context") continue;
+            const threshold = entry.tier.size;
+            if (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold <= 0) continue;
+            const rate = pruneCostRate(entry);
+            if (rate !== undefined) {
+                byThreshold.set(threshold, { ...rate, contextOver: threshold });
+            }
+        }
+        const sorted = [...byThreshold.values()].toSorted((a, b) => a.contextOver - b.contextOver);
+        return sorted.length > 0 ? sorted : undefined;
+    }
+    if (isRecord(c.context_over_200k)) {
+        const rate = pruneCostRate(c.context_over_200k);
+        if (rate !== undefined) {
+            return [{ ...rate, contextOver: 200_000 }];
+        }
+    }
+    return undefined;
+};
 
 const isDedicatedNonChatModel = (modelId: string, name: string, family: string | undefined): boolean => {
     const tokens = `${modelId} ${name} ${family ?? ""}`;
@@ -131,6 +187,9 @@ const pruneInterleaved = (
 
 const prune = (providerId: string, modelId: string, m: unknown): ModelInfo | null => {
     if (!isRecord(m)) return null;
+    if (typeof m.type === "string" && (NON_CHAT_MODEL_TYPES.has(m.type) || m.type !== "chat")) {
+        return null;
+    }
     const limit = isRecord(m.limit) ? m.limit : undefined;
     const contextWindow = limit?.context;
     if (typeof contextWindow !== "number" || contextWindow <= 0) return null;
@@ -164,18 +223,11 @@ const prune = (providerId: string, modelId: string, m: unknown): ModelInfo | nul
     const canonicalModelId = typeof m.canonical_model_id === "string" && m.canonical_model_id.length > 0
         ? m.canonical_model_id
         : undefined;
+    const shape = isRecord(m.provider) ? pruneShape(m.provider.shape) : undefined;
 
-    let cost: ModelCost | undefined;
     const c = isRecord(m.cost) ? m.cost : undefined;
-    if (c !== undefined && typeof c.input === "number" && typeof c.output === "number") {
-        cost = {
-            inputPer1M: c.input,
-            outputPer1M: c.output,
-            ...(typeof c.reasoning === "number" ? { reasoningPer1M: c.reasoning } : {}),
-            ...(typeof c.cache_read === "number" ? { cacheReadPer1M: c.cache_read } : {}),
-            ...(typeof c.cache_write === "number" ? { cacheWritePer1M: c.cache_write } : {}),
-        };
-    }
+    const cost = c === undefined ? undefined : pruneCostRate(c);
+    const costTiers = cost !== undefined && c !== undefined ? pruneCostTiers(c) : undefined;
 
     const base = {
         name: m.name,
@@ -192,7 +244,9 @@ const prune = (providerId: string, modelId: string, m: unknown): ModelInfo | nul
         ...(temperature === undefined ? {} : { temperature }),
         ...(interleaved === undefined ? {} : { interleaved }),
         ...(canonicalModelId === undefined ? {} : { canonicalModelId }),
+        ...(shape === undefined ? {} : { shape }),
         ...(cost === undefined ? {} : { cost }),
+        ...(costTiers === undefined ? {} : { costTiers }),
     };
 
     if (m.reasoning) {
@@ -227,12 +281,14 @@ export const projectCatalog = (db: unknown): {
             throw new Error(`Models.dev provider ${id} has no display name`);
         }
         const env = isStringArray(entry.env) ? entry.env : [];
+        const providerShape = pruneShape(entry.shape);
         providers[id] = {
             id: typeof entry.id === "string" ? entry.id : id,
             name: entry.name,
             adapter,
             env,
             ...(typeof entry.api === "string" ? { api: entry.api } : {}),
+            ...(providerShape === undefined ? {} : { shape: providerShape }),
         };
         const out: Record<string, ModelInfo> = {};
         const models = isRecord(entry.models) ? entry.models : {};

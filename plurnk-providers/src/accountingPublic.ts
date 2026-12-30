@@ -6,4 +6,4 @@ export type {
     ProviderRequestAccounting,
     ProviderUsage,
 } from "./types.ts";
-export type { TokenRates } from "./usage.ts";
+export type { TokenRateTier, TokenRates } from "./usage.ts";

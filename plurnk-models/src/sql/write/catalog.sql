@@ -12,7 +12,8 @@ CREATE TABLE providers (
     name    TEXT NOT NULL,
     adapter TEXT NOT NULL,
     env     TEXT NOT NULL CHECK (json_valid(env)),
-    api     TEXT
+    api     TEXT,
+    shape   TEXT CHECK (shape IS NULL OR shape IN ('responses', 'completions'))
 ) STRICT;
 
 CREATE TABLE models (
@@ -34,10 +35,12 @@ CREATE TABLE models (
     cost_input        REAL,
     cost_output       REAL,
     cost_reasoning    REAL,
-    cost_cache_read   REAL,
-    cost_cache_write  REAL,
+    cost_cache_read    REAL,
+    cost_cache_write   REAL,
+    cost_tiers         TEXT    CHECK (cost_tiers IS NULL OR json_valid(cost_tiers)),
     interleaved        TEXT    CHECK (interleaved IS NULL OR interleaved IN ('true', 'reasoning_content', 'reasoning_details')),
     canonical_model_id TEXT,
+    shape              TEXT    CHECK (shape IS NULL OR shape IN ('responses', 'completions')),
     PRIMARY KEY (provider_id, id)
 ) STRICT;
 
@@ -61,8 +64,8 @@ ROLLBACK;
 INSERT OR REPLACE INTO meta (key, value) VALUES ($key, $value);
 
 -- PREP: catalog_put_provider
-INSERT INTO providers (id, name, adapter, env, api)
-VALUES ($id, $name, $adapter, $env, $api);
+INSERT INTO providers (id, name, adapter, env, api, shape)
+VALUES ($id, $name, $adapter, $env, $api, $shape);
 
 -- PREP: catalog_put_model
 INSERT INTO models (
@@ -86,8 +89,10 @@ INSERT INTO models (
     cost_reasoning,
     cost_cache_read,
     cost_cache_write,
+    cost_tiers,
     interleaved,
-    canonical_model_id
+    canonical_model_id,
+    shape
 ) VALUES (
     $provider_id,
     $id,
@@ -109,8 +114,10 @@ INSERT INTO models (
     $cost_reasoning,
     $cost_cache_read,
     $cost_cache_write,
+    $cost_tiers,
     $interleaved,
-    $canonical_model_id
+    $canonical_model_id,
+    $shape
 );
 
 -- EXEC: catalog_seal

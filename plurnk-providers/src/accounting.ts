@@ -108,43 +108,72 @@ const deepInfraCost: ProviderCostNormalizer = ({ usage }) => {
     };
 };
 
-const compatibleCost: ProviderCostNormalizer = (evidence) => {
+const makeCompatibleCost = (allowHeaderCost: boolean): ProviderCostNormalizer => (evidence) => {
     // {§provider-monetary-evidence} OpenAI-compatible gateways (LiteLLM, Helicone,
-    // Requesty, OpenRouter-compatible proxies) report direct USD charges in usage.cost
-    // or estimates in usage.estimated_cost; absent/null falls through to rate estimation.
+    // Requesty, OpenRouter-compatible proxies) report direct USD charges in usage.cost,
+    // estimates in usage.estimated_cost, or LiteLLM x-litellm-response-cost headers;
+    // absent/null falls through to rate estimation.
     const wire = recordOf(evidence.usage);
-    if (wire === null) return undefined;
-    if (wire.is_byok !== undefined) return openRouterCost(evidence);
-    if (wire.cost != null) {
-        if (typeof wire.cost !== "number") throw new TypeError("OpenAI-compatible usage.cost must be numeric");
-        return {
-            kind: "charged",
-            amount: { amount: decimalFromNumber(wire.cost, "OpenAI-compatible usage.cost"), currency: "USD" },
-            source: "OpenAI-compatible response usage.cost",
-        };
-    }
-    if (wire.estimated_cost != null) {
-        if (typeof wire.estimated_cost !== "number") {
-            throw new TypeError("OpenAI-compatible usage.estimated_cost must be numeric");
+    if (wire !== null) {
+        if (wire.is_byok !== undefined) return openRouterCost(evidence);
+        if (wire.cost != null) {
+            if (typeof wire.cost !== "number") throw new TypeError("OpenAI-compatible usage.cost must be numeric");
+            return {
+                kind: "charged",
+                amount: { amount: decimalFromNumber(wire.cost, "OpenAI-compatible usage.cost"), currency: "USD" },
+                source: "OpenAI-compatible response usage.cost",
+            };
         }
-        return {
-            kind: "estimated",
-            amount: { amount: decimalFromNumber(wire.estimated_cost, "OpenAI-compatible usage.estimated_cost"), currency: "USD" },
-            source: "OpenAI-compatible response usage.estimated_cost",
-        };
+        if (wire.estimated_cost != null) {
+            if (typeof wire.estimated_cost !== "number") {
+                throw new TypeError("OpenAI-compatible usage.estimated_cost must be numeric");
+            }
+            return {
+                kind: "estimated",
+                amount: { amount: decimalFromNumber(wire.estimated_cost, "OpenAI-compatible usage.estimated_cost"), currency: "USD" },
+                source: "OpenAI-compatible response usage.estimated_cost",
+            };
+        }
+    }
+    if (allowHeaderCost && evidence.response.headers !== undefined) {
+        let rawHeader: string | undefined;
+        for (const [key, val] of Object.entries(evidence.response.headers)) {
+            if (key.toLowerCase() === "x-litellm-response-cost") {
+                rawHeader = val;
+                break;
+            }
+        }
+        const trimmed = rawHeader?.trim();
+        if (trimmed !== undefined && trimmed.length > 0) {
+            const parsed = Number(trimmed);
+            if (Number.isFinite(parsed) && parsed >= 0) {
+                return {
+                    kind: "charged",
+                    amount: {
+                        amount: decimalFromNumber(parsed, "LiteLLM x-litellm-response-cost"),
+                        currency: "USD",
+                    },
+                    source: "LiteLLM response x-litellm-response-cost header",
+                };
+            }
+        }
     }
     return undefined;
 };
 
+const compatibleCost: ProviderCostNormalizer = makeCompatibleCost(true);
+const compatibleBodyOnlyCost: ProviderCostNormalizer = makeCompatibleCost(false);
+
 export const providerCostNormalizer = (
     adapter: string,
+    options?: { readonly hasCostOverride?: boolean },
 ): ProviderCostNormalizer | undefined => {
     switch (adapter) {
         case "deepinfra": return deepInfraCost;
         case "openrouter": return openRouterCost;
         case "llama-server":
         case "openai-compatible":
-            return compatibleCost;
+            return options?.hasCostOverride === true ? compatibleBodyOnlyCost : compatibleCost;
         default: return undefined;
     }
 };

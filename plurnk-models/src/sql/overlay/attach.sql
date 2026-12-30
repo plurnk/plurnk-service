@@ -9,9 +9,9 @@ CREATE TEMP VIEW meta AS
 SELECT key, value FROM primary_cat.meta;
 
 CREATE TEMP VIEW providers AS
-SELECT id, name, adapter, env, api FROM primary_cat.providers
+SELECT id, name, adapter, env, api, shape FROM primary_cat.providers
 UNION ALL
-SELECT s.id, s.name, s.adapter, s.env, s.api
+SELECT s.id, s.name, s.adapter, s.env, s.api, s.shape
 FROM secondary_cat.providers s
 WHERE NOT EXISTS (
     SELECT 1 FROM primary_cat.providers p WHERE p.id = s.id
