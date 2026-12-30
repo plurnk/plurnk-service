@@ -64,3 +64,21 @@ test("{§configuration-repair-path}: invalid server disposition is diagnosed wit
         return true;
     });
 });
+
+test("{§proposal-disposition} {§session-scheme}: child proposal_policy inheritance preserves explicit session/loop policies and clamps to caller authority ceiling", () => {
+    process.env.PLURNK_SERVICE_PROPOSALS = "review";
+    for (const [input, expected] of [
+        [{}, null],
+        [{ parentSessionPolicy: "accept" as const }, "accept"],
+        [{ parentSessionPolicy: "reject" as const }, "reject"],
+        [{ sourceLoopPolicy: "accept" as const }, "accept"],
+        [{ parentSessionPolicy: "accept" as const, sourceLoopPolicy: "review" as const }, "review"],
+        [{ parentSessionPolicy: "accept" as const, sourceLoopPolicy: "reject" as const }, "reject"],
+        [{ workspacePolicy: "reject" as const, parentSessionPolicy: "accept" as const }, "accept"],
+        [{ workspacePolicy: "reject" as const, parentSessionPolicy: null, donorSessionPolicy: "accept" as const }, "reject"],
+        [{ workspacePolicy: "review" as const, parentSessionPolicy: "review" as const, donorSessionPolicy: "accept" as const }, "review"],
+        [{ workspacePolicy: "accept" as const, parentSessionPolicy: "accept" as const, donorSessionPolicy: "review" as const }, "review"],
+    ] as const) {
+        assert.equal(ProposalPolicies.resolveChildProposalPolicy(input), expected, JSON.stringify(input));
+    }
+});

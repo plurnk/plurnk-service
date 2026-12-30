@@ -1,6 +1,7 @@
 // WORK and FORK dispatch: the session creation and control statements, split out of Dispatcher.
 import {
     EFFORTS,
+    PROPOSAL_POLICIES,
     SESSION_VISIBILITIES,
     Validator,
     intersectSessionCapabilityScopes,
@@ -10,12 +11,14 @@ import {
     type Effort,
     type ForkStatement,
     type JsonSchema,
+    type ProposalPolicy,
     type SessionCapabilityScope,
     type SessionVisibility,
     type WorkStatement,
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import type { Db } from "../sql/Db.ts";
+import ProposalPolicies from "./ProposalPolicies.ts";
 import SessionCapabilities from "./SessionCapabilities.ts";
 import SessionName, { SessionNameError, SessionNameConflictError } from "./SessionName.ts";
 import SessionControlAddress from "./SessionControlAddress.ts";
@@ -396,12 +399,35 @@ export default class SessionControlHandler {
             parentSessionId?: number;
             owner?: string;
             persona?: string;
+            proposalPolicy?: ProposalPolicy | null;
             capabilityScope?: SessionCapabilityScope;
             visibility?: SessionVisibility;
         }) => name === undefined
             ? SessionName.claimAuto(this.#db, options)
             : SessionName.claimNamed(this.#db, name, options);
         if (ctx.client === undefined) {
+            const policyRow = await this.#db.session_spawn_proposal_policy.get<{
+                session_proposal_policy: ProposalPolicy | null;
+                loop_proposal_policy: ProposalPolicy | null;
+                workspace_proposal_policy: string | null;
+            }>({
+                session_id: ctx.sessionId,
+                loop_id: ctx.loopId,
+            });
+            const workspacePolicy =
+                PROPOSAL_POLICIES.find((candidate) => candidate === policyRow?.workspace_proposal_policy) ?? null;
+            const donorRow =
+                statement.op === "fork" && donorSessionId !== undefined && donorSessionId !== ctx.sessionId
+                    ? await this.#db.session_capability_by_id.get<{ proposal_policy: ProposalPolicy | null }>({
+                          id: donorSessionId,
+                      })
+                    : undefined;
+            const childProposalPolicy = ProposalPolicies.resolveChildProposalPolicy({
+                workspacePolicy,
+                parentSessionPolicy: policyRow?.session_proposal_policy ?? null,
+                sourceLoopPolicy: policyRow?.loop_proposal_policy ?? null,
+                ...(donorRow === undefined ? {} : { donorSessionPolicy: donorRow.proposal_policy }),
+            });
             if (statement.op === "fork") {
                 return {
                     id: await Fork.fork(
@@ -411,6 +437,7 @@ export default class SessionControlHandler {
                         persona,
                         {
                             ...(donorSessionId === undefined ? {} : { sourceSessionId: donorSessionId }),
+                            proposalPolicy: childProposalPolicy,
                             capabilityScope: childScope,
                             ...(matchedPersona?.visibility === undefined ? {} : { visibility: matchedPersona.visibility }),
                         },
@@ -423,6 +450,7 @@ export default class SessionControlHandler {
             return claim({
                 workspaceId: ctx.workspaceId,
                 parentSessionId: ctx.sessionId,
+                proposalPolicy: childProposalPolicy,
                 capabilityScope: childScope,
                 visibility,
                 ...(persona === undefined ? {} : { persona }),

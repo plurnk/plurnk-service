@@ -17,7 +17,8 @@ import { Digest, Share } from "@plurnk/plurnk-digest";
 import { insertLoop, insertSession, insertWorkspace, openMigrated, seedEntryWithChannel, insertPacketTurn } from "./_db.ts";
 import { digestStems } from "./_packet.ts";
 import { mcpMockTurn } from "./_mock.ts";
-import { copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { type KillStatement } from "@plurnk/plurnk-contracts";
 import { urlPath } from "./_dsl.ts";
@@ -646,7 +647,7 @@ test("{§share}: workspace.share writes the workspace's share from the daemon's 
     const ws = await connect({ daemon });
     t.after(() => ws.close());
     await rpcCall(ws, 1, "workspace.create", { name: "not-shared" });
-    await rpcCall(ws, 2, "workspace.create", { name: "shared-here" }); // creation attaches the connection
+    const createdShared = (await rpcCall(ws, 2, "workspace.create", { name: "shared-here" })).result as { id: number }; // creation attaches the connection
     const folder = join(root, "share_this_session_here");
     const shared = (await rpcCall(ws, 4, "workspace.share", { folder })).result as { folder: string };
     assert.deepEqual(shared, { folder });
@@ -657,6 +658,26 @@ test("{§share}: workspace.share writes the workspace's share from the daemon's 
     const problem = (refused.result as { status: number; problem: { detail: string } });
     assert.equal(problem.status, 400);
     assert.equal(problem.problem.detail, "workspace.share requires an absolute folder.");
+
+    const tarPath = join(root, "share-export.tar.gz");
+    const sharedTar = (await rpcCall(ws, 6, "workspace.share", { folder: tarPath, format: "digest" })).result as { folder: string };
+    assert.deepEqual(sharedTar, { folder: tarPath });
+    const extractedTar = join(root, "share-export-extracted");
+    await extractTarGzStream(Readable.toWeb(createReadStream(tarPath)) as ReadableStream<Uint8Array>, extractedTar);
+    assert.ok(existsSync(join(extractedTar, "digest.json")));
+
+    const atifPath = join(root, "share-export.json");
+    const emptyAtif = (await rpcCall(ws, 7, "workspace.share", { folder: atifPath, format: "atif" })).result as { status: number };
+    assert.equal(emptyAtif.status, 404);
+    await daemon.createSession({ workspaceId: createdShared.id, name: "main", owner: "_plurnk" });
+    const sharedAtif = (await rpcCall(ws, 8, "workspace.share", { folder: atifPath, format: "atif" })).result as { folder: string };
+    assert.deepEqual(sharedAtif, { folder: atifPath });
+    assert.equal((JSON.parse(readFileSync(atifPath, "utf8")) as { schema_version: string }).schema_version, "ATIF-v1.7");
+
+    const sqlitePath = join(root, "share-export.db");
+    const sharedSqlite = (await rpcCall(ws, 9, "workspace.share", { folder: sqlitePath, format: "sqlite" })).result as { folder: string };
+    assert.deepEqual(sharedSqlite, { folder: sqlitePath });
+    assert.ok(existsSync(sqlitePath));
 });
 
 test("{§share} {§http-host} {§storage-quota}: GET /share streams sqlite and digest-tar exports (even under 507 quota), enforces auth and query invariants, and workspace.share enforces confinement and 507 admission", { timeout: 30_000 }, async (t) => {

@@ -373,8 +373,13 @@ export interface ApplicationPort extends HttpHost {
     }): Promise<ApplicationGauge>;
     // {§methods-workspace-create} — an omitted sessionId lists every model session's client-addressed seeds.
     listPrompts(workspaceId: number, limit?: number, sessionId?: number): Promise<string[]>;
-    // {§share} — the workspace's share, from a consistent copy of the daemon's database, into an absolute folder.
-    shareWorkspace(args: { readonly workspaceId: number; readonly folder: string }): Promise<{ readonly folder: string }>;
+    // {§share} — the workspace's share, from a consistent copy of the daemon's database, into an absolute folder or export path.
+    shareWorkspace(args: {
+        readonly workspaceId: number;
+        readonly folder: string;
+        readonly format?: ShareExportFormat;
+        readonly defaultFolder?: boolean;
+    }): Promise<{ readonly folder: string }>;
     renameWorkspace(workspaceId: number, name: string): Promise<{ readonly id: number; readonly name: string }>;
     /** {§methods-workspace-create} Archive or unarchive a workspace; an archive is refused while it holds live work. */
     setWorkspaceArchived(args: { readonly workspaceId: number; readonly archived: boolean }): Promise<ApplicationWorkspaceArchiving>;

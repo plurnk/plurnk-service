@@ -1,7 +1,7 @@
 -- Session capability scope & stream attribution lookups. SPEC {§session-capability-scope}.
 
 -- PREP: session_capability_by_id
-SELECT id, workspace_id, name, origin, provider_identity, capability_scope
+SELECT id, workspace_id, name, origin, provider_identity, capability_scope, proposal_policy
 FROM sessions
 WHERE id = $id;
 

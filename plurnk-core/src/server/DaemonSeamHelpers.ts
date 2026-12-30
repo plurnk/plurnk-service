@@ -1,9 +1,10 @@
 // {§module-seam-slices} {§provider-request-authority} {§share}
 // Daemon seam collaborators: committed log/reply broadcast, provider metadata collection, workspace paths, and session policy broadcast.
-import { createReadStream } from "node:fs";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { Worker } from "node:worker_threads";
 import {
     addressOf,
@@ -307,16 +308,44 @@ const sanitizeFilenameSlug = (raw: string): string => {
 const shareTimestampSlug = (now = new Date()): string =>
     now.toISOString().replace(/[-:]/gu, "").replace(/\.\d+Z$/u, "Z");
 
+const isExistingDirectory = async (candidate: string): Promise<boolean> => {
+    try {
+        return (await stat(candidate)).isDirectory();
+    } catch {
+        return false;
+    }
+};
+
+const pathExists = async (candidate: string): Promise<boolean> => {
+    try {
+        await stat(candidate);
+        return true;
+    } catch {
+        return false;
+    }
+};
+
 export const shareDaemonWorkspace = async (
     deps: {
         readonly db: Db;
         readonly dbPath: string | undefined;
+        readonly hostPaths: HostPaths;
         readonly storageAccounting: StorageAccounting;
+        readonly serviceVersion?: string;
     },
-    { workspaceId, folder }: { readonly workspaceId: number; readonly folder: string },
+    {
+        workspaceId,
+        folder,
+        format,
+        defaultFolder,
+    }: {
+        readonly workspaceId: number;
+        readonly folder: string;
+        readonly format?: ShareExportFormat;
+        readonly defaultFolder?: boolean;
+    },
 ): Promise<{ readonly folder: string }> => {
     const checkedWorkspaceId = ClientInput.assertId("workspace.share", "workspaceId", workspaceId);
-    const checkedFolder = ClientInput.assertShareFolder("workspace.share", folder);
     if (deps.dbPath === undefined) throw new Error("this daemon was started without its database path");
 
     let policy: ParsedProjectRootPolicy;
@@ -346,6 +375,35 @@ export const shareDaemonWorkspace = async (
             ),
         );
     }
+
+    const workspaceRow = await deps.db.envelope_get_workspace.get<{ name: string; project_root: string | null }>({
+        id: checkedWorkspaceId,
+    });
+    let checkedFolder: string;
+    if (defaultFolder === true) {
+        const baseShare =
+            policy.mode === "confined"
+                ? join(
+                      workspaceRow?.project_root !== null
+                          && workspaceRow?.project_root !== undefined
+                          && (await ProjectRootPolicy.isWithinDirectory(policy.base, workspaceRow.project_root))
+                          ? workspaceRow.project_root
+                          : policy.base,
+                      `share-${shareTimestampSlug()}`,
+                  )
+                : deps.hostPaths.shareFolder();
+        checkedFolder =
+            format === "sqlite"
+                ? `${baseShare}.db`
+                : format === "digest-tar"
+                  ? `${baseShare}.tar.gz`
+                  : format === "atif"
+                    ? `${baseShare}.json`
+                    : baseShare;
+    } else {
+        checkedFolder = ClientInput.assertShareFolder("workspace.share", folder);
+    }
+
     if (policy.mode === "confined" && !(await ProjectRootPolicy.isWithinDirectory(policy.base, checkedFolder))) {
         throw new OperationFailureError(
             Results.failure(
@@ -368,10 +426,72 @@ export const shareDaemonWorkspace = async (
         operation: "workspace.share",
     });
 
-    const [{ Share }, { default: EvidenceReader }] = await Promise.all([
+    if (format === "sqlite" || format === "digest-tar") {
+        const exported = await openDaemonShareExport(deps.dbPath, {
+            format,
+            ...(format === "sqlite"
+                ? {}
+                : {
+                      workspaceId: checkedWorkspaceId,
+                      ...(workspaceRow?.name === undefined ? {} : { workspaceName: workspaceRow.name }),
+                  }),
+            ...(deps.serviceVersion === undefined ? {} : { serviceVersion: deps.serviceVersion }),
+        });
+        try {
+            const targetPath = (await isExistingDirectory(checkedFolder))
+                ? join(checkedFolder, exported.filename)
+                : checkedFolder;
+            if (await pathExists(targetPath)) {
+                throw new OperationFailureError(
+                    Results.failure(
+                        "daemon:share",
+                        "share-exists",
+                        409,
+                        `Share destination '${targetPath}' already exists.`,
+                        {},
+                        { folder: targetPath, retryable: false },
+                    ),
+                );
+            }
+            await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 });
+            await pipeline(exported.openStream(), createWriteStream(targetPath, { flags: "wx", mode: 0o600 }));
+            return { folder: targetPath };
+        } finally {
+            await exported.close();
+        }
+    }
+
+    const [{ AtifSelectionError, Share }, { default: EvidenceReader }] = await Promise.all([
         import("@plurnk/plurnk-digest"),
         import("@plurnk/plurnk-service/evidence"),
     ]);
+    if (format === "atif") {
+        try {
+            const shared = Share.atif({
+                openEvidence: EvidenceReader.open,
+                dbPath: deps.dbPath,
+                dest: checkedFolder,
+                workspaceId: checkedWorkspaceId,
+                ...(deps.serviceVersion === undefined ? {} : { agentVersion: deps.serviceVersion }),
+            });
+            return { folder: shared.path };
+        } catch (cause) {
+            if (cause instanceof AtifSelectionError) {
+                throw new OperationFailureError(
+                    Results.failure(
+                        "daemon:share",
+                        cause.code,
+                        cause.status,
+                        cause.message,
+                        {},
+                        { retryable: false },
+                    ),
+                    { cause },
+                );
+            }
+            throw cause;
+        }
+    }
     return await Share.write({
         openEvidence: EvidenceReader.open,
         dbPath: deps.dbPath,

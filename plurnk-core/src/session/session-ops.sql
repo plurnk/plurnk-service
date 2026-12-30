@@ -33,3 +33,11 @@ FROM sessions WHERE id = $id;
 -- PREP: session_live_obligations
 -- {§loop-completion}: the session's open streams and live children, as one row.
 SELECT streams, sessions FROM session_obligations WHERE session_id = $session_id;
+
+-- PREP: session_spawn_proposal_policy
+SELECT s.proposal_policy AS session_proposal_policy,
+       l.proposal_policy AS loop_proposal_policy,
+       (SELECT wc.value FROM workspace_config wc WHERE wc.workspace_id = s.workspace_id AND wc.key = 'PLURNK_SERVICE_PROPOSALS') AS workspace_proposal_policy
+FROM sessions s
+LEFT JOIN loops l ON l.id = $loop_id AND l.session_id = s.id
+WHERE s.id = $session_id;

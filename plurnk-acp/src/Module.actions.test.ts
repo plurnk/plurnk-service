@@ -597,6 +597,42 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 await waitFor(() => updates.some((u) => u.sessionUpdate === "state_update" && u.state === "idle"));
                 assert.ok(updates.some((u) => u.sessionUpdate === "state_update" && u.state === "idle"));
 
+                // /share slash command optional [dest] and [--format sqlite|digest-tar|digest|atif] parity (#1858)
+                const shareCalls: Array<Record<string, unknown>> = [];
+                const origShareWorkspace = h.port.shareWorkspace.bind(h.port);
+                h.port.shareWorkspace = async (req) => {
+                    shareCalls.push({ ...req });
+                    return { folder: req.folder || "/tmp/default-share" };
+                };
+                try {
+                    for (const [slashText, expectedCall] of [
+                        ["/share", { workspaceId: 1, folder: "", defaultFolder: true }],
+                        ["/share /tmp/custom-share", { workspaceId: 1, folder: "/tmp/custom-share" }],
+                        ["/share --format digest", { workspaceId: 1, folder: "", defaultFolder: true, format: "digest-tar" }],
+                        ["/share /tmp/trace.json --format=atif", { workspaceId: 1, folder: "/tmp/trace.json", format: "atif" }],
+                        ["/share --format sqlite /tmp/snap.db", { workspaceId: 1, folder: "/tmp/snap.db", format: "sqlite" }],
+                    ] as const) {
+                        await ctx.request(methods.agent.session.prompt, {
+                            sessionId: "1#session1",
+                            prompt: [{ type: "text", text: slashText }],
+                        });
+                        assert.deepEqual(shareCalls.at(-1), expectedCall, slashText);
+                    }
+                    for (const badShare of ["/share --format bogus", "/share --bogus", "/share /tmp/a /tmp/b"]) {
+                        await assert.rejects(
+                            () =>
+                                ctx.request(methods.agent.session.prompt, {
+                                    sessionId: "1#session1",
+                                    prompt: [{ type: "text", text: badShare }],
+                                }),
+                            (err: { code?: number }) => err.code === -32602,
+                            badShare,
+                        );
+                    }
+                } finally {
+                    h.port.shareWorkspace = origShareWorkspace;
+                }
+
                 // Pre-loop refusal in seam.runLoop must broadcast a terminal state_update: idle (stopReason: refusal) after running
                 updates.length = 0;
                 const origRunLoop = h.port.runLoop.bind(h.port);

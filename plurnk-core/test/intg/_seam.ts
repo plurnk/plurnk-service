@@ -227,7 +227,16 @@ export default class SeamSocket {
                 const sid = ((p.workspaceId ?? p.id) as number | undefined) ?? this.#attached().workspaceId;
                 return { prompts: await daemon.listPrompts(sid, p.limit as number | undefined, p.sessionId as number | undefined) };
             }
-            case "workspace.share": return daemon.shareWorkspace({ workspaceId: this.#attached().workspaceId, folder: p.folder as string });
+            case "workspace.share": {
+                const rawFormat = typeof p.format === "string" ? p.format : undefined;
+                const format = rawFormat === "digest" ? "digest-tar" : rawFormat as "sqlite" | "digest-tar" | "atif" | undefined;
+                return daemon.shareWorkspace({
+                    workspaceId: this.#attached().workspaceId,
+                    folder: typeof p.folder === "string" ? p.folder : "",
+                    ...(p.folder === undefined ? { defaultFolder: true } : {}),
+                    ...(format !== undefined ? { format } : {}),
+                });
+            }
             case "providers.list": return daemon.listProviders();
             case "op.dispatch": return this.#operate(p.statement as PlurnkStatement);
             case "op.edit": case "op.send": case "op.read": case "op.find":

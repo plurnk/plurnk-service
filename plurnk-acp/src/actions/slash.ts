@@ -73,10 +73,6 @@ export const runSlashCommand = async (
             throw toRequestError(err);
         }
     }
-    if (cmd === "share") {
-        const res = await invoke({ ...envelope, kind: "workspace.share", params: { folder: rest } });
-        return typeof res === "string" ? res : JSON.stringify(res);
-    }
     if (cmd === "update") {
         const res = await invoke({ ...envelope, kind: "service.update", params: {} });
         if (isRecord(res) && isRecord(res.catalog) && isRecord(res.service)) {
@@ -130,6 +126,45 @@ export const runSlashCommand = async (
             });
         throw new RequestError(-32602, problem.detail, { ...problem, problem });
     };
+    if (cmd === "share") {
+        const shareUsage = "Usage: /share [<dest>] [--format sqlite|digest-tar|digest|atif]";
+        let dest: string | undefined;
+        let format: "sqlite" | "digest-tar" | "atif" | undefined;
+        for (let i = 0; i < tokens.length; i += 1) {
+            const tok = tokens[i];
+            if (tok === undefined) continue;
+            if (tok === "--format" || tok.startsWith("--format=")) {
+                if (format !== undefined) {
+                    return rethrowSlashUsage(new Error(shareUsage));
+                }
+                const rawVal = tok === "--format" ? tokens[++i] : tok.slice("--format=".length);
+                const normalized = rawVal?.trim().toLowerCase();
+                if (normalized === "sqlite") {
+                    format = "sqlite";
+                } else if (normalized === "digest" || normalized === "digest-tar") {
+                    format = "digest-tar";
+                } else if (normalized === "atif") {
+                    format = "atif";
+                } else {
+                    return rethrowSlashUsage(new Error(shareUsage));
+                }
+                continue;
+            }
+            if (tok.startsWith("-")) {
+                return rethrowSlashUsage(new Error(shareUsage));
+            }
+            if (dest !== undefined) {
+                return rethrowSlashUsage(new Error(shareUsage));
+            }
+            dest = tok;
+        }
+        const shareParams: Record<string, unknown> = {
+            ...(dest !== undefined ? { folder: dest } : {}),
+            ...(format !== undefined ? { format } : {}),
+        };
+        const res = await invoke({ ...envelope, kind: "workspace.share", params: shareParams });
+        return typeof res === "string" ? res : JSON.stringify(res);
+    }
     if (cmd === "actors") {
         const firstTok = tokens[0]?.toLowerCase();
         if (firstTok === "help" || firstTok === "--help" || firstTok === "-h") {

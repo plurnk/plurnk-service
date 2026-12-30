@@ -30,7 +30,10 @@ SELECT MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FRO
        CASE WHEN $persona IS NOT NULL THEN $persona
             WHEN $fork_snapshot = 1 THEN (SELECT persona FROM sessions WHERE id = COALESCE($fork_source_session_id, $parent_session_id))
             ELSE NULL END,
-       CASE WHEN $fork_snapshot = 1 THEN (SELECT proposal_policy FROM sessions WHERE id = COALESCE($fork_source_session_id, $parent_session_id)) END,
+       CASE WHEN $has_proposal_policy = 1 THEN $proposal_policy
+            WHEN $fork_snapshot = 1 THEN (SELECT proposal_policy FROM sessions WHERE id = COALESCE($fork_source_session_id, $parent_session_id))
+            WHEN $parent_session_id IS NOT NULL THEN (SELECT proposal_policy FROM sessions WHERE id = $parent_session_id)
+            ELSE NULL END,
        CASE WHEN $has_capability_scope = 1 THEN $capability_scope
             WHEN $parent_session_id IS NOT NULL THEN (SELECT capability_scope FROM sessions WHERE id = $parent_session_id)
             ELSE NULL END,

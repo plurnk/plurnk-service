@@ -7,10 +7,12 @@ import { existsSync, mkdirSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isIPv6 } from "node:net";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import SqlRite from "@possumtech/sqlrite";
-import { errnoCode } from "@plurnk/plurnk-contracts";
+import { errnoCode, isRecord } from "@plurnk/plurnk-contracts";
+import type { loadCatalogCache as LoadCatalogCacheFn } from "@plurnk/plurnk-models";
+import type * as ProvidersModule from "@plurnk/plurnk-providers";
 import type { Db } from "./sql/Db.ts";
 import { sqlFunctionPaths } from "./sql/sql-functions.ts";
 import { sqliteSynchronous, sqliteWorker } from "./sql/sqlite-synchronous.ts";
@@ -21,31 +23,16 @@ import EnvDefaults from "./config/env-defaults.ts";
 import EnvCatalog from "./config/env-catalog.ts";
 import HostPaths from "./config/HostPaths.ts";
 import OperatorConfig from "./config/OperatorConfig.ts";
-import OperatorEnvCascade, { type CascadeReloadResult, type CliFlagOverride, type ServiceConfigOverride } from "./config/OperatorEnvCascade.ts";
+import type OperatorEnvCascade from "./config/OperatorEnvCascade.ts";
+import type { CascadeReloadResult, CliFlagOverride, ServiceConfigOverride } from "./config/OperatorEnvCascade.ts";
 import Meta, { ConfigurationError } from "@plurnk/plurnk-meta";
-import { candidatesOfSpec, formatModelReadinessCauses, parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute, routeReadiness } from "@plurnk/plurnk-providers";
 import type { ProviderSpec } from "@plurnk/plurnk-providers";
 import ConfigurationDiagnostics from "./server/ConfigurationDiagnostics.ts";
 import { workspacePaths } from "./config/AgentRoots.ts";
 import { formatBuildInfo, getBuildInfo } from "./build-info.ts";
 import ServiceTeardown from "./server/ServiceTeardown.ts";
-import { loadCatalogCache } from "@plurnk/plurnk-models";
-import ServiceUpdater from "./server/ServiceUpdater.ts";
-import {
-    loadPersistedServiceEntriesSync,
-    resolveEffectiveEntries,
-    runBackupCli,
-    runConfigCheck,
-    runConfigEdit,
-    runConfigSet,
-    runConfigStatus,
-    runConfigUnset,
-    runHostCacheCli,
-    runRequiemCli,
-    runShareCli,
-    runUsageCli,
-    type ResolvedCliConfigEntry,
-} from "./server/ServiceCliCommands.ts";
+import type * as CliCommandsModule from "./server/ServiceCliCommands.ts";
+import type { ResolvedCliConfigEntry } from "./server/ServiceCliCommands.ts";
 import {
     detectCredentialDrift,
     fileMtimeMs,
@@ -103,6 +90,9 @@ const RELOADABLE_DIAGNOSTIC_OWNERS = new Set([
     "provider-credentials",
 ]);
 
+const isProvidersModule = (mod: unknown): mod is typeof ProvidersModule =>
+    isRecord(mod) && typeof mod.routeReadiness === "function";
+
 // The `plurnk-service` executable: launches the daemon (start) or applies the schema baseline.
 // Not the user-facing client — that is the separate `plurnk` project.
 export default class Service {
@@ -116,6 +106,49 @@ export default class Service {
     static #defaultsMap = new Map<string, { value: string; owner: string }>();
     static #declares: (key: string) => boolean = () => false;
     static #socketActivation: { readonly fd: number | null; readonly error: unknown } = { fd: null, error: null };
+    static #localRequire = createRequire(import.meta.url);
+    static #providersModule: typeof ProvidersModule | null = null;
+    static #cliCommandsModule: typeof CliCommandsModule | null = null;
+
+    static #providers(): typeof ProvidersModule {
+        if (Service.#providersModule === null) {
+            const loaded: unknown = Service.#localRequire("@plurnk/plurnk-providers");
+            if (!isProvidersModule(loaded)) {
+                throw new Error("Failed to load @plurnk/plurnk-providers.");
+            }
+            Service.#providersModule = loaded;
+        }
+        return Service.#providersModule;
+    }
+
+    static async #loadCliDependencies(): Promise<{
+        readonly OperatorEnvCascade: typeof OperatorEnvCascade;
+        readonly providers: typeof ProvidersModule;
+        readonly cliCommands: typeof CliCommandsModule;
+        readonly loadCatalogCache: typeof LoadCatalogCacheFn;
+    }> {
+        const [{ default: OperatorEnvCascadeClass }, providers, cliCommands, models] = await Promise.all([
+            import("./config/OperatorEnvCascade.ts"),
+            import("@plurnk/plurnk-providers"),
+            import("./server/ServiceCliCommands.ts"),
+            import("@plurnk/plurnk-models"),
+        ]);
+        Service.#providersModule = providers;
+        Service.#cliCommandsModule = cliCommands;
+        return {
+            OperatorEnvCascade: OperatorEnvCascadeClass,
+            providers,
+            cliCommands,
+            loadCatalogCache: models.loadCatalogCache,
+        };
+    }
+
+    static #cliCommands(): typeof CliCommandsModule {
+        if (Service.#cliCommandsModule === null) {
+            throw new Error("Service CLI commands module was not loaded.");
+        }
+        return Service.#cliCommandsModule;
+    }
 
     // The node_modules holding the service's extension deps (exec/scheme/mimetype), resolved
     // from this file's REAL location by the shared membership walk. Falls back to CWD.
@@ -132,11 +165,25 @@ export default class Service {
     // flags here; main traverses them in reverse so loadEnvFile's set-if-unset behavior gives
     // both forms the same later-file-wins ordering ({§operator-config-precedence}).
     static #envFileArgs(): Array<{ path: string; required: boolean }> {
-        return process.argv.flatMap((a): Array<{ path: string; required: boolean }> => {
-            if (a.startsWith("--env-file-if-exists=")) return [{ path: a.slice(a.indexOf("=") + 1), required: false }];
-            if (a.startsWith("--env-file=")) return [{ path: a.slice(a.indexOf("=") + 1), required: true }];
-            return [];
-        });
+        const out: Array<{ path: string; required: boolean }> = [];
+        const argv = process.argv.slice(2);
+        for (let i = 0; i < argv.length; i += 1) {
+            const a = argv[i] ?? "";
+            if (a === "--") break;
+            const next = argv[i + 1];
+            if (a.startsWith("--env-file-if-exists=")) {
+                out.push({ path: a.slice(a.indexOf("=") + 1), required: false });
+            } else if (a === "--env-file-if-exists" && next !== undefined) {
+                out.push({ path: next, required: false });
+                i += 1;
+            } else if (a.startsWith("--env-file=")) {
+                out.push({ path: a.slice(a.indexOf("=") + 1), required: true });
+            } else if (a === "--env-file" && next !== undefined) {
+                out.push({ path: next, required: true });
+                i += 1;
+            }
+        }
+        return out;
     }
 
     static #configFileArg(): string | null {
@@ -172,6 +219,7 @@ export default class Service {
         env: NodeJS.ProcessEnv = process.env,
         key: "PLURNK_MODEL" | "PLURNK_MODEL_CHILD" = "PLURNK_MODEL",
     ): void {
+        const { candidatesOfSpec, formatModelReadinessCauses, routeReadiness } = Service.#providers();
         for (const candidate of candidatesOfSpec(route)) {
             let readiness;
             try {
@@ -196,9 +244,10 @@ export default class Service {
     }
 
     static #modelConfiguration(): {
-        readonly aliases: ReturnType<typeof parseAliasesFromEnv>;
-        readonly active: ReturnType<typeof resolveActiveRoute>;
+        readonly aliases: ReturnType<(typeof ProvidersModule)["parseAliasesFromEnv"]>;
+        readonly active: ReturnType<(typeof ProvidersModule)["resolveActiveRoute"]>;
     } {
+        const { parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute } = Service.#providers();
         const aliases = parseAliasesFromEnv(process.env);
         const active = resolveActiveRoute(process.env);
         const child = resolveChildRoute(process.env);
@@ -295,6 +344,7 @@ export default class Service {
             Service.#die(78, "PLURNK_SERVICE_SQLITE_WORKER=0 cannot be combined with PLURNK_SERVICE_SQLITE_READERS > 0.");
         }
         mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+        const { default: SqlRite } = await import("@possumtech/sqlrite");
         const lock = exclusive ? await DaemonLock.acquire(dbPath) : null;
         try {
             const db = await SqlRite.open({
@@ -362,6 +412,7 @@ export default class Service {
         for (const shadow of result.serviceShadows) {
             configuration.serviceShadow(shadow.key, shadow.hostSource, shadow.message);
         }
+        const { parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute } = Service.#providers();
         configuration.captureSync("model-aliases", () => parseAliasesFromEnv());
         const route = configuration.captureSync("model", () => resolveActiveRoute());
         const childRoute = configuration.captureSync("model-child", () => resolveChildRoute());
@@ -378,7 +429,7 @@ export default class Service {
     }
 
     static #loadPersistedServiceEntriesSync(dbPath: string): Map<string, ServiceConfigOverride> {
-        return loadPersistedServiceEntriesSync(Service.#codeDir, Service.#hostPaths, dbPath);
+        return Service.#cliCommands().loadPersistedServiceEntriesSync(Service.#codeDir, Service.#hostPaths, dbPath);
     }
 
     static async #signalRunningDaemonReload(dbPath: string): Promise<boolean> {
@@ -399,7 +450,7 @@ export default class Service {
     }
 
     static #configSet(key: string, rawValue: string | undefined, secret?: boolean): Promise<void> {
-        return runConfigSet({
+        return Service.#cliCommands().runConfigSet({
             key,
             rawValue,
             ...(secret === undefined ? {} : { secret }),
@@ -412,7 +463,7 @@ export default class Service {
     }
 
     static #configUnset(key: string): Promise<void> {
-        return runConfigUnset({
+        return Service.#cliCommands().runConfigUnset({
             key,
             cascade: Service.#cascade,
             hostPaths: Service.#hostPaths,
@@ -428,6 +479,7 @@ export default class Service {
             import("./server/Daemon.ts"),
             import("./server/HttpListener.ts"),
         ]);
+        const { parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute } = Service.#providers();
         const cascade = Service.#cascade;
         if (cascade !== null) {
             const refreshed = cascade.refreshIfChanged({ force: true });
@@ -872,7 +924,7 @@ export default class Service {
     }
 
     static #resolvedEntries(): ResolvedCliConfigEntry[] {
-        return resolveEffectiveEntries({
+        return Service.#cliCommands().resolveEffectiveEntries({
             cascade: Service.#cascade,
             defaultsMap: Service.#defaultsMap,
             declares: Service.#declares,
@@ -880,7 +932,7 @@ export default class Service {
     }
 
     static #configStatus(showAll = false, json = false): Promise<void> {
-        return runConfigStatus({
+        return Service.#cliCommands().runConfigStatus({
             showAll,
             json,
             diagnostics: Service.#configuration,
@@ -898,7 +950,7 @@ export default class Service {
     }
 
     static #configCheck(): Promise<void> {
-        return runConfigCheck({
+        return Service.#cliCommands().runConfigCheck({
             diagnostics: Service.#configuration,
             hostPaths: Service.#hostPaths,
             dbPath: Service.#databasePath(),
@@ -910,7 +962,7 @@ export default class Service {
     }
 
     static #configEdit(): Promise<void> {
-        return runConfigEdit(Service.#hostPaths.configFile);
+        return Service.#cliCommands().runConfigEdit(Service.#hostPaths.configFile);
     }
 
     static startupSecurityWarnings(options: {
@@ -923,24 +975,6 @@ export default class Service {
     }
 
     static async main(): Promise<void> {
-        {
-            const { default: HttpListener } = await import("./server/HttpListener.ts");
-            try {
-                Service.#socketActivation = {
-                    fd: HttpListener.consumeSocketActivation(process.env, process.pid),
-                    error: null,
-                };
-            } catch (error) {
-                Service.#socketActivation = { fd: null, error };
-            }
-        }
-        const bootEnv = OperatorEnvCascade.snapshotEnv(process.env);
-        const envFiles = Service.#envFileArgs().map(({ path, required }) => ({
-            path: Service.#hostPaths.expandUserPath(path),
-            required,
-        }));
-        const configFile = Service.#configFileArg();
-
         // A flag is a knob's spelling for one invocation: the service's own panel, and the keys it
         // shares with every client ({§operator-config-precedence}), which contracts declares.
         const flagDescriptors = await ServiceHelp.flags();
@@ -951,25 +985,71 @@ export default class Service {
 
         const usage = ServiceHelp.format(flagDescriptors);
 
-        const { positionals, values } = parseArgs({
-            allowPositionals: true,
-            strict: false,
-            options: {
-                help: { type: "boolean", short: "h" },
-                version: { type: "boolean", short: "v" },
-                config: { type: "string" },
-                days: { type: "string" },
-                tz: { type: "string" },
-                force: { type: "boolean" },
-                secret: { type: "boolean" },
-                json: { type: "boolean" },
-                workspace: { type: "string" },
-                session: { type: "string" },
-                format: { type: "string" },
-                requiem: { type: "boolean" },
-                ...flagOptions,
-            },
-        });
+        let positionals: string[];
+        let values: Record<string, string | boolean | Array<string | boolean> | undefined>;
+        try {
+            ({ positionals, values } = parseArgs({
+                allowPositionals: true,
+                strict: true,
+                options: {
+                    help: { type: "boolean", short: "h" },
+                    version: { type: "boolean", short: "v" },
+                    config: { type: "string" },
+                    "env-file": { type: "string", multiple: true },
+                    "env-file-if-exists": { type: "string", multiple: true },
+                    days: { type: "string" },
+                    tz: { type: "string" },
+                    force: { type: "boolean" },
+                    secret: { type: "boolean" },
+                    json: { type: "boolean" },
+                    workspace: { type: "string" },
+                    session: { type: "string" },
+                    format: { type: "string" },
+                    requiem: { type: "boolean" },
+                    ...flagOptions,
+                },
+            }));
+        } catch (cause) {
+            Service.#die(64, `${cause instanceof Error ? cause.message : String(cause)}\n\n${usage}`);
+        }
+
+        // {§startup-admission} {§operator-config-precedence}: fast-path `--help` (`-h`, `help`) and
+        // `--version` (`-v`) before importing `node:sqlite` or heavy database/daemon modules.
+        if (values.help === true || positionals[0] === "help") {
+            if (positionals[0] === "help" && positionals.length > 1) {
+                Service.#die(64, `unexpected arguments: ${positionals.slice(1).join(" ")}\n\n${usage}`);
+            }
+            process.stdout.write(usage);
+            process.exit(0);
+        }
+        if (values.version === true) {
+            if (positionals.length > 0) {
+                Service.#die(64, `unexpected arguments: ${positionals.join(" ")}\n\n${usage}`);
+            }
+            const buildInfo = await getBuildInfo();
+            process.stdout.write(`${formatBuildInfo(buildInfo)}\n`);
+            process.exit(0);
+        }
+
+        const [{ default: HttpListener }, { OperatorEnvCascade: OperatorEnvCascadeClass, cliCommands, loadCatalogCache }, buildInfo] = await Promise.all([
+            import("./server/HttpListener.ts"),
+            Service.#loadCliDependencies(),
+            getBuildInfo(),
+        ]);
+        try {
+            Service.#socketActivation = {
+                fd: HttpListener.consumeSocketActivation(process.env, process.pid),
+                error: null,
+            };
+        } catch (error) {
+            Service.#socketActivation = { fd: null, error };
+        }
+        const bootEnv = OperatorEnvCascadeClass.snapshotEnv(process.env);
+        const envFiles = Service.#envFileArgs().map(({ path, required }) => ({
+            path: Service.#hostPaths.expandUserPath(path),
+            required,
+        }));
+        const configFile = Service.#configFileArg();
 
         const cliFlags = new Map<string, CliFlagOverride>();
         for (const f of flagDescriptors) {
@@ -981,7 +1061,7 @@ export default class Service {
         }
 
         try {
-            OperatorEnvCascade.applyBootFiles({
+            OperatorEnvCascadeClass.applyBootFiles({
                 bootEnv,
                 envFiles,
                 configFile,
@@ -1000,13 +1080,6 @@ export default class Service {
         }
         Service.#hostPaths = new HostPaths();
 
-        if (values.help) { process.stdout.write(usage); process.exit(0); }
-        const buildInfo = await getBuildInfo();
-        if (values.version) {
-            process.stdout.write(`${formatBuildInfo(buildInfo)}\n`);
-            process.exit(0);
-        }
-
         const defaultsFiles = await EnvDefaults.collect(
             Service.#projectRoot, Service.#installedNodeModules(),
         );
@@ -1024,7 +1097,7 @@ export default class Service {
         const initialServiceEntries = command === "start" || command === "host-cache"
             ? new Map<string, ServiceConfigOverride>()
             : Service.#loadPersistedServiceEntriesSync(Service.#databasePath());
-        const cascade = new OperatorEnvCascade({
+        const cascade = new OperatorEnvCascadeClass({
             bootEnv,
             cliFlags,
             envFiles,
@@ -1064,12 +1137,13 @@ export default class Service {
         } else if (command === "update") {
             if (positionals.length > 1) Service.#die(64, `unexpected arguments: ${positionals.slice(1).join(" ")}`);
             handler = async () => {
+                const { default: ServiceUpdater } = await import("./server/ServiceUpdater.ts");
                 const result = await ServiceUpdater.run({ hostPaths: Service.#hostPaths, buildInfo });
                 process.stdout.write(`${ServiceUpdater.formatReport(result)}\n`);
             };
         } else if (command === "host-cache") {
             if (positionals.length > 1) Service.#die(64, `unexpected arguments: ${positionals.slice(1).join(" ")}`);
-            handler = () => runHostCacheCli({
+            handler = () => cliCommands.runHostCacheCli({
                 dbPath: Service.#hostPaths.hostCacheFile,
                 nodeModulesPath: Service.#installedNodeModules(),
                 json: values.json === true,
@@ -1128,7 +1202,7 @@ export default class Service {
             if (rawWorkspace !== undefined && (typeof rawWorkspace !== "string" || rawWorkspace.trim().length === 0)) {
                 Service.#die(64, "--workspace takes a workspace name or id");
             }
-            handler = () => runUsageCli({
+            handler = () => cliCommands.runUsageCli({
                 dbPath: Service.#databasePath(),
                 codeDir: Service.#codeDir,
                 projectRoot: Service.#projectRoot,
@@ -1150,7 +1224,7 @@ export default class Service {
                 Service.#die(78, `PLURNK_SERVICE_SQLITE_TIMEOUT_MS must be a non-negative integer, got ${timeout}`);
             }
             handler = async () => {
-                runBackupCli({
+                cliCommands.runBackupCli({
                     sourceDbPath,
                     destDbPath,
                     force: values.force === true,
@@ -1189,7 +1263,7 @@ export default class Service {
             if (effectiveFormat !== "atif" && session !== undefined) {
                 Service.#die(64, "--session requires --format=atif");
             }
-            handler = () => runShareCli({
+            handler = () => cliCommands.runShareCli({
                 dbPath: typeof positionals[1] === "string" ? positionals[1] : Service.#hostPaths.configuredDatabasePath(),
                 folder: destArg,
                 format: effectiveFormat,
@@ -1200,7 +1274,7 @@ export default class Service {
             });
         } else if (command === "requiem") {
             if (positionals.length !== 3) Service.#die(64, `requiem takes <file.db> <folder>\n\n${usage}`);
-            handler = () => runRequiemCli(positionals[1], positionals[2]);
+            handler = () => cliCommands.runRequiemCli(positionals[1], positionals[2]);
         }
         if (handler === null) Service.#die(64, `unknown command: ${positionals.join(" ")}\n\n${usage}`);
 

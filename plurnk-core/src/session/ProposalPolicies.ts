@@ -3,10 +3,45 @@ import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import Results, { OperationFailureError } from "../sql/results.ts";
 import type { StandingPermission } from "../config/workspace-settings.ts";
 
+const POLICY_RANK: Readonly<Record<ProposalPolicy, number>> = {
+    reject: 0,
+    review: 1,
+    accept: 2,
+};
+
 // {§session-ownership} The server's approval disposition; review routes to the session's owner.
 export default class ProposalPolicies {
     static read(): ProposalPolicy {
         return Knob.choice("PLURNK_SERVICE_PROPOSALS", PROPOSAL_POLICIES);
+    }
+
+    static clamp(policy: ProposalPolicy, ceiling: ProposalPolicy): ProposalPolicy {
+        return POLICY_RANK[policy] <= POLICY_RANK[ceiling] ? policy : ceiling;
+    }
+
+    static resolveChildProposalPolicy(args: {
+        readonly workspacePolicy?: ProposalPolicy | null;
+        readonly parentSessionPolicy?: ProposalPolicy | null;
+        readonly sourceLoopPolicy?: ProposalPolicy | null;
+        readonly donorSessionPolicy?: ProposalPolicy | null;
+    }): ProposalPolicy | null {
+        const workspacePolicy = args.workspacePolicy ?? null;
+        const parentSessionPolicy = args.parentSessionPolicy ?? null;
+        const sourceLoopPolicy = args.sourceLoopPolicy ?? null;
+        const donorSessionPolicy = args.donorSessionPolicy;
+        const callerEffective = ProposalPolicies.effective(
+            workspacePolicy,
+            parentSessionPolicy,
+            sourceLoopPolicy,
+        );
+        const callerOverride = sourceLoopPolicy ?? parentSessionPolicy;
+        if (donorSessionPolicy !== undefined && donorSessionPolicy !== null) {
+            return ProposalPolicies.clamp(donorSessionPolicy, callerEffective);
+        }
+        if (callerOverride !== null) {
+            return ProposalPolicies.clamp(callerOverride, callerEffective);
+        }
+        return null;
     }
 
     static effective(
