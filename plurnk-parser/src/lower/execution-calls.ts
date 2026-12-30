@@ -648,10 +648,14 @@ export const buildStandaloneExec = (
             ? normalizeModelStandaloneExec(ctx, runtime, args[0], undefined, body)
             : null;
         if (normalizedPair !== null) {
+            const normCwd = normalizedPair.cwd !== undefined && normalizedPair.cwd.length > 0
+                ? normalizedPair.cwd
+                : undefined;
             return ctx.emitStatement({
                 runtime: normalizedPair.runtime,
                 aside: ctx.resolveAside(third),
-                target: normalizedPair.script !== undefined ? parsePath(normalizedPair.script, pos) : null,
+                target: normalizedPair.script !== undefined && normalizedPair.script.length > 0 ? parsePath(normalizedPair.script, pos) : null,
+                ...(normCwd === undefined ? {} : { cwd: normCwd }),
                 lineMarker: toLineMarker(third?.range ?? third?.lines ?? third?.line ?? third?.scope, pos, false, ctx.tier === "model"),
                 body: normalizedPair.body,
                 position: pos,
@@ -670,12 +674,10 @@ export const buildStandaloneExec = (
     if (typeof args[0] === "string") {
         const normalizedString = normalizeModelStandaloneExec(ctx, runtime, undefined, undefined, args[0]);
         if (normalizedString !== null) {
-            const normTarget = normalizedString.script !== undefined
+            const normTarget = normalizedString.script !== undefined && normalizedString.script.length > 0
                 ? parsePath(normalizedString.script, pos)
-                : normalizedString.cwd !== undefined && normalizedString.cwd.length > 0
-                    ? parsePath(normalizedString.cwd, pos)
-                    : null;
-            const normCwd = normalizedString.script !== undefined && normalizedString.cwd !== undefined && normalizedString.cwd.length > 0
+                : null;
+            const normCwd = normalizedString.cwd !== undefined && normalizedString.cwd.length > 0
                 ? normalizedString.cwd
                 : undefined;
             return ctx.emitStatement({
@@ -708,10 +710,14 @@ export const buildStandaloneExec = (
             })
             : normalizeModelStandaloneExec(ctx, runtime, undefined, undefined, null, arr);
         if (normalizedArr !== null) {
+            const normCwd = normalizedArr.cwd !== undefined && normalizedArr.cwd.length > 0
+                ? normalizedArr.cwd
+                : undefined;
             return ctx.emitStatement({
                 runtime: normalizedArr.runtime,
                 aside: defaultAside,
-                target: normalizedArr.script !== undefined ? parsePath(normalizedArr.script, pos) : null,
+                target: normalizedArr.script !== undefined && normalizedArr.script.length > 0 ? parsePath(normalizedArr.script, pos) : null,
+                ...(normCwd === undefined ? {} : { cwd: normCwd }),
                 lineMarker: null,
                 body: normalizedArr.body,
                 position: pos,
@@ -749,10 +755,13 @@ export const buildStandaloneExec = (
         const promoteBodyToScript = explicitScript === undefined && isBareScriptFilename(runtime, initialBody);
         const candidateScript = promoteBodyToScript ? initialBody : explicitScript;
         const rawScript = typeof candidateScript === "string" ? candidateScript : undefined;
+        if (first.cwd !== undefined && first.cwd !== null && typeof first.cwd !== "string") {
+            throw new PlurnkParseError(pos.line, pos.column, "visitor", "`cwd` must be a string.", "error", recovery);
+        }
         const rawCwd = typeof first.cwd === "string" && first.cwd.length > 0 ? first.cwd : undefined;
         let effectiveRuntime: RuntimeTag = runtime;
         let effectiveScript: string | undefined = rawScript;
-        const effectiveCwd: string | undefined = rawCwd;
+        let effectiveCwd: string | undefined = rawCwd;
         let body: string | null = null;
         const rawBody = promoteBodyToScript ? undefined : initialBody;
         if (rawBody !== undefined && rawBody !== null && rawBody !== "") {
@@ -776,12 +785,13 @@ export const buildStandaloneExec = (
         if (normalizedExec !== null) {
             effectiveRuntime = normalizedExec.runtime;
             effectiveScript = normalizedExec.script;
+            if (normalizedExec.cwd !== undefined && normalizedExec.cwd.length > 0) {
+                effectiveCwd = normalizedExec.cwd;
+            }
             body = normalizedExec.body;
         }
-        const hasBothCwdAndScript = effectiveCwd !== undefined && effectiveScript !== undefined && effectiveScript.length > 0;
-        const rawTarget = hasBothCwdAndScript ? effectiveScript : (effectiveCwd ?? effectiveScript);
-        const target = typeof rawTarget === "string" && rawTarget.length > 0 ? parsePath(rawTarget, pos) : null;
-        const cwd = hasBothCwdAndScript ? effectiveCwd : undefined;
+        const target = typeof effectiveScript === "string" && effectiveScript.length > 0 ? parsePath(effectiveScript, pos) : null;
+        const cwd = effectiveCwd;
         const lineMarker = toLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos, false, ctx.tier === "model");
         let env: Record<string, string> | undefined;
         if (first.env !== undefined && first.env !== null) {

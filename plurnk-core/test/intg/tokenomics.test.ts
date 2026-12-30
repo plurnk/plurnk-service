@@ -1901,21 +1901,48 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: _plurnk-o
         });
         assert.equal(packetSection(initAfterAck, "notices"), "", "stateless 409 error notice vanishes after acknowledgement");
 
-        // Multi-turn wildcard (`log:///2/**/read`) matching both Turn 2/1 initialization and Turn 2/3 model read
-        // also refuses atomically with 409 and suggests `log:///2/[2-3]/*/read`.
+        // Wildcard matching only Turn 2/1 initialization (`log:///2/**/find`) refuses with 409 and suggests Turn-2+ recovery,
+        // while a multi-turn wildcard (`log:///2/**/read`) matching both Turn 2/1 initialization and Turn 2/3 model read
+        // skips Turn 2/1 initialization untouched and curates Turn 2/3 with zero error notice (#1860).
         const modelReadTurn = await insertTurn(db, initLoop, 3, 200);
         await engine.dispatch({
             workspaceId, sessionId, loopId: initLoop, turnId: modelReadTurn, sequence: 1, origin: "model",
             statement: readStmt(urlPath("workspace", "/survey.txt"), { marks: [1, -1] }),
         });
         const wildcardKillTurn = await insertTurn(db, initLoop, 4, 102);
-        const wildcardKill = await engine.dispatch({
+        const initOnlyFindKill = await engine.dispatch({
             workspaceId, sessionId, loopId: initLoop, turnId: wildcardKillTurn, sequence: 1, origin: "model",
+            statement: killStmt(urlPath("log", "/2/**/find")),
+        });
+        assert.equal(initOnlyFindKill.status, 409);
+        assert.equal(initOnlyFindKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+        assert.match(initOnlyFindKill.problem?.recovery ?? "", /path: "log:\/\/\/2\/\[2-3\]\/\*\/find"/u);
+        const initOnlyNoticePacket = await packets.buildRequestPacket({
+            workspaceId, sessionId, loopId: initLoop, provider: mockWithCapacity(100_000), currentTurnSeq: 5, initialMessages: messages, gitStatus: null,
+        });
+        await packets.acknowledgeNotices(initOnlyNoticePacket);
+
+        const wildcardKill = await engine.dispatch({
+            workspaceId, sessionId, loopId: initLoop, turnId: wildcardKillTurn, sequence: 2, origin: "model",
             statement: killStmt(urlPath("log", "/2/**/read")),
         });
-        assert.equal(wildcardKill.status, 409);
-        assert.equal(wildcardKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
-        assert.match(wildcardKill.problem?.recovery ?? "", /path: "log:\/\/\/2\/\[2-3\]\/\*\/read"/u);
+        assert.equal(wildcardKill.status, 200);
+        assert.equal((wildcardKill as Record<string, unknown>).matched, 1);
+        assert.equal((wildcardKill as Record<string, unknown>).retired, 1);
+        const afterMixedSweepPacket = await packets.buildRequestPacket({
+            workspaceId, sessionId, loopId: initLoop, provider: mockWithCapacity(100_000), currentTurnSeq: 5, initialMessages: messages, gitStatus: null,
+        });
+        assert.equal(
+            logEntries(afterMixedSweepPacket).filter((item) => item.logPath.startsWith("log:///2/1/")).length,
+            2,
+            "multi-turn sweep leaves both Turn-1 initialization entries active",
+        );
+        assert.equal(
+            logEntries(afterMixedSweepPacket).some((item) => item.logPath === "log:///2/3/1/read"),
+            false,
+            "multi-turn sweep retires Turn 2/3 curatable read",
+        );
+        assert.equal(packetSection(afterMixedSweepPacket, "notices"), "", "multi-turn sweep emits zero error notice");
     } finally {
         await db.close();
     }

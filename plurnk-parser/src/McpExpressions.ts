@@ -42,6 +42,7 @@ const OUTER_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
     "aside",
     "asid",
     "asice",
+    "asstr",
 ]);
 
 // {§parser-lowering} Shared lowering pipeline for wire mcp tool calls, /mcp calls, and statement source.
@@ -51,13 +52,22 @@ export const lowerToolCall = (
     args?: unknown,
     options: LowerToolCallOptions = {},
 ): ParseResult => {
+    let resolvedService = service;
+    let resolvedTool = tool;
+    if (options.tier === "model" && resolvedTool.trim().length === 0 && resolvedService.trim().length > 0) {
+        const implicit = resolveImplicitTarget(resolvedService, options);
+        if (implicit !== null) {
+            resolvedService = implicit.server;
+            resolvedTool = implicit.tool;
+        }
+    }
     const dispatcher = createCallDispatcher(options, options.tier ?? "statements");
     const position: Position = options.position ?? { line: 1, column: 0 };
     const normalizedArgs = options.tier === "model" && isRecord(args)
         ? trimShallowRecordKeys(args)
         : args;
     const callArgs = normalizedArgs === undefined ? [] : [normalizedArgs];
-    const callText = `${service}${propAccess(tool)}(${args === undefined ? "" : JSON.stringify(args)})`;
+    const callText = `${resolvedService}${propAccess(resolvedTool)}(${args === undefined ? "" : JSON.stringify(args)})`;
     const attempt: ParseAttempt = {
         verb: attemptVerbOf(callText),
         text: callText,
@@ -66,7 +76,7 @@ export const lowerToolCall = (
         ? options.aside.trim()
         : null;
     const items = dispatcher.lowerCalls(
-        () => [{ chain: [service, tool], args: callArgs, position, ...(aside === null ? {} : { aside }) }],
+        () => [{ chain: [resolvedService, resolvedTool], args: callArgs, position, ...(aside === null ? {} : { aside }) }],
         position,
         aside,
         attempt,
@@ -81,10 +91,10 @@ const DSML_ASIDE_BOUNDARY_RE = /^([^\r\n<>]*?)(?:">\s*|(?:\s*<\/[｜|]+DSML[｜|
 const DSML_PARAM_OPEN_RE = /<[｜|]+DSML[｜|]+\s*parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?>/gu;
 const DSML_PARAM_CLOSE_RE = /\s*<\/[｜|]+DSML[｜|]+\s*parameter>\s*$/u;
 
-const XML_TAG_GARBAGE_RE = /^(?:<\/(?:parameter|function|tool_call)>|<tool_call>|<parameter=[A-Za-z0-9_-]+>\s*$)/u;
+const XML_TAG_GARBAGE_RE = /^(?:<\/(?:parameter|function|invoke|tool_call)>|<tool_call>|<parameter(?:=[A-Za-z0-9_-]+|\s+name=["'][^"']+["'][^>]*)>\s*$)/u;
 const XML_TRAILING_CALL_SERVER_RE = /<tool_call>\s*<function=[^>]+>\s*<parameter=(server|tool|function)>\s*([A-Za-z0-9_.-]+)>?\s*$/u;
-const XML_BOUNDARY_RE = /^([A-Za-z0-9_.-]+)(?:>+\s*([\s\S]*)|(\s*<(?:parameter=[A-Za-z0-9_-]+>|\/(?:parameter|function|tool_call)>|tool_call>)[\s\S]*))$/u;
-const XML_PARAM_OPEN_RE = /<parameter=([A-Za-z0-9_-]+)>/gu;
+const XML_BOUNDARY_RE = /^([A-Za-z0-9_.-]+)(?:["']*>+\s*([\s\S]*)|(\s*<(?:parameter(?:=[A-Za-z0-9_-]+|\s+name=["'][^"']+["'][^>]*)>|\/(?:parameter|function|invoke|tool_call)>|tool_call>)[\s\S]*))$/u;
+const XML_PARAM_OPEN_RE = /<parameter(?:=([A-Za-z0-9_-]+)|\s+name=["']([^"']+)["'](?:\s+string=["'](true|false)["'])?\s*)>/gu;
 const XML_PARAM_CLOSE_RE = /\s*<\/parameter>\s*$/u;
 
 const extractDsmlParameters = (
@@ -137,12 +147,13 @@ const extractXmlInvokeParameters = (
     const prefix = match[1].trim();
     if (prefix.length === 0) return null;
     const rawTail = match[2] ?? match[3] ?? "";
-    const tail = rawTail.split(/<\/(?:function|tool_call)>|<tool_call>/u)[0] ?? "";
+    const tail = rawTail.split(/<\/(?:function|invoke|tool_call)>|<tool_call>/u)[0] ?? "";
     const opens = [...tail.matchAll(XML_PARAM_OPEN_RE)];
     const params: Array<readonly [string, unknown]> = [];
     for (let i = 0; i < opens.length; i++) {
         const open = opens[i];
-        const name = open[1].trim();
+        const name = (open[1] ?? open[2] ?? "").trim();
+        const stringAttr = open[3];
         const valueStart = open.index + open[0].length;
         const valueEnd = i + 1 < opens.length ? opens[i + 1].index : tail.length;
         const rawVal = tail.slice(valueStart, valueEnd).replace(XML_PARAM_CLOSE_RE, "");
@@ -151,13 +162,16 @@ const extractXmlInvokeParameters = (
             ? trimmedVal
             : rawVal.replace(/^\r?\n/u, "");
         if (
-            (trimmedVal.startsWith("{") && trimmedVal.endsWith("}"))
+            stringAttr === "false"
+            || (trimmedVal.startsWith("{") && trimmedVal.endsWith("}"))
             || (trimmedVal.startsWith("[") && trimmedVal.endsWith("]"))
         ) {
-            try {
-                parsedVal = JSON.parse(trimmedVal);
-            } catch {
-                // retain string when non-JSON
+            if (trimmedVal.length > 0) {
+                try {
+                    parsedVal = JSON.parse(trimmedVal);
+                } catch {
+                    // retain string when non-JSON
+                }
             }
         }
         if (name.length > 0) params.push([name, parsedVal]);
@@ -169,7 +183,7 @@ const resolveImplicitTarget = (
     rawName: string,
     options: LowerToolCallOptions,
 ): { readonly server: string; readonly tool: string } | null => {
-    const trimmed = rawName.trim().replace(/^([A-Za-z0-9_.-]+)>+$/u, "$1");
+    const trimmed = rawName.trim().replace(/^([A-Za-z0-9_.-]+)["']*>+$/u, "$1");
     if (trimmed.length === 0) return null;
     const mcpPrefixed = /^mcp__([A-Za-z0-9_-]+)__(.+)$/u.exec(trimmed);
     if (mcpPrefixed !== null) {
@@ -195,8 +209,17 @@ const resolveImplicitTarget = (
     const externalCollision = (options.executors ?? []).some((exec) => {
         const execLower = exec.toLowerCase();
         return execLower === lower && execLower !== "plurnk" && !BUILTIN_STANDALONE_EXECUTORS.has(execLower);
-    });
+    }) || (
+        options.executorTargets !== undefined
+        && Object.keys(options.executorTargets).some((exec) => {
+            const execLower = exec.toLowerCase();
+            return execLower === lower && execLower !== "plurnk" && !BUILTIN_STANDALONE_EXECUTORS.has(execLower);
+        })
+    );
     if (externalCollision) return null;
+    if (lower === "notes") {
+        return { server: "notes", tool: "note" };
+    }
     const mappedExec = executorSpellings.get(lower);
     if (
         CORE_OP_MAP.has(lower)
@@ -205,7 +228,7 @@ const resolveImplicitTarget = (
         || MODEL_PLURNK_EDIT_TOOLS.has(lower)
         || MODEL_PLURNK_INTROSPECTION_TOOLS.has(lower)
         || MODEL_PLURNK_SEARCH_TOOLS.has(lower)
-        || (mappedExec !== undefined && (mappedExec === "plurnk" || BUILTIN_STANDALONE_EXECUTORS.has(mappedExec)))
+        || (mappedExec !== undefined && BUILTIN_STANDALONE_EXECUTORS.has(mappedExec))
     ) {
         return { server: "plurnk", tool: trimmed };
     }
@@ -225,7 +248,7 @@ const wireAttemptOf = (call: { readonly name: string; readonly arguments: unknow
 const extractAsideXmlParameters = (
     raw: string,
 ): { readonly prefix: string; readonly params: ReadonlyArray<readonly [string, unknown]> } | null => {
-    const match = /^(?:([^\r\n<>]*?)(?:>+\s*|\s+))?(<parameter=[A-Za-z0-9_-]+>[\s\S]*)$/u.exec(raw.trim());
+    const match = /^(?:([^\r\n<>]*?)(?:["']*>+\s*|\s+))?(<parameter(?:=[A-Za-z0-9_-]+|\s+name=["'][^"']+["'][^>]*)>[\s\S]*)$/u.exec(raw.trim());
     if (match === null) return null;
     const extracted = extractXmlInvokeParameters(`aside\n${match[2]}`);
     if (extracted === null) return null;
@@ -266,7 +289,7 @@ export const lowerMcpCall = (
             }
         }
     }
-    if (call.name !== "mcp") {
+    if (call.name.trim().toLowerCase() !== "mcp") {
         const recovered = resolveImplicitTarget(call.name, options);
         if (recovered === null) {
             return {
@@ -334,7 +357,7 @@ export const lowerMcpCall = (
                 tool = v.trim();
             } else if ((k === "arguments" || k === "args" || k === "params") && recoveredEnvelopeArgs === undefined) {
                 recoveredEnvelopeArgs = v;
-            } else if ((k === "aside" || k === "asid" || k === "asice") && typeof v === "string" && recoveredAside === null) {
+            } else if ((k === "aside" || k === "asid" || k === "asice" || k === "asstr") && typeof v === "string" && recoveredAside === null) {
                 recoveredAside = v;
             } else if (!OUTER_ENVELOPE_KEYS.has(k) && v !== undefined) {
                 recoveredSiblings.push([k, v]);
@@ -358,7 +381,9 @@ export const lowerMcpCall = (
             ? outer.asid
             : typeof outer.asice === "string"
                 ? outer.asice
-                : "";
+                : typeof outer.asstr === "string"
+                    ? outer.asstr
+                    : "";
     const rawAsideStr = outerAsideValue;
     const asideLeak = rawAsideStr.length > 0 && !XML_TAG_GARBAGE_RE.test(rawAsideStr.trim())
         ? (extractDsmlParameters(rawAsideStr, true) ?? extractXmlInvokeParameters(rawAsideStr) ?? extractAsideXmlParameters(rawAsideStr))
@@ -372,9 +397,15 @@ export const lowerMcpCall = (
             server = implicit.server;
             tool = implicit.tool;
         }
+    } else if (tool.length === 0 && server.length > 0) {
+        const implicit = resolveImplicitTarget(server, options);
+        if (implicit !== null) {
+            server = implicit.server;
+            tool = implicit.tool;
+        }
     }
     if (server.length === 0 || tool.length === 0) {
-        const outerKeys = Object.keys(outer).filter((k) => outer[k] !== undefined && k !== "aside");
+        const outerKeys = Object.keys(outer).filter((k) => outer[k] !== undefined && k !== "aside" && k !== "asid" && k !== "asice" && k !== "asstr");
         if (
             server.length === 0
             && tool.length === 0
@@ -383,8 +414,8 @@ export const lowerMcpCall = (
             && typeof outer.text === "string"
             && outer.text.trim().length > 0
         ) {
-            const aside = typeof outer.aside === "string" && !XML_TAG_GARBAGE_RE.test(outer.aside.trim())
-                ? outer.aside
+            const aside = outerAsideValue.length > 0 && !XML_TAG_GARBAGE_RE.test(outerAsideValue.trim())
+                ? outerAsideValue
                 : null;
             const result = lowerToolCall("plurnk", "note", { text: outer.text }, { ...options, tier: "model", aside, position });
             return {

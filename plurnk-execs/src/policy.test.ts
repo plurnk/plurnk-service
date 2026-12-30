@@ -19,6 +19,7 @@ test("{§executor-policy} #105: policy keys address canonical runtime tags and t
         "PLURNK_EXECS_2FAST",
         "PLURNK_EXECS__PRIVATE",
         "PLURNK_EXECS_ERROR_DETAIL_LIMIT",
+        "PLURNK_EXECS_PIPE_DRAIN_MS",
         "PLURNK_PROVIDERS_SH",
     ]) {
         assert.equal(Policy.isKey(key), false, `${key} is outside runtime policy-key grammar`);

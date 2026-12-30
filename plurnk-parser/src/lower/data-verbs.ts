@@ -17,6 +17,7 @@ import {
     MODEL_EDIT_ITEM_KEYS,
     READ_FIND_KEYS,
     TRANSFER_KEYS,
+    applyModelRegexModifiers,
     oldTextToMatcher,
     parseSelectionInput,
     toHeaders,
@@ -81,7 +82,8 @@ export const buildReadOrFind = (
             ctx.emitStatement({ op: "note", aside: null, target: null, lineMarker: null, body: second.note, position: pos });
         }
         const aside = ctx.resolveAside(second);
-        const matcher = ctx.resolveMatcher(second?.pattern ?? second?.matcher ?? second?.query, op, pos);
+        const baseMatcher = ctx.resolveMatcher(second?.pattern ?? second?.matcher ?? second?.query, op, pos);
+        const matcher = tier === "model" ? applyModelRegexModifiers(baseMatcher, second, pos) : baseMatcher;
         const headers = toHeaders(second?.headers, pos, tier === "model");
         return targets.map((target) => ctx.emitStatement(op === "read" ? {
             op: "read",
@@ -122,7 +124,8 @@ export const buildReadOrFind = (
             && typeof patternCandidate === "string"
             && /^(?:workspace|file|log|session|skill|mcp|ops|reasoning|message):\/\//u.test(patternCandidate.trim());
         const rawPaths = patternAsPath ? patternCandidate.trim() : baseRawPaths;
-        const matcher = patternAsPath ? null : ctx.resolveMatcher(patternCandidate, op, pos);
+        const baseMatcher = patternAsPath ? null : ctx.resolveMatcher(patternCandidate, op, pos);
+        const matcher = tier === "model" ? applyModelRegexModifiers(baseMatcher, first, pos) : baseMatcher;
         if (Array.isArray(rawPaths)) {
             if (rawPaths.length === 0 && op === "read") {
                 throw new PlurnkParseError(pos.line, pos.column, "parser", "read requires a target.", "error", recovery);
@@ -466,6 +469,10 @@ export const buildTransfer = (
     });
 };
 
+const acceptsNetworkKillOptions = (target: KillStatement["target"]): boolean =>
+    target?.kind === "url"
+    && (target.scheme === "http" || target.scheme === "https" || target.scheme === "ws" || target.scheme === "wss");
+
 export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillStatement | KillStatement[] => {
     const pos = ctx.position();
     const { tier } = ctx;
@@ -506,7 +513,7 @@ export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillS
             target,
             lineMarker,
             matcher,
-            remote,
+            remote: tier === "model" && !acceptsNetworkKillOptions(target) ? null : remote,
             headers,
             body: null,
             position: pos,
@@ -559,7 +566,7 @@ export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillS
                             target,
                             lineMarker,
                             matcher,
-                            remote,
+                            remote: tier === "model" && !acceptsNetworkKillOptions(target) ? null : remote,
                             headers,
                             body: null,
                             position: pos,
@@ -586,7 +593,7 @@ export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillS
             target,
             lineMarker,
             matcher,
-            remote,
+            remote: tier === "model" && !acceptsNetworkKillOptions(target) ? null : remote,
             headers,
             body: null,
             position: pos,

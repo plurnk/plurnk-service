@@ -236,3 +236,195 @@ test("{§reno} {§turn-source-resources} EmissionSplit reflects canonical plurnk
         ].join("\n\n"),
     );
 });
+
+test("{§emission-admission} {§reno} EmissionSplit silently elides vacuous mcp({}) stubs at any index alongside admitted operations while rejecting solo stubs (#1861)", () => {
+    const capacity = {
+        decision: "defer" as const,
+        contextWindow: null,
+        maxInputTokens: null,
+        maxOutputTokens: null,
+        outputBudget: null,
+        outputFloor: null,
+        reasoningBudget: null,
+        inputCapacity: null,
+        inputWall: null,
+        responseMax: null,
+        prompt: { kind: "unavailable" as const, source: "test", detail: "test" },
+    };
+    const readCall = {
+        index: 0,
+        id: "r1",
+        type: "function" as const,
+        name: "mcp",
+        arguments: JSON.stringify({
+            server: "plurnk",
+            tool: "read",
+            aside: "read entry",
+            arguments: { path: "workspace:///notes.md", range: "1,-1" },
+        }),
+    };
+    const doneCall = {
+        index: 1,
+        id: "d1",
+        type: "function" as const,
+        name: "mcp",
+        arguments: JSON.stringify({
+            server: "plurnk",
+            tool: "done",
+            aside: "finish",
+            arguments: { text: "Complete." },
+        }),
+    };
+
+    for (const [label, stubArgs, stubName] of [
+        ["empty string", "", "mcp"],
+        ["whitespace string", "   \n ", "MCP"],
+        ["empty json string", "{}", "mcp"],
+        ["padded empty json string", "{ \n }", " mcp "],
+    ] as const) {
+        // Leading, middle, and trailing vacuous stubs alongside sibling tool calls.
+        for (const [posLabel, toolCalls, expectedContent] of [
+            [
+                "leading",
+                [{ index: 0, id: "s0", type: "function" as const, name: stubName, arguments: stubArgs }, { ...doneCall, index: 1 }],
+                'plurnk.done({"text":"Complete."}) // finish',
+            ],
+            [
+                "middle",
+                [
+                    { ...readCall, index: 0 },
+                    { index: 1, id: "s1", type: "function" as const, name: stubName, arguments: stubArgs },
+                    { ...doneCall, index: 2 },
+                ],
+                [
+                    'plurnk.read({"path":"workspace:///notes.md","range":"1,-1"}) // read entry',
+                    'plurnk.done({"text":"Complete."}) // finish',
+                ].join("\n\n"),
+            ],
+            [
+                "trailing",
+                [{ ...readCall, index: 0 }, { index: 1, id: "s2", type: "function" as const, name: stubName, arguments: stubArgs }],
+                'plurnk.read({"path":"workspace:///notes.md","range":"1,-1"}) // read entry',
+            ],
+        ] as const) {
+            const split = EmissionSplit.splitResponse({
+                assistant: {
+                    content: "",
+                    reasoning: null,
+                    finishReason: "tool_calls",
+                    model: "test-model",
+                    toolCalls,
+                },
+                assistantRaw: {},
+                accounting: [],
+                capacity,
+            });
+            assert.equal(split.emissionValid, true, `${label} (${posLabel}): emissionValid`);
+            assert.equal(split.completionAllowed, true, `${label} (${posLabel}): completionAllowed`);
+            assert.deepEqual(split.parseErrors, [], `${label} (${posLabel}): zero parseErrors`);
+            assert.deepEqual(split.recoverableParseErrors, [], `${label} (${posLabel}): zero recoverableParseErrors`);
+            assert.equal(split.packetAssistant.content, expectedContent, `${label} (${posLabel}): ops:// reflection`);
+            assert.deepEqual(
+                (split.emissionStatements ?? []).map((stmt) => PlurnkParser.toMcpCall(stmt)),
+                split.packetAssistant.ops.map((stmt) => PlurnkParser.toMcpCall(stmt)),
+            );
+        }
+
+        // Admitted assistant.content prose + vacuous stub also elides the stub cleanly.
+        const proseSplit = EmissionSplit.splitResponse({
+            assistant: {
+                content: "Recorded observation.",
+                reasoning: null,
+                finishReason: "tool_calls",
+                model: "test-model",
+                toolCalls: [{ index: 0, id: "s0", type: "function" as const, name: stubName, arguments: stubArgs }],
+            },
+            assistantRaw: {},
+            accounting: [],
+            capacity,
+        });
+        assert.equal(proseSplit.emissionValid, true, `${label} (prose): emissionValid`);
+        assert.equal(proseSplit.completionAllowed, true, `${label} (prose): completionAllowed`);
+        assert.deepEqual(proseSplit.parseErrors, [], `${label} (prose): zero parseErrors`);
+        assert.equal(proseSplit.packetAssistant.content, 'plurnk.note({"text":"Recorded observation."})');
+
+        // Solo vacuous stub(s) with zero admitted operations MUST remain rejected (`emissionValid: false`).
+        const soloSplit = EmissionSplit.splitResponse({
+            assistant: {
+                content: "",
+                reasoning: null,
+                finishReason: "tool_calls",
+                model: "test-model",
+                toolCalls: [
+                    { index: 0, id: "s0", type: "function" as const, name: stubName, arguments: stubArgs },
+                    { index: 1, id: "s1", type: "function" as const, name: stubName, arguments: stubArgs },
+                ],
+            },
+            assistantRaw: {},
+            accounting: [],
+            capacity,
+        });
+        assert.equal(soloSplit.emissionValid, false, `${label} (solo): rejected`);
+        assert.equal(soloSplit.emptyTurn, false, `${label} (solo): not emptyTurn`);
+        assert.equal(soloSplit.completionAllowed, false, `${label} (solo): completion disallowed`);
+        assert.equal(soloSplit.parseErrors.length, 2, `${label} (solo): preserves parser diagnostics`);
+    }
+
+    // Object `{}` vacuous stubs in `assistantRaw.wire.toolCalls` also elide alongside admitted siblings and reject solo.
+    const wireObjectStubSplit = EmissionSplit.splitResponse({
+        assistant: {
+            content: "",
+            reasoning: null,
+            finishReason: "tool_calls",
+            model: "test-model",
+        },
+        assistantRaw: {
+            wire: {
+                toolCalls: [
+                    { name: "mcp", arguments: {} },
+                    { name: "mcp", arguments: { server: "plurnk", tool: "done", aside: "finish", arguments: { text: "Complete." } } },
+                ],
+            },
+        },
+        accounting: [],
+        capacity,
+    });
+    assert.equal(wireObjectStubSplit.emissionValid, true);
+    assert.equal(wireObjectStubSplit.completionAllowed, true);
+    assert.deepEqual(wireObjectStubSplit.parseErrors, []);
+    assert.equal(wireObjectStubSplit.packetAssistant.content, 'plurnk.done({"text":"Complete."}) // finish');
+
+    const wireObjectSoloSplit = EmissionSplit.splitResponse({
+        assistant: {
+            content: "",
+            reasoning: null,
+            finishReason: "tool_calls",
+            model: "test-model",
+        },
+        assistantRaw: { wire: { toolCalls: [{ name: "mcp", arguments: {} }] } },
+        accounting: [],
+        capacity,
+    });
+    assert.equal(wireObjectSoloSplit.emissionValid, false);
+    assert.equal(wireObjectSoloSplit.parseErrors.length, 1);
+
+    // Non-vacuous malformed `mcp` call (has keys, e.g. `{ aside: "oops" }`) alongside a valid sibling still surfaces a recoverable 400 error.
+    const nonVacuousSibling = EmissionSplit.splitResponse({
+        assistant: {
+            content: "",
+            reasoning: null,
+            finishReason: "tool_calls",
+            model: "test-model",
+            toolCalls: [
+                { index: 0, id: "bad", type: "function" as const, name: "mcp", arguments: JSON.stringify({ aside: "missing server and tool" }) },
+                { ...readCall, index: 1 },
+            ],
+        },
+        assistantRaw: {},
+        accounting: [],
+        capacity,
+    });
+    assert.equal(nonVacuousSibling.emissionValid, true);
+    assert.equal(nonVacuousSibling.recoverableParseErrors.length, 1);
+    assert.equal(nonVacuousSibling.completionAllowed, false);
+});

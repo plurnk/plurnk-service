@@ -13,7 +13,7 @@ import {
     type TextLineMarker,
 } from "@plurnk/plurnk-contracts";
 import { BUILTIN_STANDALONE_EXECUTORS, workingCall } from "./ExpressionSerializer.ts";
-import { isSlashLiteralCandidate, parseMatcher } from "./MatcherSyntax.ts";
+import { foldRegexModifierFlags, isSlashLiteralCandidate, parseMatcher } from "./MatcherSyntax.ts";
 import { parseLineMarker, parseRangeMarker, parseTextLineMarker } from "./ScopeSyntax.ts";
 import { parsePath } from "./TargetSyntax.ts";
 
@@ -75,6 +75,7 @@ export const COMMENTARY_ASIDE_KEYS: ReadonlySet<string> = new Set([
     "intent",
     "asid",
     "asice",
+    "asstr",
     "about",
 ]);
 
@@ -306,6 +307,16 @@ export const assertAllowedKeys = (
     if (allowCommentaryKeys) {
         trimRecordKeysInPlace(obj);
     }
+    if (allowCommentaryKeys && allowed.has("cwd")) {
+        for (const cwdAlias of ["workdir", "working_directory", "workingDirectory"] as const) {
+            if (obj[cwdAlias] !== undefined) {
+                if (isBlankOption(obj.cwd)) {
+                    obj.cwd = obj[cwdAlias];
+                }
+                delete obj[cwdAlias];
+            }
+        }
+    }
     for (const wrapperKey of ["text", "params", "parameters", "arguments", "args", "input", "options", "properties"]) {
         if (!allowed.has(wrapperKey) && isRecord(obj[wrapperKey])) {
             const nested = obj[wrapperKey];
@@ -317,6 +328,16 @@ export const assertAllowedKeys = (
     }
     if (allowCommentaryKeys) {
         trimRecordKeysInPlace(obj);
+    }
+    if (allowCommentaryKeys && allowed.has("cwd")) {
+        for (const cwdAlias of ["workdir", "working_directory", "workingDirectory"] as const) {
+            if (obj[cwdAlias] !== undefined) {
+                if (isBlankOption(obj.cwd)) {
+                    obj.cwd = obj[cwdAlias];
+                }
+                delete obj[cwdAlias];
+            }
+        }
     }
     if (allowCommentaryKeys && obj.headers !== undefined) {
         if (
@@ -568,7 +589,7 @@ export const assertAllowedKeys = (
             delete obj.context;
         }
         if (
-            (obj.range === "0" || obj.range === 0)
+            (obj.range === "0" || obj.range === 0 || (typeof obj.range === "string" && obj.range.trim() === "@@"))
             && hasOldSelector()
             && typeof explicitRep === "string"
             && explicitRep.length > 0
@@ -654,6 +675,16 @@ export const assertAllowedKeys = (
             && (key === "after" || key === "before")
             && (opLabel === "plurnk.read" || opLabel === "plurnk.find")
             && isIntegerLineValue(value)
+        ) {
+            continue;
+        }
+        if (
+            allowCommentaryKeys
+            && (opLabel === "plurnk.read" || opLabel === "plurnk.find")
+            && (
+                key === "pattern_mods"
+                || (key === "flags" && (value === null || (typeof value === "string" && /^[ims]*$/u.test(value.trim()))))
+            )
         ) {
             continue;
         }
@@ -778,7 +809,7 @@ export const NOTE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 export const NOTE_COLLISION_KEYS: ReadonlySet<string> = new Set([
-    "command", "cmd", "script", "code", "cwd", "args", "env",
+    "command", "cmd", "script", "code", "cwd", "workdir", "working_directory", "workingDirectory", "args", "env",
     "edits", "Edits", "changes", "replacements", "hunks", "operations",
     "oldText", "old_string", "old_text", "old_str", "oldStr", "old",
     "newText", "new_string", "new_text", "new_str", "newStr", "file_text", "fileText", "replace", "replacement", "pattern", "matcher",
@@ -1162,10 +1193,46 @@ export const oldTextToMatcher = (oldText: string, pos: Position): MatcherBody =>
     return { dialect: "regex", raw: `/${pattern}/`, pattern, flags: "" };
 };
 
+const extractModelRegexModifiers = (
+    obj: Readonly<Record<string, unknown>>,
+    pos: Position,
+): string => {
+    let flags = "";
+    if (obj.pattern_mods !== undefined && obj.pattern_mods !== null) {
+        if (typeof obj.pattern_mods !== "string" || !/^-?[ims]*$/iu.test(obj.pattern_mods.trim())) {
+            throw new PlurnkParseError(
+                pos.line,
+                pos.column,
+                "visitor",
+                "`pattern_mods` must be a string of regex flags (`i`, `m`, `s`).",
+                "error",
+                'pattern: "/needle/i"',
+            );
+        }
+        flags += obj.pattern_mods.trim().replace(/^-/u, "").toLowerCase();
+    }
+    if (typeof obj.flags === "string" && /^[ims]+$/u.test(obj.flags.trim())) {
+        flags += obj.flags.trim();
+    }
+    return Array.from(new Set(flags)).join("");
+};
+
+export const applyModelRegexModifiers = (
+    matcher: MatcherBody | null,
+    obj: Readonly<Record<string, unknown>> | null,
+    pos: Position,
+): MatcherBody | null => {
+    if (obj === null) return matcher;
+    const extraFlags = extractModelRegexModifiers(obj, pos);
+    if (matcher === null || extraFlags.length === 0) return matcher;
+    return foldRegexModifierFlags(matcher, extraFlags);
+};
+
 export const toMatcherBody = (
     value: unknown,
     op: string,
     pos: Position,
+    modelTier = false,
 ): MatcherBody | null => {
     if (value === undefined || value === null) return null;
     if (value instanceof RegExp) {
@@ -1178,7 +1245,7 @@ export const toMatcherBody = (
     }
     if (typeof value === "string") {
         if (value.length === 0) return null;
-        const parsed = parseMatcher(value, op, pos);
+        const parsed = parseMatcher(value, op, pos, modelTier);
         if (parsed.dialect === "xpath") {
             return parsed;
         }
@@ -1198,7 +1265,7 @@ export const toMatcherBody = (
         return parsed;
     }
     if (isRecord(value) && typeof value.dialect === "string" && typeof value.raw === "string") {
-        return parseMatcher(value.raw, op, pos);
+        return parseMatcher(value.raw, op, pos, modelTier);
     }
     throw new PlurnkParseError(pos.line, pos.column, "visitor", `invalid pattern ${JSON.stringify(value)}`, "error",
         'pattern: "/needle/i"');
@@ -1277,6 +1344,7 @@ export const parseSelectionInput = (
             input.pattern ?? input.matcher ?? input.query,
             op,
             pos,
+            allowCommentaryKeys,
         );
         const headers = toHeaders(input.headers, pos, allowCommentaryKeys);
         return { target, lineMarker, matcher, headers };

@@ -15,6 +15,7 @@ import { type Executor, type ExecArgs, type ExecResult } from "@plurnk/plurnk-ex
 import { readStmt, urlPath, execStmt as dslExecStmt, completeStmt, dispositionStmt, noteStmt } from "./_dsl.ts";
 import { OutputScheme } from "@plurnk/plurnk-schemes";
 import { Mock } from "@plurnk/plurnk-providers";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -822,6 +823,178 @@ describe("exec-sequential-batch", () => {
                 const shRows = rows.filter(({ op, origin }) => op === "sh" && origin === "model");
                 assert.equal(shRows.length, 2);
                 assert.ok(shRows.every(({ status_rx }) => status_rx === 200));
+            } finally {
+                client.close();
+            }
+        });
+    });
+
+    test("{§executor-subprocess} {§stream-control} {§reno}: detached setsid pipe holders settle 200 terminal:true on natural shell exit and on same-turn model kill(remote:true) + done (#1859)", { timeout: 60_000 }, async (t) => {
+        serverProposals(t, "accept");
+        const prevOptimistic = process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+        process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = "800";
+        const dir = await mkdtemp(join(tmpdir(), "plurnk-setsid-daemon-"));
+        const naturalPidFile = join(dir, "natural.pid");
+        const killedPidFile = join(dir, "killed.pid");
+        const killedReadyFile = join(dir, "killed.ready");
+        const isAlive = (pid: number): boolean => {
+            try { process.kill(pid, 0); return true; } catch { return false; }
+        };
+        const reap = (pidFile: string): void => {
+            if (!existsSync(pidFile)) return;
+            const pid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+            if (Number.isSafeInteger(pid) && pid > 1) {
+                try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+            }
+        };
+        t.after(async () => {
+            if (prevOptimistic === undefined) delete process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+            else process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = prevOptimistic;
+            reap(naturalPidFile);
+            reap(killedPidFile);
+            await rm(dir, { recursive: true, force: true });
+        });
+
+        let turnIndex = 0;
+        let heldStreamUri = "";
+        const mock = new Mock({
+            contextWindow: 100_000,
+            responses: [],
+        });
+        mock.generate = async (args) => {
+            turnIndex += 1;
+            const pkt = userText(args.messages);
+            if (turnIndex === 1) {
+                // Launch two commands:
+                // (a) natural exit shell that spawns a detached `setsid` daemon holding stdout/stderr open;
+                // (b) long-running shell that spawns a detached `setsid` daemon holding stdout/stderr open and sleeps.
+                const turn1 = new Mock({
+                    contextWindow: 100_000,
+                    responses: [{
+                        assistant: {
+                            content: "",
+                            reasoning: null,
+                            finishReason: "tool_calls",
+                            toolCalls: [
+                                {
+                                    index: 0,
+                                    id: "c1",
+                                    type: "function",
+                                    name: "mcp",
+                                    arguments: JSON.stringify({
+                                        server: "plurnk",
+                                        tool: "sh",
+                                        aside: "start daemon and exit",
+                                        arguments: {
+                                            text: `printf 'daemon-started\\n'; setsid sh -c 'echo $$ > ${JSON.stringify(naturalPidFile)}; exec sleep 30' & exit 0`,
+                                        },
+                                    }),
+                                },
+                                {
+                                    index: 1,
+                                    id: "c2",
+                                    type: "function",
+                                    name: "mcp",
+                                    arguments: JSON.stringify({
+                                        server: "plurnk",
+                                        tool: "sh",
+                                        aside: "start daemon and keep shell open",
+                                        arguments: {
+                                            text: `setsid sh -c 'echo $$ > ${JSON.stringify(killedPidFile)}; exec sleep 30' & : > ${JSON.stringify(killedReadyFile)}; sleep 30`,
+                                        },
+                                    }),
+                                },
+                            ],
+                        },
+                    }],
+                });
+                return turn1.generate(args);
+            }
+            if (turnIndex === 2) {
+                // Turn 2: natural-exit command must already have settled `terminal: true`, while second command is active in Open Work.
+                assert.match(pkt, /daemon-started/u, "natural-exit shell with setsid pipe holder settled and surfaced output");
+                const openWorkMatch = [...pkt.matchAll(/## Open Work\n([\s\S]*?)(?=\n\n## |$)/gu)].at(-1);
+                const openWork = JSON.parse(openWorkMatch?.[1] ?? "{}") as { streams?: Array<{ path: string; status: string }> };
+                assert.equal(openWork.streams?.length, 1, `expected only the sleeping command to remain active, got ${JSON.stringify(openWork)}`);
+                heldStreamUri = openWork.streams[0].path;
+                const deadline = Date.now() + 5_000;
+                while ((!existsSync(naturalPidFile) || !existsSync(killedPidFile) || !existsSync(killedReadyFile)) && Date.now() < deadline) {
+                    await new Promise((r) => setTimeout(r, 20));
+                }
+                // Kill the sleeping stream WITH `remote: true` (RENO strips it) AND emit `done` in the same turn!
+                const turn2 = new Mock({
+                    contextWindow: 100_000,
+                    responses: [{
+                        assistant: {
+                            content: "",
+                            reasoning: null,
+                            finishReason: "tool_calls",
+                            toolCalls: [
+                                {
+                                    index: 0,
+                                    id: "k1",
+                                    type: "function",
+                                    name: "mcp",
+                                    arguments: JSON.stringify({
+                                        server: "plurnk",
+                                        tool: "kill",
+                                        aside: "stop held stream",
+                                        arguments: { path: heldStreamUri, remote: true },
+                                    }),
+                                },
+                                {
+                                    index: 1,
+                                    id: "d1",
+                                    type: "function",
+                                    name: "mcp",
+                                    arguments: JSON.stringify({
+                                        server: "plurnk",
+                                        tool: "done",
+                                        aside: "complete task",
+                                        arguments: { text: "All services running." },
+                                    }),
+                                },
+                            ],
+                        },
+                    }],
+                });
+                return turn2.generate(args);
+            }
+            // Turn 3: unread terminal stream receipt delivered with zero remaining Open Work; empty response concludes 200.
+            const finalOpenWorkMatch = [...pkt.matchAll(/## Open Work\n([\s\S]*?)(?=\n\n## |$)/gu)].at(-1);
+            const finalOpenWork = JSON.parse(finalOpenWorkMatch?.[1] ?? "{}") as { streams?: unknown[]; messages?: unknown[] };
+            assert.deepEqual(finalOpenWork.streams, [], "killed stream left Open Work immediately");
+            assert.deepEqual(finalOpenWork.messages, [], "done resolved Open Message");
+            const turn3 = new Mock({
+                contextWindow: 100_000,
+                responses: [{
+                    assistant: {
+                        content: "",
+                        reasoning: null,
+                        finishReason: "stop",
+                    },
+                }],
+            });
+            return turn3.generate(args);
+        };
+
+        await withDaemon(mock, async (db, daemon, addr) => {
+            const client = await connect(addr);
+            try {
+                await rpcCall(client, 1, "workspace.create", { name: "exec-setsid-settlement" });
+                const [workspace] = await daemon.listWorkspaces();
+                const sessionId = await namedModelSession(daemon, workspace.id, "main");
+                const terminal = await runLoopToTerminal(client, 2, { prompt: "Start services and finish.", sessionId });
+                assert.equal(terminal.finalStatus, 200, "same-turn kill(remote:true) + done settles stream subscription and concludes loop 200");
+                assert.equal(turnIndex, 3, "resolved cleanly with zero 202 supervision trap");
+
+                const naturalPid = Number.parseInt(readFileSync(naturalPidFile, "utf8").trim(), 10);
+                const killedPid = Number.parseInt(readFileSync(killedPidFile, "utf8").trim(), 10);
+                assert.equal(isAlive(naturalPid), true, "detached setsid daemon from natural-exit command survives");
+                assert.equal(isAlive(killedPid), true, "detached setsid daemon from killed command survives");
+
+                const openSubs = await db.find_open_subscriptions_for_session.all<{ id: number }>({ session_id: sessionId });
+                assert.equal(openSubs.length, 0, "zero open stream subscriptions remain");
             } finally {
                 client.close();
             }
