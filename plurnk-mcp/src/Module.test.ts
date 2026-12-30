@@ -775,9 +775,109 @@ test("{§mcp-module} what needs a person's input first, and what plurnk cannot l
     none({ packages: [{ registryType: "npm", identifier: "@example/server", version: "1.0.0", transport: { type: "stdio" }, packageArguments: [{ type: "positional", value: "{target_dir}" }] }] });
     none({ packages: [{ registryType: "npm", identifier: "@example/server", version: "1.0.0", transport: { type: "stdio" }, packageArguments: [{ type: "positional", isRequired: true }] }] });
     none({ packages: [{ registryType: "npm", identifier: "@example/server", version: "1.0.0", transport: { type: "streamable-http" } }] });
+    none({ packages: [{ registryType: "npm", identifier: "@example/server", version: "1.0.0", transport: { type: "streamable-http", url: "http://127.0.0.1:{port}/mcp" } }] });
     none({ packages: [{ registryType: "mcpb", identifier: "https://example.com/server.mcpb", version: "1.0.0", transport: { type: "stdio" } }] });
     none({ remotes: [{ type: "sse", url: "https://mcp.example.com/sse" }] });
     none({ remotes: [{ type: "streamable-http", url: "https://mcp.example.com/{tenant}/mcp" }] });
+});
+
+test("{§mcp-module} {§mcp-server-definition} registryEntries projects concrete streamable-http and oci package declarations (including server.json) and Module.admit normalizes type:'http'", async () => {
+    const serverJson = JSON.parse(
+        await readFile(new URL("../../server.json", import.meta.url), "utf8"),
+    ) as RegistryServer;
+    const plurnkEntries = registryEntries(serverJson);
+    assert.deepEqual(
+        plurnkEntries.map(({ alias, entry }) => ({ alias, entry })),
+        [
+            {
+                alias: "plurnk-service",
+                entry: { type: "streamable-http", url: "http://127.0.0.1:1066/mcp" },
+            },
+            {
+                alias: "plurnk-service",
+                entry: { type: "streamable-http", url: "http://127.0.0.1:1066/mcp" },
+            },
+        ],
+    );
+    assert.match(plurnkEntries[0]?.summary ?? "", /http:\/\/127\.0\.0\.1:1066\/mcp \(npx @plurnk\/plurnk-service@/u);
+    assert.match(plurnkEntries[1]?.summary ?? "", /http:\/\/127\.0\.0\.1:1066\/mcp \(docker ghcr\.io\/plurnk\/plurnk-service:/u);
+
+    const synthetic: RegistryServer = {
+        name: "io.github.example/container-http",
+        version: "2.0.0",
+        description: "Containerized MCP endpoint.",
+        packages: [
+            {
+                registryType: "oci",
+                identifier: "ghcr.io/example/container-stdio",
+                version: "2.0.0",
+                transport: { type: "stdio" },
+            },
+            {
+                registryType: "oci",
+                identifier: "ghcr.io/example/container-http:2",
+                runtimeHint: "docker",
+                environmentVariables: [{ name: "API_TOKEN", isRequired: true, isSecret: true }],
+                transport: {
+                    type: "http",
+                    url: "http://127.0.0.1:8080/mcp",
+                    headers: [{ name: "X-Mode", value: "local" }],
+                },
+            },
+        ],
+        remotes: [
+            {
+                type: "http",
+                url: "https://remote.example.com/mcp",
+            },
+        ],
+    };
+    const projected = registryEntries(synthetic);
+    assert.deepEqual(
+        projected.map(({ entry }) => entry),
+        [
+            {
+                type: "stdio",
+                command: "docker",
+                args: ["run", "-i", "--rm", "ghcr.io/example/container-stdio:2.0.0"],
+            },
+            {
+                type: "streamable-http",
+                url: "http://127.0.0.1:8080/mcp",
+                headers: { "X-Mode": "local" },
+            },
+            {
+                type: "streamable-http",
+                url: "https://remote.example.com/mcp",
+            },
+        ],
+    );
+    assert.match(projected[1]?.summary ?? "", /Needs API_TOKEN\.$/u);
+
+    const h = harness();
+    await h.setup();
+    try {
+        const admitted = await h.adapter().admit(
+            {
+                alias: "portable-http",
+                type: "http",
+                url: "https://93.184.216.34/mcp",
+                authorization: { type: "bearer", token: "${env:PORTABLE_HTTP_TOKEN}" },
+            },
+            h.identity(1),
+        );
+        const single = Array.isArray(admitted) ? admitted[0] : admitted;
+        assert.deepEqual(single, {
+            alias: "portable-http",
+            definition: {
+                type: "streamable-http",
+                url: "https://93.184.216.34/mcp",
+                authorization: { type: "bearer", token: "${PORTABLE_HTTP_TOKEN}" },
+            },
+        });
+    } finally {
+        await h.module.stop();
+    }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

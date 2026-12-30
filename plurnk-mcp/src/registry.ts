@@ -29,7 +29,13 @@ interface Package {
     readonly identifier?: unknown;
     readonly version?: unknown;
     readonly runtimeHint?: unknown;
-    readonly transport?: { readonly type?: unknown };
+    readonly transport?: {
+        readonly type?: unknown;
+        readonly url?: unknown;
+        readonly headers?: readonly KeyValue[];
+        readonly authorization?: unknown;
+        readonly authentication?: unknown;
+    };
     readonly runtimeArguments?: readonly Argument[];
     readonly packageArguments?: readonly Argument[];
     readonly environmentVariables?: readonly KeyValue[];
@@ -61,13 +67,21 @@ export interface RegistryEntry {
 const text = (value: unknown): string | undefined => typeof value === "string" && value.length > 0 ? value : undefined;
 const templated = (value: string): boolean => /\{[^}]*\}/u.test(value);
 
+const ociReference = (identifier: string, version: string): string => {
+    const tail = identifier.slice(identifier.lastIndexOf("/") + 1);
+    if (version.length === 0 || tail.includes(":") || identifier.includes("@")) {
+        return identifier;
+    }
+    return `${identifier}:${version}`;
+};
+
 // The command each registry type runs through, as the registry's own examples launch it; a
 // non-interactive flag keeps a first-run install prompt off the protocol's stdin.
 const RUNNERS: Readonly<Record<string, { readonly command: string; readonly flags: readonly string[]; readonly reference: (identifier: string, version: string) => string }>> = {
     npm: { command: "npx", flags: ["-y"], reference: (identifier, version) => `${identifier}@${version}` },
     pypi: { command: "uvx", flags: [], reference: (identifier, version) => `${identifier}@${version}` },
     nuget: { command: "dnx", flags: [], reference: (identifier, version) => `${identifier}@${version}` },
-    oci: { command: "docker", flags: ["run", "-i", "--rm"], reference: (identifier) => identifier },
+    oci: { command: "docker", flags: ["run", "-i", "--rm"], reference: ociReference },
 };
 
 // Positional values in order, named ones as `--name value`; null when one needs a person's input.
@@ -107,20 +121,36 @@ const packageEntry = (pkg: Package): { entry: McpServerEntry; launch: string; ne
     const version = text(pkg.version);
     const runner = registryType === undefined ? undefined : RUNNERS[registryType];
     if (runner === undefined || identifier === undefined || (version === undefined && registryType !== "oci")) return null;
+    const command = text(pkg.runtimeHint) ?? runner.command;
+    const packageRef = runner.reference(identifier, version ?? "");
+    const envNeeds = (pkg.environmentVariables ?? [])
+        .filter((variable) => variable.isRequired === true && text(variable.default) === undefined)
+        .flatMap((variable) => text(variable.name) ?? []);
+    if (pkg.transport?.type === "streamable-http" || pkg.transport?.type === "http") {
+        const httpTransport = remoteEntry({
+            type: "streamable-http",
+            url: pkg.transport.url,
+            headers: pkg.transport.headers,
+            authorization: pkg.transport.authorization,
+            authentication: pkg.transport.authentication,
+        });
+        if (httpTransport === null) return null;
+        return {
+            entry: httpTransport.entry,
+            launch: `${httpTransport.launch} (${command} ${packageRef})`,
+            needs: [...envNeeds, ...httpTransport.needs],
+        };
+    }
     if (pkg.transport?.type !== "stdio") return null;
     const runtime = argv(pkg.runtimeArguments);
     const packaged = argv(pkg.packageArguments);
     if (runtime === null || packaged === null) return null;
     const variables = (pkg.environmentVariables ?? []).flatMap((variable) => text(variable.name) ?? []);
-    const command = text(pkg.runtimeHint) ?? runner.command;
     const flags = runner.flags.filter((flag) => !runtime.includes(flag));
     // A container inherits nothing: each declared variable passes through from the launch environment.
     const passed = registryType === "oci" ? variables.flatMap((name) => ["-e", name]) : [];
-    const args = [...flags, ...passed, ...runtime, runner.reference(identifier, version ?? ""), ...packaged];
-    const needs = (pkg.environmentVariables ?? [])
-        .filter((variable) => variable.isRequired === true && text(variable.default) === undefined)
-        .flatMap((variable) => text(variable.name) ?? []);
-    return { entry: { type: "stdio", command, args }, launch: [command, ...args].join(" "), needs };
+    const args = [...flags, ...passed, ...runtime, packageRef, ...packaged];
+    return { entry: { type: "stdio", command, args }, launch: [command, ...args].join(" "), needs: envNeeds };
 };
 
 type StreamableHttpAuthorization = NonNullable<
@@ -176,7 +206,7 @@ const remoteAuthorization = (remote: Remote): StreamableHttpAuthorization | unde
 
 const remoteEntry = (remote: Remote): { entry: McpServerEntry; launch: string; needs: string[] } | null => {
     const url = text(remote.url);
-    if (remote.type !== "streamable-http" || url === undefined || templated(url)) return null;
+    if ((remote.type !== "streamable-http" && remote.type !== "http") || url === undefined || templated(url)) return null;
     const authorization = remoteAuthorization(remote);
     const headers: Record<string, string> = {};
     const needs: string[] = [];

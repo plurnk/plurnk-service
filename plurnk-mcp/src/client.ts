@@ -43,7 +43,6 @@ import { CallToolRequestParamsSchema, GetPromptRequestParamsSchema, ReadResource
 import { skillsCapabilityOf } from "@modelcontextprotocol/core/ext/skills";
 import {
     isRecord,
-    Validator,
     type McpServerDefinition,
     type WorkloadIdentityFace,
 } from "@plurnk/plurnk-contracts";
@@ -916,14 +915,17 @@ export default class ServerConnection {
         options: ServerConnectionOptions = {},
     ) {
         this.#alias = options.alias ?? "mcp";
-        this.#definition = structuredClone(Validator.assertMcpServerDefinition(definition));
+        this.#definition = readDefinition(definition, this.#alias);
         const expansionEnv = options.expansionEnv ?? environ;
         this.#resolved = resolveDefinition(this.#definition, expansionEnv, { ...options, alias: this.#alias });
         this.#environ = environ;
         this.#options = options;
         const symbolic = JSON.stringify(definition);
         const references = Object.entries(expansionEnv).flatMap(([name, value]) =>
-            value !== undefined && symbolic.includes(`\${${name}}`) ? [value] : []);
+            value !== undefined && (symbolic.includes(`\${${name}}`) || symbolic.includes(`\${env:${name}}`))
+                ? [value]
+                : [],
+        );
         const values = this.#resolved.type === "stdio"
             ? [...Object.values(options.environment ?? getDefaultEnvironment()), ...Object.values(this.#resolved.env), ...this.#resolved.args]
             : [...Object.values(this.#resolved.headers ?? {}), new URL(this.#resolved.url).username, new URL(this.#resolved.url).password];

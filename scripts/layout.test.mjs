@@ -262,7 +262,436 @@ test("{§scripts-layout} cross-package clone audit filters intra-package duplica
     assert.ok(crossPackage.every(({ firstFile, secondFile }) => firstFile.name.split("/")[0] !== secondFile.name.split("/")[0]));
 });
 
-test("{§release-candidate-graph} server.json, agent.json, docker-compose.yml, and .well-known/security.txt stay synchronized with plurnk-core release metadata", async () => {
+// Pinned official MCP Registry (2025-12-11) and ACP Registry (v1) Draft-07 JSON Schema contracts (#1865).
+const MCP_SERVER_SCHEMA = {
+    $id: "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    $schema: "http://json-schema.org/draft-07/schema#",
+    $ref: "#/definitions/ServerDetail",
+    definitions: {
+        Argument: {
+            anyOf: [
+                { $ref: "#/definitions/PositionalArgument" },
+                { $ref: "#/definitions/NamedArgument" },
+            ],
+        },
+        Icon: {
+            type: "object",
+            additionalProperties: false,
+            required: ["src"],
+            properties: {
+                mimeType: {
+                    type: "string",
+                    enum: ["image/png", "image/jpeg", "image/jpg", "image/svg+xml", "image/webp"],
+                },
+                sizes: {
+                    type: "array",
+                    items: { type: "string", pattern: "^(\\d+x\\d+|any)$" },
+                },
+                src: { type: "string", format: "uri", maxLength: 255 },
+                theme: { type: "string", enum: ["light", "dark"] },
+            },
+        },
+        Input: {
+            type: "object",
+            properties: {
+                choices: { type: "array", items: { type: "string" } },
+                default: { type: "string" },
+                description: { type: "string" },
+                format: { type: "string", enum: ["string", "number", "boolean", "filepath"] },
+                isRequired: { type: "boolean" },
+                isSecret: { type: "boolean" },
+                placeholder: { type: "string" },
+                value: { type: "string" },
+            },
+        },
+        InputWithVariables: {
+            allOf: [
+                { $ref: "#/definitions/Input" },
+                {
+                    type: "object",
+                    properties: {
+                        variables: {
+                            type: "object",
+                            additionalProperties: { $ref: "#/definitions/Input" },
+                        },
+                    },
+                },
+            ],
+        },
+        KeyValueInput: {
+            allOf: [
+                { $ref: "#/definitions/InputWithVariables" },
+                {
+                    type: "object",
+                    required: ["name"],
+                    properties: { name: { type: "string" } },
+                },
+            ],
+        },
+        LocalTransport: {
+            anyOf: [
+                { $ref: "#/definitions/StdioTransport" },
+                { $ref: "#/definitions/StreamableHttpTransport" },
+                { $ref: "#/definitions/SseTransport" },
+            ],
+        },
+        NamedArgument: {
+            allOf: [
+                { $ref: "#/definitions/InputWithVariables" },
+                {
+                    type: "object",
+                    required: ["type", "name"],
+                    properties: {
+                        isRepeated: { type: "boolean" },
+                        name: { type: "string" },
+                        type: { type: "string", enum: ["named"] },
+                    },
+                },
+            ],
+        },
+        Package: {
+            type: "object",
+            additionalProperties: false,
+            required: ["registryType", "identifier", "transport"],
+            properties: {
+                environmentVariables: {
+                    type: "array",
+                    items: { $ref: "#/definitions/KeyValueInput" },
+                },
+                fileSha256: { type: "string", pattern: "^[a-f0-9]{64}$" },
+                identifier: { type: "string", minLength: 1 },
+                packageArguments: {
+                    type: "array",
+                    items: { $ref: "#/definitions/Argument" },
+                },
+                registryBaseUrl: { type: "string", format: "uri" },
+                registryType: { type: "string", minLength: 1 },
+                runtimeArguments: {
+                    type: "array",
+                    items: { $ref: "#/definitions/Argument" },
+                },
+                runtimeHint: { type: "string", minLength: 1 },
+                transport: { $ref: "#/definitions/LocalTransport" },
+                version: { type: "string", minLength: 1, not: { const: "latest" } },
+            },
+        },
+        PositionalArgument: {
+            allOf: [
+                { $ref: "#/definitions/InputWithVariables" },
+                {
+                    type: "object",
+                    required: ["type"],
+                    anyOf: [{ required: ["valueHint"] }, { required: ["value"] }],
+                    properties: {
+                        isRepeated: { type: "boolean" },
+                        type: { type: "string", enum: ["positional"] },
+                        valueHint: { type: "string" },
+                    },
+                },
+            ],
+        },
+        RemoteTransport: {
+            allOf: [
+                {
+                    anyOf: [
+                        { $ref: "#/definitions/StreamableHttpTransport" },
+                        { $ref: "#/definitions/SseTransport" },
+                    ],
+                },
+                {
+                    type: "object",
+                    properties: {
+                        variables: {
+                            type: "object",
+                            additionalProperties: { $ref: "#/definitions/Input" },
+                        },
+                    },
+                },
+            ],
+        },
+        Repository: {
+            type: "object",
+            additionalProperties: false,
+            required: ["url", "source"],
+            properties: {
+                id: { type: "string" },
+                source: { type: "string", minLength: 1 },
+                subfolder: { type: "string" },
+                url: { type: "string", format: "uri" },
+            },
+        },
+        ServerDetail: {
+            type: "object",
+            additionalProperties: false,
+            required: ["name", "description", "version"],
+            properties: {
+                $schema: { type: "string", format: "uri" },
+                _meta: {
+                    type: "object",
+                    properties: {
+                        "io.modelcontextprotocol.registry/publisher-provided": {
+                            type: "object",
+                            additionalProperties: true,
+                        },
+                    },
+                },
+                description: { type: "string", minLength: 1, maxLength: 100 },
+                icons: { type: "array", items: { $ref: "#/definitions/Icon" } },
+                name: {
+                    type: "string",
+                    minLength: 3,
+                    maxLength: 200,
+                    pattern: "^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$",
+                },
+                packages: { type: "array", items: { $ref: "#/definitions/Package" } },
+                remotes: { type: "array", items: { $ref: "#/definitions/RemoteTransport" } },
+                repository: { $ref: "#/definitions/Repository" },
+                title: { type: "string", minLength: 1, maxLength: 100 },
+                version: { type: "string", minLength: 1, maxLength: 255, not: { const: "latest" } },
+                websiteUrl: { type: "string", format: "uri" },
+            },
+        },
+        SseTransport: {
+            type: "object",
+            required: ["type", "url"],
+            properties: {
+                headers: { type: "array", items: { $ref: "#/definitions/KeyValueInput" } },
+                type: { type: "string", enum: ["sse"] },
+                url: { type: "string", pattern: "^https?://[^\\s]+$" },
+            },
+        },
+        StdioTransport: {
+            type: "object",
+            required: ["type"],
+            properties: {
+                type: { type: "string", enum: ["stdio"] },
+            },
+        },
+        StreamableHttpTransport: {
+            type: "object",
+            required: ["type", "url"],
+            properties: {
+                headers: { type: "array", items: { $ref: "#/definitions/KeyValueInput" } },
+                type: { type: "string", enum: ["streamable-http"] },
+                url: { type: "string", pattern: "^https?://[^\\s]+$" },
+            },
+        },
+    },
+};
+
+const ACP_AGENT_SCHEMA = {
+    $schema: "http://json-schema.org/draft-07/schema#",
+    $id: "https://cdn.agentclientprotocol.com/registry/v1/latest/agent.schema.json",
+    type: "object",
+    additionalProperties: false,
+    required: ["id", "name", "version", "description", "distribution"],
+    if: {
+        properties: { id: { const: "dimcode" } },
+        required: ["id"],
+    },
+    else: {
+        required: ["license_url"],
+    },
+    properties: {
+        $schema: { type: "string", format: "uri" },
+        id: { type: "string", pattern: "^[a-z][a-z0-9-]*$" },
+        name: { type: "string", minLength: 1 },
+        version: { type: "string", pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        description: { type: "string", minLength: 1 },
+        repository: { type: "string", format: "uri" },
+        website: { type: "string", format: "uri" },
+        authors: { type: "array", items: { type: "string" } },
+        license: { type: "string" },
+        license_url: { type: "string", format: "uri" },
+        icon: { type: "string" },
+        distribution: {
+            type: "object",
+            minProperties: 1,
+            additionalProperties: false,
+            properties: {
+                binary: { $ref: "#/definitions/binaryDistribution" },
+                npx: { $ref: "#/definitions/packageDistribution" },
+                uvx: { $ref: "#/definitions/packageDistribution" },
+            },
+        },
+        preview: { $ref: "#/definitions/previewChannel" },
+    },
+    definitions: {
+        previewChannel: {
+            type: "object",
+            additionalProperties: false,
+            required: ["version", "distribution"],
+            properties: {
+                version: { type: "string", pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+(-preview\\.[0-9]+)?$" },
+                distribution: {
+                    type: "object",
+                    minProperties: 1,
+                    additionalProperties: false,
+                    properties: {
+                        binary: { $ref: "#/definitions/binaryDistribution" },
+                        npx: { $ref: "#/definitions/packageDistribution" },
+                        uvx: { $ref: "#/definitions/packageDistribution" },
+                    },
+                },
+            },
+        },
+        binaryDistribution: {
+            type: "object",
+            minProperties: 1,
+            additionalProperties: { $ref: "#/definitions/binaryTarget" },
+            propertyNames: {
+                enum: [
+                    "darwin-aarch64",
+                    "darwin-x86_64",
+                    "linux-aarch64",
+                    "linux-aarch64-musl",
+                    "linux-x86_64",
+                    "linux-x86_64-musl",
+                    "windows-aarch64",
+                    "windows-x86_64",
+                ],
+            },
+        },
+        binaryTarget: {
+            type: "object",
+            additionalProperties: false,
+            required: ["archive", "cmd"],
+            properties: {
+                archive: { type: "string", format: "uri" },
+                sha256: { type: "string", pattern: "^[a-fA-F0-9]{64}$" },
+                cmd: { type: "string" },
+                args: { type: "array", items: { type: "string" } },
+                env: { type: "object", additionalProperties: { type: "string" } },
+            },
+        },
+        packageDistribution: {
+            type: "object",
+            additionalProperties: false,
+            required: ["package"],
+            properties: {
+                package: { type: "string", minLength: 1 },
+                args: { type: "array", items: { type: "string" } },
+                env: { type: "object", additionalProperties: { type: "string" } },
+            },
+        },
+    },
+};
+
+const MCP_OCI_IDENTIFIER = /^(?:docker\.io|ghcr\.io|mcr\.microsoft\.com|public\.ecr\.aws|gcr\.io|quay\.io)\/[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127}|@sha256:[a-f0-9]{64})$/u;
+
+const validateDraft07 = (rootSchema, schema, value, pointer = "$") => {
+    const errors = [];
+    if (typeof schema.$ref === "string") {
+        const prefix = "#/definitions/";
+        assert.ok(schema.$ref.startsWith(prefix), `unsupported $ref ${schema.$ref}`);
+        const target = rootSchema.definitions?.[schema.$ref.slice(prefix.length)];
+        assert.ok(target !== undefined, `unresolved $ref ${schema.$ref}`);
+        errors.push(...validateDraft07(rootSchema, target, value, pointer));
+    }
+    if (schema.const !== undefined && value !== schema.const) {
+        errors.push(`${pointer}: expected const ${JSON.stringify(schema.const)}`);
+    }
+    if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+        errors.push(`${pointer}: expected one of ${JSON.stringify(schema.enum)}`);
+    }
+    if (schema.not !== undefined && validateDraft07(rootSchema, schema.not, value, pointer).length === 0) {
+        errors.push(`${pointer}: matched forbidden 'not' schema`);
+    }
+    if (Array.isArray(schema.allOf)) {
+        for (const sub of schema.allOf) {
+            errors.push(...validateDraft07(rootSchema, sub, value, pointer));
+        }
+    }
+    if (Array.isArray(schema.anyOf) && !schema.anyOf.some((sub) => validateDraft07(rootSchema, sub, value, pointer).length === 0)) {
+        errors.push(`${pointer}: failed all 'anyOf' branches`);
+    }
+    if (schema.if !== undefined) {
+        const matched = validateDraft07(rootSchema, schema.if, value, pointer).length === 0;
+        if (matched && schema.then !== undefined) {
+            errors.push(...validateDraft07(rootSchema, schema.then, value, pointer));
+        } else if (!matched && schema.else !== undefined) {
+            errors.push(...validateDraft07(rootSchema, schema.else, value, pointer));
+        }
+    }
+    if (schema.type !== undefined) {
+        const ok = schema.type === "object" ? (typeof value === "object" && value !== null && !Array.isArray(value))
+            : schema.type === "array" ? Array.isArray(value)
+                : typeof value === schema.type;
+        if (!ok) {
+            errors.push(`${pointer}: expected type ${schema.type}`);
+            return errors;
+        }
+    }
+    if (typeof value === "string") {
+        const length = Array.from(value).length;
+        if (schema.minLength !== undefined && length < schema.minLength) {
+            errors.push(`${pointer}: string shorter than minLength ${schema.minLength}`);
+        }
+        if (schema.maxLength !== undefined && length > schema.maxLength) {
+            errors.push(`${pointer}: string exceeds maxLength ${schema.maxLength}`);
+        }
+        if (schema.pattern !== undefined && !(new RegExp(schema.pattern, "u")).test(value)) {
+            errors.push(`${pointer}: string does not match /${schema.pattern}/`);
+        }
+        if (schema.format === "uri" && (!URL.canParse(value) || /\s/u.test(value))) {
+            errors.push(`${pointer}: invalid URI ${JSON.stringify(value)}`);
+        }
+    }
+    if (Array.isArray(value) && schema.items !== undefined) {
+        for (const [index, item] of value.entries()) {
+            errors.push(...validateDraft07(rootSchema, schema.items, item, `${pointer}[${index}]`));
+        }
+    }
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+        const keys = Object.keys(value);
+        if (schema.minProperties !== undefined && keys.length < schema.minProperties) {
+            errors.push(`${pointer}: fewer than ${schema.minProperties} properties`);
+        }
+        for (const req of schema.required ?? []) {
+            if (!Object.hasOwn(value, req)) errors.push(`${pointer}: missing required property '${req}'`);
+        }
+        if (schema.propertyNames !== undefined) {
+            for (const key of keys) {
+                errors.push(...validateDraft07(rootSchema, schema.propertyNames, key, `${pointer}.<key:${key}>`));
+            }
+        }
+        const props = schema.properties ?? {};
+        for (const key of keys) {
+            if (Object.hasOwn(props, key)) {
+                errors.push(...validateDraft07(rootSchema, props[key], value[key], `${pointer}.${key}`));
+            } else if (schema.additionalProperties === false) {
+                errors.push(`${pointer}: unexpected property '${key}'`);
+            } else if (typeof schema.additionalProperties === "object" && schema.additionalProperties !== null) {
+                errors.push(...validateDraft07(rootSchema, schema.additionalProperties, value[key], `${pointer}.${key}`));
+            }
+        }
+    }
+    return errors;
+};
+
+const validateMcpRegistryDocument = (doc) => {
+    const errors = validateDraft07(MCP_SERVER_SCHEMA, MCP_SERVER_SCHEMA, doc);
+    if (Array.isArray(doc?.packages)) {
+        for (const [index, pkg] of doc.packages.entries()) {
+            if (typeof pkg !== "object" || pkg === null) continue;
+            if (pkg.registryType === "oci") {
+                for (const forbidden of ["version", "registryBaseUrl", "fileSha256"]) {
+                    if (Object.hasOwn(pkg, forbidden)) {
+                        errors.push(`$.packages[${index}].${forbidden}: OCI packages must embed tag/digest in identifier and omit '${forbidden}'`);
+                    }
+                }
+                if (typeof pkg.identifier === "string" && !MCP_OCI_IDENTIFIER.test(pkg.identifier)) {
+                    errors.push(`$.packages[${index}].identifier: invalid MCP Registry OCI reference ${JSON.stringify(pkg.identifier)}`);
+                }
+            } else if (typeof pkg.registryType === "string" && ["npm", "pypi", "nuget"].includes(pkg.registryType) && typeof pkg.version !== "string") {
+                errors.push(`$.packages[${index}].version: '${pkg.registryType}' packages require an explicit version`);
+            }
+        }
+    }
+    return errors;
+};
+
+test("{§release-candidate-graph} server.json, agent.json, docker-compose.yml, and .well-known/security.txt conform to MCP/ACP Registry schemas and stay synchronized with plurnk-core release metadata", async () => {
     const corePkg = JSON.parse(await readFile(new URL("plurnk-core/package.json", rootUrl), "utf8"));
     const coreMajor = String(corePkg.version).split(".")[0];
     const serverJson = JSON.parse(await readFile(new URL("server.json", rootUrl), "utf8"));
@@ -270,6 +699,8 @@ test("{§release-candidate-graph} server.json, agent.json, docker-compose.yml, a
     const composeYaml = await readFile(new URL("docker-compose.yml", rootUrl), "utf8");
     const securityTxt = await readFile(new URL(".well-known/security.txt", rootUrl), "utf8");
 
+    assert.equal(serverJson.$schema, MCP_SERVER_SCHEMA.$id);
+    assert.deepEqual(validateMcpRegistryDocument(serverJson), []);
     assert.equal(serverJson.version, corePkg.version);
     assert.equal(serverJson.name, corePkg.mcpName);
     assert.ok(serverJson.description.length > 0 && serverJson.description.length <= 100);
@@ -279,14 +710,54 @@ test("{§release-candidate-graph} server.json, agent.json, docker-compose.yml, a
             p.registryType === "npm"
             && p.identifier === corePkg.name
             && p.version === corePkg.version
-            && p.transport?.type === "streamable-http"),
+            && p.transport?.type === "streamable-http"
+            && p.transport?.url === "http://127.0.0.1:1066/mcp"),
+    );
+    assert.ok(
+        Array.isArray(serverJson.packages)
+        && serverJson.packages.some((p) =>
+            p.registryType === "oci"
+            && p.identifier === `ghcr.io/plurnk/plurnk-service:${coreMajor}`
+            && p.version === undefined
+            && p.runtimeHint === "docker"
+            && p.transport?.type === "streamable-http"
+            && p.transport?.url === "http://127.0.0.1:1066/mcp"),
     );
 
+    assert.equal(agentJson.$schema, ACP_AGENT_SCHEMA.$id);
+    assert.deepEqual(validateDraft07(ACP_AGENT_SCHEMA, ACP_AGENT_SCHEMA, agentJson), []);
     assert.equal(agentJson.version, corePkg.version);
     assert.match(agentJson.id, /^[a-z][a-z0-9-]*$/u);
     assert.equal(agentJson.distribution?.npx?.package, "@plurnk/plurnk");
     assert.deepEqual(agentJson.distribution?.npx?.args, ["acp"]);
     assert.match(composeYaml, new RegExp(`^\\s*image:\\s*ghcr\\.io/plurnk/plurnk-service:${coreMajor}\\s*$`, "mu"));
+
+    // Negative structural checks verifying pinned MCP/ACP Registry validators reject non-conformant manifests.
+    assert.notDeepEqual(validateMcpRegistryDocument({ ...serverJson, name: "missing-namespace" }), []);
+    assert.notDeepEqual(validateMcpRegistryDocument({ ...serverJson, version: "latest" }), []);
+    assert.notDeepEqual(
+        validateMcpRegistryDocument({
+            ...serverJson,
+            packages: [{ registryType: "oci", identifier: "ghcr.io/plurnk/plurnk-service:14", version: "14.10.0", transport: { type: "stdio" } }],
+        }),
+        [],
+    );
+    assert.notDeepEqual(
+        validateMcpRegistryDocument({
+            ...serverJson,
+            packages: [{ registryType: "oci", identifier: "ghcr.io/plurnk/plurnk-service", transport: { type: "stdio" } }],
+        }),
+        [],
+    );
+    const { license_url: _omittedLicenseUrl, ...agentWithoutLicenseUrl } = agentJson;
+    assert.notDeepEqual(validateDraft07(ACP_AGENT_SCHEMA, ACP_AGENT_SCHEMA, agentWithoutLicenseUrl), []);
+    assert.notDeepEqual(
+        validateDraft07(ACP_AGENT_SCHEMA, ACP_AGENT_SCHEMA, {
+            ...agentJson,
+            distribution: { oci: { image: "ghcr.io/plurnk/plurnk-service:14" } },
+        }),
+        [],
+    );
 
     assert.match(securityTxt, /^Contact:\s*https:\/\//mu);
     const expires = /^Expires:\s*(\S+)\s*$/mu.exec(securityTxt)?.[1] ?? "";

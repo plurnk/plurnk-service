@@ -40,8 +40,8 @@ const CONTROLS = [
     "EVENTS_WEBHOOK_TTL_MS",
 ];
 export const SERVER_NAME = /^[a-z][a-z0-9_-]*$/;
-const ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
-const EXACT_ENV_REFERENCE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u;
+const ENV_REFERENCE = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}/gu;
+const EXACT_ENV_REFERENCE = /^\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/u;
 const SHA256_HEX = /^[0-9a-f]{64}$/u;
 
 interface DeclaredSkillPin {
@@ -328,7 +328,9 @@ export const configuredDefinitions = async (
                     throw new TypeError("The map key supplies the server name; entry name must match the map key or be omitted.");
                 }
                 const { name: _ignoredName, ...rest } = entry;
-                const type = Object.hasOwn(rest, "type") ? rest.type : (Object.hasOwn(rest, "command") ? "stdio" : "streamable-http");
+                const type = Object.hasOwn(rest, "type")
+                    ? (rest.type === "http" ? "streamable-http" : rest.type)
+                    : (Object.hasOwn(rest, "command") ? "stdio" : "streamable-http");
                 definition = readDefinition({ ...rest, type }, alias);
             } catch (cause) {
                 const configError = new ConfigurationError(key, `${key} must be a complete MCP server definition.`, { cause });
@@ -349,9 +351,13 @@ export const configuredDefinitions = async (
             selected.set(alias, { alias, definition, enabled: posture === "active", posture, provenance: { kind: "file", source: file, reference } });
         }
     };
-    for (const directory of directories) {
-        await addDocumentFile(join(directory, "mcp.json"));
-        for (const dropInFile of await listMcpDropInFilesDescending(directory)) {
+    for (const source of directories) {
+        if (source.endsWith(".json")) {
+            await addDocumentFile(source);
+            continue;
+        }
+        await addDocumentFile(join(source, "mcp.json"));
+        for (const dropInFile of await listMcpDropInFilesDescending(source)) {
             await addDocumentFile(dropInFile);
         }
     }
@@ -399,7 +405,7 @@ const parseRegistryAuth = (raw: string): RegistryAuthorization | null => {
     if (trimmed === "wag") return { type: "wag" };
     if (EXACT_ENV_REFERENCE.test(trimmed)) return { type: "bearer", token: trimmed };
     const syntaxRefusal =
-        'PLURNK_MCP_REGISTRY_AUTH must be empty, "wag", an environment reference "${VAR}", or {"type":"bearer"|"wag",...}.';
+        'PLURNK_MCP_REGISTRY_AUTH must be empty, "wag", an environment reference "${VAR}" / "${env:VAR}", or {"type":"bearer"|"wag",...}.';
     if (!trimmed.startsWith("{")) {
         throw new ConfigurationError("PLURNK_MCP_REGISTRY_AUTH", syntaxRefusal);
     }

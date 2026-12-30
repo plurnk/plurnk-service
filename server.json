@@ -19,6 +19,15 @@
                 "type": "streamable-http",
                 "url": "http://127.0.0.1:1066/mcp"
             }
+        },
+        {
+            "registryType": "oci",
+            "identifier": "ghcr.io/plurnk/plurnk-service:14",
+            "runtimeHint": "docker",
+            "transport": {
+                "type": "streamable-http",
+                "url": "http://127.0.0.1:1066/mcp"
+            }
         }
     ]
 }

@@ -11,7 +11,13 @@ import {
     type McpHttpHandler,
 } from "@modelcontextprotocol/server";
 import type { RuntimeAvailability, RuntimeDecl } from "@plurnk/plurnk-execs";
-import type { FunctionalityPreparation, McpServerDefinition, ProblemDetails } from "@plurnk/plurnk-contracts";
+import type {
+    FunctionalityPreparation,
+    FunctionalityProvenance,
+    McpServerDefinition,
+    Notice,
+    ProblemDetails,
+} from "@plurnk/plurnk-contracts";
 import { z } from "zod/v4";
 import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
 import { serveOAuthMcp } from "./oauth-fixture.ts";
@@ -57,7 +63,10 @@ export interface Prepared {
 interface Adapter {
     readonly family: string;
     readonly namespaceOwner: string;
-    available(identity: { workspaceId: number } | { scope: "service" }): Promise<readonly { alias: string; definition: object; enabled: boolean }[]>;
+    available(identity: { workspaceId: number } | { scope: "service" }): Promise<
+        readonly { alias: string; definition: McpServerDefinition; enabled: boolean; provenance?: FunctionalityProvenance }[]
+    >;
+    configurationNotices?(identity: { workspaceId: number }): readonly Notice[];
     readonly example?: { readonly alias: string; readonly definition: object };
     readonly discovery?: { readonly inputs: readonly string[]; readonly required?: readonly string[]; readonly emptyListsAll?: boolean; readonly details?: string };
     discover?(
