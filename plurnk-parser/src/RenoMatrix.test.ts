@@ -566,6 +566,25 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                 expectedOps: 'plurnk.edit({"path":"config.json","range":"1,-1","text":"{}\\n"}) // write config',
             },
             {
+                label: "whole-body edit targeting an invented note:// URI lowers to canonical plurnk.note",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "note verbatim entries 1-25",
+                        arguments: { path: "note://main/1-25-verbatim", text: "Entry 0001: routine ledger record." },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "note",
+                    aside: "note verbatim entries 1-25",
+                    arguments: { text: "Entry 0001: routine ledger record." },
+                },
+                expectedOps: 'plurnk.note({"text":"Entry 0001: routine ledger record."}) // note verbatim entries 1-25',
+            },
+            {
                 label: "str_replace_editor view command routes to plurnk.read with view_range",
                 call: {
                     name: "mcp",
