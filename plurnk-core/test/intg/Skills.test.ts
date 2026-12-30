@@ -142,7 +142,7 @@ test("{§agent-skills-directory} {§skills-sources}: discovery, installation and
         const result = await action("add", { alias: candidate.alias, ...(candidate.definition as object) }) as { status: number };
         assert.equal(result.status, 201);
     }
-    const catalog = await operate({ ...findStmt(parsePath("skill://*/SKILL.md")), lineMarker: { marks: [1, -1] } });
+    const catalog = await operate({ ...findStmt(parsePath("skill://*/SKILL.md")), lineMarker: { marks: [1, -1] satisfies [number, number] } });
     assert.equal(catalog.status, 200, JSON.stringify(catalog));
     assert.ok(Array.isArray(catalog.results));
     const paths = (catalog.results.flat() as Array<{ path: string }>).map(({ path }) => path);

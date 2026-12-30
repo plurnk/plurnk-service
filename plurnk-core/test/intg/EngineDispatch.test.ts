@@ -250,7 +250,7 @@ for (const op of ["read", "find"] as const) {
             assert.equal(result.status, 400);
             assert.equal(result.problem?.type, "https://problems.plurnk.xyz/engine/dispatcher/target-required");
             assert.equal(result.problem?.detail, `${op} requires a target path.`);
-            const local = await engine.dispatch({ statement: { ...statement, target: { kind: "local", raw: "example.txt" } }, ...env, sequence: 2, origin: "model" });
+            const local = await engine.dispatch({ statement: { ...statement, target: { kind: "local" as const, raw: "example.txt" } }, ...env, sequence: 2, origin: "model" });
             assert.equal(local.status, 404, "the bare path reaches file resolution rather than missing-target refusal");
             assert.equal(local.problem?.type, "https://problems.plurnk.xyz/scheme/file/entry-not-found");
         } finally { await db.close(); }

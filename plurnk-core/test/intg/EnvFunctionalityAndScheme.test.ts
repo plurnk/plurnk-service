@@ -411,7 +411,7 @@ test("{§env-functionality} env:///NAME addresses workspace scope and env://<ses
         return definition === undefined ? undefined : `${definition.origin}:${definition.state}`;
     };
     const find = async (path: string, matcher: ReturnType<typeof regex> | null = null): Promise<string[]> => {
-        const result = await dispatch({ ...findStmt(parsePath(path), matcher), lineMarker: { marks: [1, -1] } });
+        const result = await dispatch({ ...findStmt(parsePath(path), matcher), lineMarker: { marks: [1, -1] satisfies [number, number] } });
         assert.equal(result.status, 200, JSON.stringify(result));
         assert.ok(Array.isArray(result.results));
         return (result.results.flat() as Array<{ path: string }>).map((item) => item.path);
