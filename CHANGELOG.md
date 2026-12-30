@@ -8,6 +8,41 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.10.0 — 2026-12-30
+
+Features:
+
+- parser: lower model-tier whole-body edit on invented note:// URIs to plurnk.note (#1849)
+- release: stamp and attach install.sh asset to plurnk releases (#1844)
+- core: wire 3-state posture, session selection, and host.db v2 (#1840)
+- families: add opt-in posture, persona skills/mcp, and skill egress/cache (#1840)
+- providers: enforce PLURNK_PROVIDERS_HOSTS outbound egress host allowlist (#1840)
+- contracts: add opt-in posture, selection scopes, policy, and tree fingerprints (#1840)
+- execs: add PLURNK_EXECS_LAUNCHER external OS wrapper seam (#1841)
+- providers: add PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS physical ceiling (#1838)
+
+Fixes:
+
+- core: roll up untracked folders in shallow find and clarify Turn-0 members (#1850)
+- core: await unwinding terminal drains on /share while keeping O(1) cancel barriers (#1845)
+- core: contain non-strict skill cache errors and scope MCP session selection (#1840)
+- core: harden StorageAccounting fs scans and skip unlimited per-turn probes (#1848)
+- core: bound search-index parsing at 8 MiB under sizeExclusion (#1847)
+- mimetypes-text-csv: stream CSV validation and first-record headers (#1847)
+- digest: keep settled zero-output subagents non-partial in ATIF (#1845)
+- core: hold cancelled root loop termination on subtree drains (#1845)
+- providers: honor PLURNK_PROVIDERS_REASONING_EFFORTS on compatible routes (#1843)
+- providers: preserve DeepSeek and Z.ai compat on proxy routes (#1839)
+
+Refactors:
+
+- contracts: share normalizeFunctionalitySelectors across client-kit and personas (#1840)
+
+Documentation:
+
+- execs-common: document pipe-closure settlement and teardown in sh.md (#1842)
+- changelog: record 14.9.1 release (#1836)
+
 ## 14.9.1 — 2026-12-29
 
 Fixes:
