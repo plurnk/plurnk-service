@@ -310,6 +310,67 @@ export const routeExecTarget = async (
     return { defaultCwd, target, resourceSource };
 };
 
+export const validateExplicitCwd = async (
+    args: {
+        readonly runtime: string;
+        readonly exactTarget: string | undefined;
+        readonly explicitCwd: string | null | undefined;
+        readonly defaultCwd: string;
+    },
+): Promise<{ cwd: string } | ExecAdmissionResult> => {
+    const { runtime, exactTarget, explicitCwd, defaultCwd } = args;
+    if (typeof explicitCwd !== "string" || explicitCwd.length === 0) {
+        return { cwd: defaultCwd };
+    }
+    const recoveryArgs = exactTarget !== undefined
+        ? `{ script: ${JSON.stringify(exactTarget)}, cwd: "." }`
+        : '{ cwd: ".", text: "..." }';
+    const recovery = `mcp({ server: "plurnk", tool: ${JSON.stringify(runtime)}, aside: "...", arguments: ${recoveryArgs} })`;
+    if (/[\r\n\0]/u.test(explicitCwd)) {
+        return refuseExec(
+            runtime,
+            "cwd-not-found",
+            `Working directory '${explicitCwd}' does not exist.`,
+            recovery,
+            { cwd: explicitCwd },
+        );
+    }
+    const resolvedCwd = isAbsolute(explicitCwd) ? explicitCwd : resolve(defaultCwd, explicitCwd);
+    try {
+        const st = await stat(resolvedCwd);
+        if (!st.isDirectory()) {
+            return refuseExec(
+                runtime,
+                "cwd-not-a-directory",
+                `Working directory '${explicitCwd}' is not a directory.`,
+                recovery,
+                { cwd: explicitCwd },
+            );
+        }
+        return { cwd: resolvedCwd };
+    } catch (cause) {
+        const code = errnoCode(cause);
+        if (code === "ENOENT" || code === "ENOTDIR" || code === "ENAMETOOLONG") {
+            return refuseExec(
+                runtime,
+                "cwd-not-found",
+                `Working directory '${explicitCwd}' does not exist.`,
+                recovery,
+                { cwd: explicitCwd },
+            );
+        }
+        console.error(`Execution working directory classification failed for '${resolvedCwd}':`, cause);
+        return Results.failure(
+            "scheme:exec",
+            "cwd-classification-failed",
+            500,
+            `Working directory '${explicitCwd}' could not be inspected: ${ErrorDetail.preview(cause)}`,
+            {},
+            { cwd: explicitCwd, stage: "cwd-classification" },
+        );
+    }
+};
+
 export const prepareInvocation = async (
     executor: Executor,
     args: {
@@ -346,9 +407,10 @@ export const inspectScriptTarget = async (
         readonly cwd: string | null;
         readonly defaultCwd: string;
         readonly hasBody: boolean;
+        readonly explicitCwd?: boolean;
     },
 ): Promise<{ target: string | null; cwd: string | null } | ExecAdmissionResult> => {
-    const { runtime, defaultCwd, hasBody } = args;
+    const { runtime, defaultCwd, hasBody, explicitCwd = false } = args;
     let { cwd } = args;
     let target: string | null = args.target;
     const inspected = isAbsolute(target) ? target : resolve(cwd ?? process.cwd(), target);
@@ -371,7 +433,7 @@ export const inspectScriptTarget = async (
             }
         }
     }
-    if (kind === "directory" && hasBody && cwd === defaultCwd) {
+    if (kind === "directory" && hasBody && !explicitCwd && cwd === defaultCwd) {
         cwd = inspected;
         target = null;
     } else if (kind === "directory") {

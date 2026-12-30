@@ -273,7 +273,7 @@ export const isSlashLiteralCandidate = (raw: string): boolean => {
     return tail.length > 0 && !/^[ \t]*-?[A-Za-z]*[ \t]*$/u.test(tail);
 };
 
-const tryParseSlashRegex = (raw: string):
+const tryParseSlashRegex = (raw: string, modelTier = false):
     { ok: true; pattern: string; flags: string }
     | { ok: false; reason: "empty" }
     | { ok: false; reason: "trailing" }
@@ -309,7 +309,10 @@ const tryParseSlashRegex = (raw: string):
         catch (e) { return { ok: false, reason: "invalid", detail: detail(e), flags: inline.flags, pattern: inline.pattern }; }
         return { ok: true, pattern: inline.pattern, flags: inline.flags };
     }
-    const authored = raw.slice(i + 1);
+    const rawAuthored = raw.slice(i + 1);
+    const authored = modelTier && /^[A-Za-z]*[\t ]+$/u.test(rawAuthored)
+        ? rawAuthored.replace(/[\t ]+$/u, "")
+        : rawAuthored;
     // {§matcher-prefix-claims} — `-i` after the closing slash is the flag `i`, as a shell would take it.
     const shell = /^[\t ]*-([A-Za-z]+)[\t ]*$/u.exec(authored);
     const trailing = shell === null ? /^([A-Za-z]*)[\t ]/u.exec(authored) : null;
@@ -393,7 +396,81 @@ const readBranchSlashList = (raw: string): { pattern: string; flags: string } | 
     return { pattern, flags };
 };
 
-const readRegexList = (raw: string): { pattern: string; flags: string } | null => {
+const splitTopLevelPipes = (input: string): string[] => {
+    const parts: string[] = [];
+    let inClass = false;
+    let parenDepth = 0;
+    let start = 0;
+    for (let i = 0; i < input.length; i += 1) {
+        const ch = input[i];
+        if (ch === "\\") { i += 1; continue; }
+        if (ch === "[" && !inClass) { inClass = true; continue; }
+        if (ch === "]" && inClass) { inClass = false; continue; }
+        if (inClass) continue;
+        if (ch === "(") { parenDepth += 1; continue; }
+        if (ch === ")" && parenDepth > 0) { parenDepth -= 1; continue; }
+        if (ch === "|" && parenDepth === 0) {
+            parts.push(input.slice(start, i));
+            start = i + 1;
+        }
+    }
+    parts.push(input.slice(start));
+    return parts;
+};
+
+const readMixedPipeRegexList = (raw: string): { pattern: string; flags: string } | null => {
+    if (!raw.startsWith("/") || raw.startsWith("//")) return null;
+    const rawParts = splitTopLevelPipes(raw);
+    if (rawParts.length < 2 || rawParts.some((part) => part.length === 0)) return null;
+    const branches: Array<{ kind: "closed" | "unclosed-slash" | "unslashed"; pattern: string; flags: string }> = [];
+    for (let idx = 0; idx < rawParts.length; idx += 1) {
+        const prevClosed = idx > 0 && branches[idx - 1]?.kind === "closed";
+        const candidate = prevClosed ? rawParts[idx].replace(/^[\t ]+/u, "") : rawParts[idx];
+        if (candidate.length === 0) return null;
+        if (candidate.startsWith("/")) {
+            if (candidate.startsWith("//")) return null;
+            const closeIdx = regexClose(candidate);
+            if (closeIdx > 1) {
+                const tail = candidate.slice(closeIdx + 1).replace(/[\t ]+$/u, "");
+                if (!/^[dgimsuvy]*$/u.test(tail)) return null;
+                const parsed = tryParseSlashRegex(`${candidate.slice(0, closeIdx + 1)}${tail}`, true);
+                if (!parsed.ok) return null;
+                branches.push({ kind: "closed", pattern: parsed.pattern, flags: parsed.flags });
+                continue;
+            }
+            if (closeIdx !== -1) return null;
+            const inner = candidate.slice(1);
+            if (inner.length === 0 || !/^[A-Za-z0-9_^\\.([\t '<"-]/u.test(inner)) return null;
+            const parsed = tryParseSlashRegex(candidate, true);
+            if (!parsed.ok) return null;
+            branches.push({ kind: "unclosed-slash", pattern: parsed.pattern, flags: parsed.flags });
+            continue;
+        }
+        if (idx === rawParts.length - 1 && /(?<!\/)\/[dgimsuvy]*[\t ]*$/u.test(candidate)) {
+            return null;
+        }
+        const inline = liftInlineFlags(normalizeRegexAnchors(candidate), "");
+        let branchPattern = inline.pattern;
+        try {
+            new RegExp(branchPattern, inline.flags);
+        } catch {
+            const repaired = repairUnbalancedRegexDelimiters(branchPattern);
+            if (repaired === null) return null;
+            try { new RegExp(repaired, inline.flags); } catch { return null; }
+            branchPattern = repaired;
+        }
+        branches.push({ kind: "unslashed", pattern: branchPattern, flags: inline.flags });
+    }
+    const hasClosed = branches.some((b) => b.kind === "closed");
+    const slashCount = branches.filter((b) => b.kind !== "unslashed").length;
+    if (!hasClosed && slashCount < 2) return null;
+    const pattern = branches.map((b) => `(?:${b.pattern})`).join("|");
+    const flags = Array.from(new Set(branches.map((b) => b.flags).join(""))).join("");
+    try { new RegExp(pattern, flags); } catch { return null; }
+    return { pattern, flags };
+};
+
+const readRegexList = (raw: string, modelTier = false): { pattern: string; flags: string } | null => {
     const items: string[] = [];
     let rest = raw;
     let closedListOk = true;
@@ -405,7 +482,7 @@ const readRegexList = (raw: string): { pattern: string; flags: string } | null =
         if (after === null) { closedListOk = false; break; }
         items.push(rest.slice(0, close + 1 + after[1].length));
         const tail = after[2];
-        if (tail === "") break;
+        if (tail === "" || (modelTier && /^[\t ]+$/u.test(tail))) break;
         const sep = /^\s*(?:,|\|)\s*(?=\/)/u.exec(tail);
         if (sep === null) { closedListOk = false; break; }
         rest = tail.slice(sep[0].length);
@@ -414,7 +491,7 @@ const readRegexList = (raw: string): { pattern: string; flags: string } | null =
         const parsed: Array<{ pattern: string; flags: string }> = [];
         let allOk = true;
         for (const item of items) {
-            const result = tryParseSlashRegex(item);
+            const result = tryParseSlashRegex(item, modelTier);
             if (!result.ok) { allOk = false; break; }
             parsed.push({ pattern: result.pattern, flags: result.flags });
         }
@@ -427,7 +504,9 @@ const readRegexList = (raw: string): { pattern: string; flags: string } | null =
             } catch { /* fall through */ }
         }
     }
-    return readBranchSlashList(raw);
+    const branchList = readBranchSlashList(raw);
+    if (branchList !== null) return branchList;
+    return modelTier ? readMixedPipeRegexList(raw) : null;
 };
 
 const repairUnescapedInteriorSlashes = (raw: string): { pattern: string; flags: string } | null => {
@@ -511,12 +590,42 @@ const normalizeJsonPathFilterEquals = (raw: string): string => {
     return out;
 };
 
+export const foldRegexModifierFlags = (matcher: MatcherBody, extraFlags: string): MatcherBody => {
+    if (extraFlags.length === 0) return matcher;
+    if (matcher.dialect === "regex") {
+        const flags = Array.from(new Set(matcher.flags + extraFlags)).join("");
+        try {
+            new RegExp(matcher.pattern, flags);
+            return { ...matcher, flags };
+        } catch {
+            return matcher;
+        }
+    }
+    if (matcher.dialect === "glob") {
+        const inline = liftInlineFlags(normalizeRegexAnchors(matcher.raw), extraFlags);
+        try {
+            new RegExp(inline.pattern, inline.flags);
+            return { dialect: "regex", raw: matcher.raw, pattern: inline.pattern, flags: inline.flags };
+        } catch {
+            const repaired = repairUnbalancedRegexDelimiters(inline.pattern);
+            if (repaired !== null) {
+                try {
+                    new RegExp(repaired, inline.flags);
+                    return { dialect: "regex", raw: matcher.raw, pattern: repaired, flags: inline.flags };
+                } catch { /* fall through */ }
+            }
+        }
+    }
+    return matcher;
+};
+
 // {§matcher-prefix-claims}
-export const parseMatcher = (body: string, op = "read", _pos: Position = { line: 0, column: 0 }): MatcherBody => {
+export const parseMatcher = (body: string, op = "read", _pos: Position = { line: 0, column: 0 }, modelTier = false): MatcherBody => {
     const raw = body.replace(/(?:\r\n|\r|\n)$/u, "");
     if (/[\r\n]/u.test(raw)) {
-        if (raw.startsWith("/") && !raw.startsWith("//") && /(?<!\\)\/[dgimsuvy]*$/u.test(raw)) {
-            const regex = tryParseSlashRegex(raw);
+        const multiCandidate = modelTier ? raw.replace(/(?<=(?<!\\)\/[dgimsuvy]*)[\t ]+$/u, "") : raw;
+        if (multiCandidate.startsWith("/") && !multiCandidate.startsWith("//") && /(?<!\\)\/[dgimsuvy]*$/u.test(multiCandidate)) {
+            const regex = tryParseSlashRegex(multiCandidate, modelTier);
             if (regex.ok) return { dialect: "regex", raw, pattern: regex.pattern, flags: regex.flags };
         }
         return { dialect: "glob", raw };
@@ -542,8 +651,15 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
                 && /(?:[|\s]|\.\*)/u.test(raw)
             ) {
                 const singleSlash = `/${raw.slice(2).replaceAll(/\|\/\/+/gu, "|")}`;
-                const asRegex = tryParseSlashRegex(singleSlash);
+                const asRegex = tryParseSlashRegex(singleSlash, modelTier);
                 if (asRegex.ok) return { dialect: "regex", raw, pattern: asRegex.pattern, flags: asRegex.flags };
+            }
+            if (modelTier && (op === "find" || op === "read")) {
+                const inline = liftInlineFlags(normalizeRegexAnchors(raw), "");
+                try {
+                    new RegExp(inline.pattern, inline.flags);
+                    return { dialect: "regex", raw, pattern: inline.pattern, flags: inline.flags };
+                } catch { /* fall through */ }
             }
             return unreadable(raw, `pattern leads with \`//\` but is not a valid xpath selector - ${detail(e)}`,
                 "Write an XPath 1.0 selector after `//`, such as `//dependencies/*`.");
@@ -572,10 +688,10 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
     if (raw.startsWith("/")) {
         const escapedXPath = tryParseEscapedSlashXPath(raw);
         if (escapedXPath !== null) return { dialect: "xpath", raw: escapedXPath };
-        const regex = tryParseSlashRegex(raw);
+        const regex = tryParseSlashRegex(raw, modelTier);
         if (regex.ok) return { dialect: "regex", raw, pattern: regex.pattern, flags: regex.flags };
         if (op === "find" || op === "read") {
-            const list = readRegexList(raw);
+            const list = readRegexList(raw, modelTier);
             if (list !== null) return { dialect: "regex", raw, pattern: list.pattern, flags: list.flags };
         }
         if (isSedRange(raw)) return unreadable(raw,
@@ -599,7 +715,8 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
                 } catch { /* fall through */ }
             }
             if ((op === "find" || op === "read") && !isSedRange(raw)) {
-                const interiorSlash = repairUnescapedInteriorSlashes(raw);
+                const interiorCandidate = modelTier ? raw.replace(/(?<=(?<!\\)\/[dgimsuvy]*)[\t ]+$/u, "") : raw;
+                const interiorSlash = repairUnescapedInteriorSlashes(interiorCandidate);
                 if (interiorSlash !== null) {
                     return { dialect: "regex", raw, pattern: interiorSlash.pattern, flags: interiorSlash.flags };
                 }
@@ -633,7 +750,7 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
     }
     if (raw.startsWith("~")) {
         if (raw.startsWith("~^") || (raw.startsWith("~/") && raw.length > 2 && !raw.startsWith("~//"))) {
-            const inner = parseMatcher(raw.slice(1), op);
+            const inner = parseMatcher(raw.slice(1), op, { line: 0, column: 0 }, modelTier);
             if (inner.dialect === "regex") return { ...inner, raw };
         }
         return { dialect: "fts", raw };

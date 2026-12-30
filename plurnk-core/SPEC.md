@@ -710,15 +710,16 @@ External cancellation records `terminated_by = 'cancel'` ({§methods}) and prepe
 
 ## §exec Executions
 
-AST: `{ runtime, target, body: string | null, lineMarker }`. Execution refuses a non-null scope (`400 scope-unsupported`, {§exec-lifetime}).
+AST: `{ runtime, target, cwd?: string | null, env?: Record<string, string>, body: string | null, lineMarker }`. Execution refuses a non-null scope (`400 scope-unsupported`, {§exec-lifetime}).
 
 ### §exec-target-routing Target routing, scratch realization, and registry resolution
 
-The engine routes unconditionally to `exec`, resolves `runtime` from the workspace snapshot at dispatch (installed base plus {§module-lifecycle} overlays; unknown tag `400`, unavailable probe `501`, configuration failure `503` {§configuration-repair-path}), validates the runtime invocation or tool registry ({§executor-discovery}) before effect admission, and prepares arguments under {§executor-contract} using `project_root` (or daemon cwd when headless) as default `cwd`.
+The engine routes unconditionally to `exec`, resolves `runtime` from the workspace snapshot at dispatch (installed base plus {§module-lifecycle} overlays; unknown tag `400`, unavailable probe `501`, configuration failure `503` {§configuration-repair-path}), validates the runtime invocation or tool registry ({§executor-discovery}) before effect admission, validates any explicit `statement.cwd` against disk before proposal or spawn, and prepares arguments under {§executor-contract} using `project_root` (or daemon cwd when headless) as default `cwd`.
 
 | Target / Condition | Outcome |
 | --- | --- |
-| `script` target: file / directory + body / directory alone | Runs the file / uses directory as `cwd` for inline body / refused `400 target-not-a-program`. |
+| Explicit `cwd` (`ExecStatement.cwd`) | Resolved relative to default `cwd`; missing directory refuses `400 cwd-not-found` (`Working directory '*cwd*' does not exist.`) and non-directory path refuses `400 cwd-not-a-directory` (`Working directory '*cwd*' is not a directory.`) with working-form `recovery` ({§diagnostic-observation}) before proposing or spawning. |
+| `script` target: file / directory + body (no explicit `cwd`) / directory alone or with explicit `cwd` | Runs the file / uses directory as `cwd` for inline body / refused `400 target-not-a-program`. |
 | Absent path on `script` target | Refused `400 target-not-found` (`No *runtime* script or tool exists at '*target*'.`, {§diagnostic-observation}), naming another executor's tool (`toolRuntimes`) or another executor (`` `python3` is its own executor. ``) in `recovery` when applicable. |
 | Bare shell command naming another runtime's tool | Exits 127 and records `404 program-is-a-tool` (`exitCode: 127`, `toolRuntimes`, `tool`); unknown programs keep `200` with `exitCode: 127`. |
 | `plurnk:///*` or `mcp:///*` target | Refused `400 target-is-documentation` before realization. |

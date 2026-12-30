@@ -482,6 +482,86 @@ test("{§exec-target-routing} a directory target with a body runs there; with no
     });
 });
 
+test("{§exec-target-routing} {§diagnostic-observation}: explicit ExecStatement.cwd validates missing and non-directory paths with 400 before proposal or spawn and runs valid cwd with or without script (#1862)", async () => {
+    await withWorkspace(async (ctx) => {
+        const root = await mkdtemp(join(tmpdir(), "exec-explicit-cwd-"));
+        try {
+            await mkdir(join(root, "subdir"));
+            await writeFile(join(root, "not-a-dir.txt"), "regular file\n", "utf8");
+            await writeFile(join(root, "subdir", "check.mjs"), 'console.log(JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }));\n', "utf8");
+            await rootWorkspace(ctx.db, ctx.workspaceId, root);
+
+            // 1. Missing explicit `cwd` refuses 400 `cwd-not-found` before minting a pending proposal.
+            const missingCwd = await ctx.engine.dispatch({
+                statement: { ...execStmt("sh", null, "pwd"), cwd: "does-not-exist" },
+                workspaceId: ctx.workspaceId,
+                sessionId: ctx.sessionId,
+                loopId: ctx.loopId,
+                turnId: ctx.turnId,
+                sequence: 1,
+                origin: "model",
+            });
+            assert.equal(missingCwd.status, 400);
+            assert.equal(missingCwd.problem?.type, "https://problems.plurnk.xyz/scheme/exec/cwd-not-found");
+            assert.equal(missingCwd.problem?.detail, "Working directory 'does-not-exist' does not exist.");
+            assert.match(missingCwd.problem?.recovery ?? "", /^mcp\(\{ server: "plurnk", tool: "sh", aside: "\.\.\.", arguments: \{/u);
+            assert.deepEqual(await ctx.engine.pendingProposals(ctx.workspaceId), []);
+
+            // 2. Non-directory explicit `cwd` refuses 400 `cwd-not-a-directory` before minting a pending proposal.
+            const fileCwd = await ctx.engine.dispatch({
+                statement: { ...execStmt("sh", null, "pwd"), cwd: "not-a-dir.txt" },
+                workspaceId: ctx.workspaceId,
+                sessionId: ctx.sessionId,
+                loopId: ctx.loopId,
+                turnId: ctx.turnId,
+                sequence: 2,
+                origin: "model",
+            });
+            assert.equal(fileCwd.status, 400);
+            assert.equal(fileCwd.problem?.type, "https://problems.plurnk.xyz/scheme/exec/cwd-not-a-directory");
+            assert.equal(fileCwd.problem?.detail, "Working directory 'not-a-dir.txt' is not a directory.");
+            assert.match(fileCwd.problem?.recovery ?? "", /^mcp\(\{ server: "plurnk", tool: "sh", aside: "\.\.\.", arguments: \{/u);
+            assert.deepEqual(await ctx.engine.pendingProposals(ctx.workspaceId), []);
+
+            // 3. Valid explicit `cwd` + relative `script` resolves `script` inside `cwd` and executes in `cwd`.
+            const proposed = deferred<number>();
+            const pending = ctx.engine.dispatch({
+                statement: { ...execStmt("js", "check.mjs", "--flag"), cwd: "subdir" },
+                workspaceId: ctx.workspaceId,
+                sessionId: ctx.sessionId,
+                loopId: ctx.loopId,
+                turnId: ctx.turnId,
+                sequence: 3,
+                origin: "model",
+                onDispatch: (id) => proposed.resolve(id),
+            });
+            const id = await proposed.promise;
+            ctx.engine.resolveProposal(id, { decision: "accept" });
+            assert.equal((await pending).status, 200);
+            await ctx.exec.idle();
+            const row = await ctx.db.test_get_log_entry_by_id.get<{ attrs: string }>({ id });
+            const { pathname } = JSON.parse(row!.attrs) as { pathname: string };
+            const read = await ctx.engine.dispatch({
+                statement: readStmt(urlPath("exec", pathname)),
+                workspaceId: ctx.workspaceId,
+                sessionId: ctx.sessionId,
+                loopId: ctx.loopId,
+                turnId: ctx.turnId,
+                sequence: 4,
+                origin: "model",
+            });
+            assert.equal(read.status, 200);
+            assert.deepEqual(JSON.parse(String((read as { content?: string }).content)), {
+                cwd: join(root, "subdir"),
+                argv: ["--flag"],
+            });
+        } finally {
+            await ctx.exec.idle();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+});
+
 test("{§exec-target-routing} an absent local target under a project root is refused before any proposal, naming the target and never the root", async () => {
     await withWorkspace(async (ctx) => {
         const root = await mkdtemp(join(tmpdir(), "exec-target-absent-"));

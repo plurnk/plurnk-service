@@ -1526,4 +1526,224 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
         const strictEmptyTool = PlurnkParser.lowerToolCall("read", "", { path: "a.txt" });
         assert.equal(strictEmptyTool.items[0]?.kind, "error");
     });
+
+    test("{§reno} {§exec-target-routing}: routes exec cwd/workdir aliases to ExecStatement.cwd and normalizes DeepSWE XML leaks, regex modifiers, asstr, and edit range '@@' (#1862)", () => {
+        // 1. `cwd`, `workdir`, `working_directory`, `workingDirectory` route to `ExecStatement.cwd` (never `ExecStatement.target`)
+        for (const cwdKey of ["cwd", "workdir", "working_directory", "workingDirectory"] as const) {
+            const cwdOnly = singleStatement(
+                PlurnkParser.lowerMcpCall({
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "sh",
+                        aside: "run in subdir",
+                        arguments: { [cwdKey]: "packages/sub", text: "pwd" },
+                    },
+                }),
+            );
+            assert.equal("runtime" in cwdOnly ? cwdOnly.target : "wrong", null);
+            assert.equal("runtime" in cwdOnly ? cwdOnly.cwd : "wrong", "packages/sub");
+            assert.deepEqual(PlurnkParser.toMcpCall(cwdOnly), {
+                server: "plurnk",
+                tool: "sh",
+                aside: "run in subdir",
+                arguments: { cwd: "packages/sub", text: "pwd" },
+            });
+            assert.equal(PlurnkParser.stringify([cwdOnly]), 'plurnk.sh({"cwd":"packages/sub","text":"pwd"}) // run in subdir');
+
+            const cwdWithScript = singleStatement(
+                PlurnkParser.lowerMcpCall({
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "python3",
+                        aside: "run script in subdir",
+                        arguments: { script: "scripts/check.py", [cwdKey]: "packages/sub", text: "--fast" },
+                    },
+                }),
+            );
+            assert.equal("runtime" in cwdWithScript ? cwdWithScript.target?.raw : "wrong", "scripts/check.py");
+            assert.equal("runtime" in cwdWithScript ? cwdWithScript.cwd : "wrong", "packages/sub");
+            assert.deepEqual(PlurnkParser.toMcpCall(cwdWithScript), {
+                server: "plurnk",
+                tool: "python3",
+                aside: "run script in subdir",
+                arguments: { script: "scripts/check.py", cwd: "packages/sub", text: "--fast" },
+            });
+        }
+
+        // Statements tier also routes `cwd` to `ExecStatement.cwd` while keeping `workdir` strict and retaining directory-in-`target` fallback on `script`/`path`.
+        const strictCwd = singleStatement(PlurnkParser.parseStatements('plurnk.sh({"cwd":"packages/sub","text":"pwd"})'));
+        assert.equal("runtime" in strictCwd ? strictCwd.target : "wrong", null);
+        assert.equal("runtime" in strictCwd ? strictCwd.cwd : "wrong", "packages/sub");
+        assert.equal(PlurnkParser.parseStatements('plurnk.sh({"workdir":"packages/sub","text":"pwd"})').items[0]?.kind, "error");
+        const pathDirFallback = singleStatement(PlurnkParser.parseStatements('plurnk.sh({"path":"packages/sub","text":"pwd"})'));
+        assert.equal("runtime" in pathDirFallback ? pathDirFallback.target?.raw : "wrong", "packages/sub");
+        assert.equal("runtime" in pathDirFallback ? pathDirFallback.cwd : "wrong", undefined);
+
+        // 2. Trailing `">...` XML/DSML invoke-boundary leak in `tool`/`server` + `<parameter name="aside">...` recovery + `asstr` aside alias
+        const leakedNote = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: 'plurnk">\n',
+                    tool: 'note">\n<parameter name="aside">edit plan ready',
+                    arguments: { text: "Ready to patch." },
+                },
+            }),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(leakedNote), {
+            server: "plurnk",
+            tool: "note",
+            aside: "edit plan ready",
+            arguments: { text: "Ready to patch." },
+        });
+
+        const explicitAsidePreserved = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: 'note">\n<parameter name="aside">leaked aside</parameter>',
+                    aside: "explicit aside",
+                    arguments: { text: "Body." },
+                },
+            }),
+        );
+        assert.equal(explicitAsidePreserved.aside, "explicit aside");
+
+        const asstrEnvelope = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "read",
+                    asstr: "outer asstr aside",
+                    arguments: { path: "src/index.ts" },
+                },
+            }),
+        );
+        assert.equal(asstrEnvelope.aside, "outer asstr aside");
+
+        const asstrInner = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "read",
+                    arguments: { path: "src/index.ts", asstr: "inner asstr aside" },
+                },
+            }),
+        );
+        assert.equal(asstrInner.aside, "inner asstr aside");
+
+        // 3. `pattern_mods` and unambiguous `[ims]+` `flags` fold onto `find`/`read` regex matchers; trailing space, mixed `/a/|/b` & `/a/|b`, and `//...` non-XPath regexes normalize
+        const withPatternMods = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "case-insensitive search",
+                    arguments: { path: "src/**", pattern: "UploadHandler", pattern_mods: "i" },
+                },
+            }),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(withPatternMods), {
+            server: "plurnk",
+            tool: "find",
+            aside: "case-insensitive search",
+            arguments: { path: "src/**", pattern: "/UploadHandler/i" },
+        });
+
+        const withFlagsAndSlashSpace = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "read imports",
+                    arguments: { path: "src/app.ts", pattern: "/^import .* from 'sql'/ ", flags: "im" },
+                },
+            }),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(withFlagsAndSlashSpace), {
+            server: "plurnk",
+            tool: "read",
+            aside: "read imports",
+            arguments: { path: "src/app.ts", pattern: "/^import .* from 'sql'/im" },
+        });
+
+        const nonXpathDoubleSlash = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "comment tags",
+                    arguments: { path: "pkg/**", pattern: "//(Upload|Artifactory|Blob)" },
+                },
+            }),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(nonXpathDoubleSlash), {
+            server: "plurnk",
+            tool: "find",
+            aside: "comment tags",
+            arguments: { path: "pkg/**", pattern: "/\\/\\/(Upload|Artifactory|Blob)/" },
+        });
+
+        const mixedBranches = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "mixed branches",
+                    arguments: { path: "pkg/**", pattern: '/Name: "(throw|errtype)"/|^\t// type' },
+                },
+            }),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(mixedBranches), {
+            server: "plurnk",
+            tool: "find",
+            aside: "mixed branches",
+            arguments: { path: "pkg/**", pattern: '/(?:Name: "(throw|errtype)")|(?:^\t\\/\\/ type)/' },
+        });
+
+        // Ambiguous non-`[ims]+` `flags` on `find` continues refusing cleanly.
+        assert.equal(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: { server: "plurnk", tool: "find", arguments: { path: "src/**", pattern: "foo", flags: "--follow" } },
+            }).items[0]?.kind,
+            "error",
+        );
+
+        // 4. Vacuous placeholder `range: "@@"` on model-tier `edit` strips when non-empty `pattern` and `text` are supplied, but refuses when `pattern` is absent.
+        const editPlaceholderAtAt = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "replace match",
+                    arguments: { path: "src/a.ts", range: "@@", pattern: "oldValue", text: "newValue" },
+                },
+            }),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(editPlaceholderAtAt), {
+            server: "plurnk",
+            tool: "edit",
+            aside: "replace match",
+            arguments: { path: "src/a.ts", pattern: "oldValue", text: "newValue" },
+        });
+
+        assert.equal(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: { server: "plurnk", tool: "edit", arguments: { path: "src/a.ts", range: "@@", text: "newValue" } },
+            }).items[0]?.kind,
+            "error",
+        );
+    });
 });

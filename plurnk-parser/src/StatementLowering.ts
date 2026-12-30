@@ -189,7 +189,7 @@ export const createCallDispatcher = (
             }
             return null;
         },
-        resolveMatcher: (value, op, pos) => toMatcherBody(value, op, pos),
+        resolveMatcher: (value, op, pos) => toMatcherBody(value, op, pos, tier === "model"),
         coerceBodyString: (value) => toStringValue(value),
         coerceArgString: (args, index) => toStringValue(args[index]),
     };

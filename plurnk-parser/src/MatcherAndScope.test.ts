@@ -180,6 +180,57 @@ describe("MatcherSyntax and ScopeSyntax", () => {
         assert.equal(parseMatcher("(?i)agy", "edit").dialect, "glob");
         assert.equal(parseMatcher("(?i)", "find").dialect, "glob", "a bare modifier group has no pattern to lift onto");
         assert.equal(parseMatcher("?(a|b)", "find").dialect, "glob", "extglob `?(...)` is not an inline modifier");
+
+        // Model-tier trailing horizontal whitespace after `/pattern/[flags]` and mixed pipe-alternated regex lists (#1862)
+        assert.deepEqual(
+            parseMatcher("/import .* from '~\\/sql\\/sql.ts'/ \t", "find", { line: 0, column: 0 }, true),
+            {
+                dialect: "regex",
+                raw: "/import .* from '~\\/sql\\/sql.ts'/ \t",
+                pattern: "import .* from '~\\/sql\\/sql.ts'",
+                flags: "",
+            },
+        );
+        assert.equal(parseMatcher("/foo/i ", "find", { line: 0, column: 0 }, false).dialect, "unreadable", "statements tier keeps trailing horizontal space strict");
+        assert.equal(parseMatcher("/foo/i trailing", "find", { line: 0, column: 0 }, true).dialect, "unreadable", "non-whitespace trailing text stays unreadable");
+
+        assert.deepEqual(parseMatcher("/alpha/|/beta", "find", { line: 0, column: 0 }, true), {
+            dialect: "regex",
+            raw: "/alpha/|/beta",
+            pattern: "(?:alpha)|(?:beta)",
+            flags: "",
+        });
+        assert.deepEqual(parseMatcher("/alpha/i | /beta", "read", { line: 0, column: 0 }, true), {
+            dialect: "regex",
+            raw: "/alpha/i | /beta",
+            pattern: "(?:alpha)|(?:beta)",
+            flags: "i",
+        });
+        assert.deepEqual(
+            parseMatcher('/Name: "(throw|errtype|try|retry)["]/|^\t// type', "find", { line: 0, column: 0 }, true),
+            {
+                dialect: "regex",
+                raw: '/Name: "(throw|errtype|try|retry)["]/|^\t// type',
+                pattern: '(?:Name: "(throw|errtype|try|retry)["])|(?:^\t// type)',
+                flags: "",
+            },
+        );
+        assert.deepEqual(parseMatcher("/fn |/sync_ip|/done_with|/trap", "find", { line: 0, column: 0 }, true), {
+            dialect: "regex",
+            raw: "/fn |/sync_ip|/done_with|/trap",
+            pattern: "(?:fn )|(?:sync_ip)|(?:done_with)|(?:trap)",
+            flags: "",
+        });
+
+        // Model-tier `//...` non-XPath regex fallback (#1862)
+        assert.deepEqual(parseMatcher("//(Upload|Artifactory|Blob)", "find", { line: 0, column: 0 }, true), {
+            dialect: "regex",
+            raw: "//(Upload|Artifactory|Blob)",
+            pattern: "//(Upload|Artifactory|Blob)",
+            flags: "",
+        });
+        assert.equal(parseMatcher("//(Upload|Artifactory|Blob)", "find", { line: 0, column: 0 }, false).dialect, "unreadable");
+        assert.equal(parseMatcher("///[invalid", "find", { line: 0, column: 0 }, true).dialect, "unreadable");
     });
 
     test("{§matcher-prefix-claims} {§parse-recovery}: parseMatcher handles XPath (//, escaped-slash, single-slash recovery, @attr repair), JSONPath, FTS, Graph, and soft unreadability", () => {

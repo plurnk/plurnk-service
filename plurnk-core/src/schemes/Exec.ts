@@ -30,7 +30,7 @@ import EnvFunctionality, { type EnvRecord } from "./EnvFunctionality.ts";
 import ExecAbort from "./exec-abort.ts";
 import { entryCoordinateOf, renderAddress } from "../sql/plurnk-uri.ts";
 import { readFile, unlink } from "node:fs/promises";
-import { extname, isAbsolute, resolve } from "node:path";
+import { extname } from "node:path";
 import { CoreSchemeAdapterBase } from "./CoreSchemeServices.ts";
 import type { RegistryEntry } from "./ExecutorRegistry.ts";
 import type { CoreSchemeCallContext } from "./CoreSchemeServices.ts";
@@ -50,6 +50,7 @@ import {
     prepareInvocation,
     refuseExec,
     routeExecTarget,
+    validateExplicitCwd,
 } from "./ExecAdmission.ts";
 import {
     formatExecCloseSummary,
@@ -587,12 +588,17 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         if ("status" in routed) return routed;
         const { defaultCwd, resourceSource } = routed;
         let { target } = routed;
-        let cwd: string | null = typeof statement.cwd === "string" && statement.cwd.length > 0
-            ? (isAbsolute(statement.cwd) ? statement.cwd : resolve(defaultCwd, statement.cwd))
-            : defaultCwd;
-
         // {§exec}: the scope slot is text coordinates, and an execution has none.
         if (statement.lineMarker !== null) return refuseExec(runtime, "scope-unsupported", "An execution takes no scope.", undefined);
+        const hasExplicitCwd = typeof statement.cwd === "string" && statement.cwd.length > 0;
+        const validatedCwd = await validateExplicitCwd({
+            runtime,
+            exactTarget: execTarget?.raw,
+            explicitCwd: statement.cwd,
+            defaultCwd,
+        });
+        if ("status" in validatedCwd) return validatedCwd;
+        let cwd: string | null = validatedCwd.cwd;
         const statementEnv = statement.env !== undefined && Object.keys(statement.env).length > 0
             ? statement.env
             : undefined;
@@ -608,7 +614,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         ({ cwd } = prepared);
         // A `script` target must be an existing file; other kinds pass through as declared.
         if (target !== null && invocation.target?.kind === "script") {
-            const inspected = await inspectScriptTarget(core, { runtime, target, cwd, defaultCwd, hasBody });
+            const inspected = await inspectScriptTarget(core, { runtime, target, cwd, defaultCwd, hasBody, explicitCwd: hasExplicitCwd });
             if ("status" in inspected) return inspected;
             ({ target, cwd } = inspected);
         }
