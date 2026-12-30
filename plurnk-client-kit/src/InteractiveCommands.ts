@@ -122,6 +122,7 @@ export const MCP_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze([
     { value: "--no-skills", description: "Admit no remote MCP skills (plurnkSkills: [])" },
     { value: "--opt-in", description: "Define in opt-in posture without activating automatically" },
     { value: "--active", description: "Define in active posture" },
+    { value: "--posture", description: "Definition posture (active or opt-in)" },
 ]);
 
 export const PERSONAS_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze([
@@ -139,6 +140,7 @@ export const PERSONAS_ADD_FLAGS: readonly FamilySubcommandSpec[] = Object.freeze
     { value: "--metadata", description: "Extension metadata JSON object" },
     { value: "--opt-in", description: "Define in opt-in posture" },
     { value: "--active", description: "Define in active posture" },
+    { value: "--posture", description: "Definition posture (active or opt-in)" },
 ]);
 
 export const ARCHIVED_FILTER_VALUES: readonly string[] = Object.freeze(["exclude", "include", "only"]);
@@ -645,6 +647,16 @@ export const completeInteractiveCommand = (
     const familyListStateMatch = /^\/(mcp|skills|personas|members|env|schedule)\s+(?:--scope(?:=|\s+)(?:session|workspace|service)\s+)?(?:list\s+)?(?:.*\s+)?--state(?:\s+|=)([-\w]*)$/u.exec(line);
     if (familyListStateMatch !== null) {
         return filterPrefix(LIST_STATES, familyListStateMatch[2], () => "definition state", () => true);
+    }
+
+    const familyAddPostureMatch = /^\/(mcp|skills|personas|env|schedule)\s+(?:--scope(?:=|\s+)(?:workspace|service)\s+)?(?:add|replace|set)\s+(?:.*\s+)?--posture(?:\s+|=)([-\w]*)$/u.exec(line);
+    if (familyAddPostureMatch !== null) {
+        return filterPrefix(["active", "opt-in"], familyAddPostureMatch[2], () => "definition posture", () => true);
+    }
+
+    const familyDisablePostureMatch = /^\/(mcp|skills|personas|env|schedule)\s+(?:--scope(?:=|\s+)(?:workspace|service)\s+)?disable\s+(?:.*\s+)?--posture(?:\s+|=)([-\w]*)$/u.exec(line);
+    if (familyDisablePostureMatch !== null) {
+        return filterPrefix(["disabled", "opt-in"], familyDisablePostureMatch[2], () => "disable posture", () => true);
     }
 
     const familyListPostureMatch = /^\/(mcp|skills|personas|members|env|schedule)\s+(?:--scope(?:=|\s+)(?:session|workspace|service)\s+)?(?:list\s+)?(?:.*\s+)?--posture(?:\s+|=)([-\w]*)$/u.exec(line);

@@ -896,6 +896,60 @@ test("{§client-family-commands} {§client-collection-browsing} session-scoped s
         () => ClientKit.parseFamilyCommand("skills", ["add", "--opt-in", "--active", "a", "./a"]),
         /Cannot combine --opt-in and --active/u,
     );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("skills", ["add", "--opt-in", "--posture", "active", "a", "./a"]),
+        /Cannot combine --opt-in and --active/u,
+    );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("skills", ["add", "--posture", "bogus", "a", "./a"]),
+        /Invalid --posture 'bogus'; expected 'active' or 'opt-in'/u,
+    );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("mcp", ["disable", "--opt-in", "--posture", "disabled", "github"]),
+        /Cannot combine --opt-in and --posture disabled/u,
+    );
+    assert.throws(
+        () => ClientKit.parseFamilyCommand("mcp", ["disable", "--posture", "active", "github"]),
+        /Invalid --posture 'active' on disable; expected 'disabled' or 'opt-in'/u,
+    );
+
+    // Ergonomic --posture aliases across mcp (stdio & http), skills, personas, and env (#1853)
+    assert.deepEqual(ClientKit.parseFamilyCommand("mcp", ["add", "local", "node", "srv.js", "--posture", "opt-in"]).params, {
+        alias: "local",
+        type: "stdio",
+        command: "node",
+        args: ["srv.js"],
+        posture: "opt-in",
+    });
+    assert.deepEqual(ClientKit.parseFamilyCommand("mcp", ["replace", "api", "https://mcp.example.com", "--posture=active"]).params, {
+        alias: "api",
+        type: "streamable-http",
+        url: "https://mcp.example.com",
+        posture: "active",
+    });
+    assert.deepEqual(ClientKit.parseFamilyCommand("skills", ["replace", "audit-kit", "./skills/audit-kit", "--posture=opt-in"]).params, {
+        alias: "audit-kit",
+        source: "./skills/audit-kit",
+        posture: "opt-in",
+    });
+    assert.deepEqual(ClientKit.parseFamilyCommand("personas", ["add", "auditor", "./personas/auditor", "--posture", "active"]).params, {
+        alias: "auditor",
+        source: "./personas/auditor",
+        posture: "active",
+    });
+    assert.deepEqual(ClientKit.parseFamilyCommand("env", ["--scope", "workspace", "set", "--posture", "opt-in", "API_URL=https://x.test"]).params, {
+        alias: "API_URL",
+        value: "https://x.test",
+        posture: "opt-in",
+    });
+    assert.deepEqual(ClientKit.parseFamilyCommand("mcp", ["disable", "--posture", "opt-in", "github"]).params, {
+        alias: "github",
+        posture: "opt-in",
+    });
+    assert.deepEqual(ClientKit.parseFamilyCommand("skills", ["disable", "--posture=disabled", "audit-kit"]).params, {
+        alias: "audit-kit",
+        posture: "disabled",
+    });
 
     const personaAdded = ClientKit.parseFamilyCommand("personas", [
         "add",

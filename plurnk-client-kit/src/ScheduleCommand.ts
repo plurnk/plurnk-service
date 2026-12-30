@@ -15,24 +15,25 @@ import { formatListPageFooter, parseFamilyDiscoverArgs, parseFamilyListArgs } fr
 
 export type { ScheduleRunResult, ScheduleStatus, ScheduledStepReceipt, ScheduledToolCall };
 
-export const SCHEDULE_USAGE = `usage: /schedule [list|show|inspect|discover|add|replace|run|review|done|fail|reopen|enable|disable|remove] [options]
+export const SCHEDULE_USAGE = `usage: /schedule [list|show|inspect|discover|add|replace|run|review|done|fail|reopen|enable|disable|opt-in|remove] [options]
 
 subcommands:
-  list [query] [--state <s>] [--status <open|review|done|fail>] [--exhausted|--no-exhausted] [--origin <o>] [--offset <n>] [--limit <n>]
+  list [query] [--state <s>] [--posture opt-in] [--status <open|review|done|fail>] [--exhausted|--no-exhausted] [--origin <o>] [--offset <n>] [--limit <n>]
                                            List or filter workspace schedules, obligations, and macros (default).
   show <alias> | inspect <alias>           Inspect one schedule, obligation, or macro definition in full.
   discover [<rule>] [--cursor <c>] [--limit <n>]
                                            Show workspace clock or preview occurrences of <rule>.
   add <alias> <session> <rule> <prompt...> Add a prompt schedule (cron, RRULE, VALUE=DATE, +duration, ISO, manual, or once).
-  add <alias> [--manual|--once|--rule <r>] [--on <uri|json>] --target <session> [--persona <p>] [--catchup|--no-catchup] --prompt <text>
-  add <alias> [--manual|--once|--rule <r>] [--on <uri|json>] --step <server>.<tool> ['<json>'] [--aside <label>] [--step ...]
-  add <alias> [--manual|--once|--rule <r>] [--on <uri|json>] --run '<json-steps>'
-  add <alias> [--manual|--once|--rule <r>] --title <text> [--description <text>] [--owner <uri>] [--assignee <uri>] [--sticky|--no-sticky] [--on <uri|json>]
+  add <alias> [--manual|--once|--rule <r>] [--ephemeral|--no-ephemeral] [--opt-in|--active|--posture <active|opt-in>] [--on <uri|json>] --target <session> [--persona <p>] [--catchup|--no-catchup] --prompt <text>
+  add <alias> [--manual|--once|--rule <r>] [--ephemeral|--no-ephemeral] [--opt-in|--active|--posture <active|opt-in>] [--on <uri|json>] --step <server>.<tool> ['<json>'] [--aside <label>] [--step ...]
+  add <alias> [--manual|--once|--rule <r>] [--ephemeral|--no-ephemeral] [--opt-in|--active|--posture <active|opt-in>] [--on <uri|json>] --run '<json-steps>'
+  add <alias> [--manual|--once|--rule <r>] [--ephemeral|--no-ephemeral] [--opt-in|--active|--posture <active|opt-in>] --title <text> [--description <text>] [--owner <uri>] [--assignee <uri>] [--sticky|--no-sticky] [--on <uri|json>]
   replace ...                              Replace an existing schedule, obligation, or macro using any add form.
   run <alias>                              Execute a schedule or macro now and display step receipts.
   review <alias> | done <alias> | fail <alias> | reopen <alias>
                                            Transition an obligation's status (review, done, fail, or open).
-  enable <alias> | disable <alias>         Enable or disable a schedule.
+  enable <alias> | disable [--opt-in|--posture <disabled|opt-in>] <alias> | opt-in <alias>
+                                           Enable, disable, or mark a schedule opt-in.
   remove <alias>                           Remove a workspace schedule.
 `;
 
@@ -59,6 +60,7 @@ export const SCHEDULE_ADD_FLAGS: readonly { readonly value: string; readonly des
     { value: "--no-catchup", description: "Skip missed occurrences after downtime" },
     { value: "--opt-in", description: "Define in opt-in posture without arming automatically" },
     { value: "--active", description: "Define in active posture" },
+    { value: "--posture", description: "Definition posture (active or opt-in)" },
 ]);
 
 class FamilyCommandUsageError extends Error {
@@ -355,11 +357,25 @@ export const parseScheduleFamilyArgs = (
     }
 
     if (sub === "enable" || sub === "disable" || sub === "opt-in" || sub === "remove") {
-        let optInFlag = sub === "opt-in";
+        let disablePosture: "disabled" | "opt-in" | undefined = sub === "opt-in" ? "opt-in" : undefined;
         const pos: string[] = [];
-        for (const tok of rest) {
+        for (let i = 0; i < rest.length; i += 1) {
+            const tok = rest[i] ?? "";
             if (tok === "--opt-in" && sub === "disable") {
-                optInFlag = true;
+                if (disablePosture === "disabled") {
+                    throw usageError("Conflicting posture flags", "Cannot combine --opt-in and --posture disabled.");
+                }
+                disablePosture = "opt-in";
+            } else if ((tok === "--posture" || tok.startsWith("--posture=")) && sub === "disable") {
+                const rawVal = tok === "--posture" ? requireFlagValue("--posture", rest[++i]) : tok.slice("--posture=".length);
+                const norm = rawVal.trim().toLowerCase();
+                if (norm !== "disabled" && norm !== "opt-in") {
+                    throw usageError("Invalid --posture", `Invalid --posture '${rawVal}' on disable; expected 'disabled' or 'opt-in'.`);
+                }
+                if (disablePosture !== undefined && disablePosture !== norm) {
+                    throw usageError("Conflicting posture flags", "Cannot combine --opt-in and --posture disabled.");
+                }
+                disablePosture = norm;
             } else {
                 pos.push(tok);
             }
@@ -374,7 +390,7 @@ export const parseScheduleFamilyArgs = (
             sub: effectiveVerb,
             rest,
             actionName: `${scopePrefix}.schedule.${effectiveVerb}`,
-            params: optInFlag ? { alias, posture: "opt-in" } : { alias },
+            params: disablePosture !== undefined ? { alias, posture: disablePosture } : { alias },
         };
     }
 
@@ -551,9 +567,20 @@ export const parseScheduleFamilyArgs = (
             } else if (tok === "--opt-in" || tok === "--active") {
                 const nextPosture = tok === "--opt-in" ? "opt-in" : "active";
                 if (postureFlag !== undefined && postureFlag !== nextPosture) {
-                    throw usageError("Conflicting posture flags", "Cannot combine --opt-in and --active.");
+                    throw usageError("Conflicting posture flags", "Cannot combine --opt-in and --active (conflicting posture flags).");
                 }
                 postureFlag = nextPosture;
+            } else if (tok === "--posture" || tok.startsWith("--posture=")) {
+                const rawVal = tok === "--posture" ? requireFlagValue("--posture", rest[i + 1]) : tok.slice("--posture=".length);
+                if (tok === "--posture") i += 1;
+                const norm = rawVal.trim().toLowerCase();
+                if (norm !== "active" && norm !== "opt-in") {
+                    throw usageError("Invalid --posture", `Invalid --posture '${rawVal}'; expected 'active' or 'opt-in'.`);
+                }
+                if (postureFlag !== undefined && postureFlag !== norm) {
+                    throw usageError("Conflicting posture flags", "Cannot combine --opt-in and --active (conflicting posture flags).");
+                }
+                postureFlag = norm;
             } else if (tok === "--on") {
                 onValues.push(requireFlagValue("--on", rest[i + 1]));
                 i += 1;

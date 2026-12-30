@@ -191,6 +191,14 @@ test("{§contract-representations} {§client-interactive-commands} completeInter
         ["opt-in"],
     );
     assert.deepEqual(
+        completeInteractiveCommand("/mcp add srv --posture ", snapshot).suggestions.map((s) => s.value),
+        ["active", "opt-in"],
+    );
+    assert.deepEqual(
+        completeInteractiveCommand("/mcp disable github --posture ", snapshot).suggestions.map((s) => s.value),
+        ["disabled", "opt-in"],
+    );
+    assert.deepEqual(
         completeInteractiveCommand("/mcp --scope ", snapshot).suggestions.map((s) => s.value),
         ["session", "workspace", "service"],
     );

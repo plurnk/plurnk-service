@@ -43,6 +43,42 @@ const MCP_ENV_REF_RE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u;
 const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
 
+const parseAddPostureFlag = (raw: string): "active" | "opt-in" => {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === "active" || normalized === "opt-in") {
+        return normalized;
+    }
+    throw new FamilyCommandUsageError(`Invalid --posture '${raw}'; expected 'active' or 'opt-in'.`);
+};
+
+const mergeAddPostureFlag = (
+    current: "active" | "opt-in" | undefined,
+    next: "active" | "opt-in",
+): "active" | "opt-in" => {
+    if (current !== undefined && current !== next) {
+        throw new FamilyCommandUsageError("Cannot combine --opt-in and --active (conflicting posture flags).");
+    }
+    return next;
+};
+
+const parseDisablePostureFlag = (raw: string): "disabled" | "opt-in" => {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === "disabled" || normalized === "opt-in") {
+        return normalized;
+    }
+    throw new FamilyCommandUsageError(`Invalid --posture '${raw}' on disable; expected 'disabled' or 'opt-in'.`);
+};
+
+const mergeDisablePostureFlag = (
+    current: "disabled" | "opt-in" | undefined,
+    next: "disabled" | "opt-in",
+): "disabled" | "opt-in" => {
+    if (current !== undefined && current !== next) {
+        throw new FamilyCommandUsageError("Cannot combine --opt-in and --posture disabled.");
+    }
+    return next;
+};
+
 export const parsePersonaFunctionalityTokens = (
     flag: "--skills" | "--mcp",
     raw: string,
@@ -436,20 +472,27 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
         return { scopePrefix, sub, rest, actionName, params: parseFamilyDiscoverArgs(family, rest) };
     }
     if (sub === "enable" || sub === "disable" || sub === "opt-in" || sub === "remove") {
-        let optInFlag = sub === "opt-in";
+        let disablePosture: "disabled" | "opt-in" | undefined = sub === "opt-in" ? "opt-in" : undefined;
         const posArgs: string[] = [];
-        for (const tok of rest) {
+        for (let i = 0; i < rest.length; i += 1) {
+            const tok = rest[i] ?? "";
             if (tok === "--opt-in" && sub === "disable") {
-                optInFlag = true;
+                disablePosture = mergeDisablePostureFlag(disablePosture, "opt-in");
+            } else if ((tok === "--posture" || tok.startsWith("--posture=")) && sub === "disable") {
+                const rawVal = tok === "--posture" ? rest[++i] : tok.slice("--posture=".length);
+                if (rawVal === undefined) {
+                    throw new FamilyCommandUsageError("--posture requires a value.");
+                }
+                disablePosture = mergeDisablePostureFlag(disablePosture, parseDisablePostureFlag(rawVal));
             } else {
                 posArgs.push(tok);
             }
         }
-        if (optInFlag) {
+        if (disablePosture !== undefined) {
             if (family === "members") {
                 throw new FamilyCommandUsageError("Opt-in posture is not supported on 'members' mutations.");
             }
-            if (scopePrefix === "session") {
+            if (scopePrefix === "session" && disablePosture === "opt-in") {
                 throw new FamilyCommandUsageError(
                     "Opt-in posture applies at workspace or service scope, not session scope.",
                 );
@@ -464,8 +507,8 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
             actionName: `${scopePrefix}.${family}.${effectiveVerb}`,
             params: family === "members"
                 ? { file: target }
-                : optInFlag
-                  ? { alias: target, posture: "opt-in" }
+                : disablePosture !== undefined && scopePrefix !== "session"
+                  ? { alias: target, posture: disablePosture }
                   : { alias: target },
         };
     }
@@ -603,11 +646,11 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
             } else if (tok === "--no-skills") {
                 noSkillsFlag = true;
             } else if (tok === "--opt-in" || tok === "--active") {
-                const nextPosture = tok === "--opt-in" ? "opt-in" : "active";
-                if (postureFlag !== undefined && postureFlag !== nextPosture) {
-                    throw new FamilyCommandUsageError("Cannot combine --opt-in and --active.");
-                }
-                postureFlag = nextPosture;
+                postureFlag = mergeAddPostureFlag(postureFlag, tok === "--opt-in" ? "opt-in" : "active");
+            } else if (tok === "--posture") {
+                postureFlag = mergeAddPostureFlag(postureFlag, parseAddPostureFlag(takeOpt(tok, rest[++i])));
+            } else if (tok.startsWith("--posture=")) {
+                postureFlag = mergeAddPostureFlag(postureFlag, parseAddPostureFlag(tok.slice("--posture=".length)));
             } else if (tok.startsWith("--")) {
                 throw new FamilyCommandUsageError(`Unknown mcp ${sub} option '${tok}'.`);
             } else {
@@ -796,6 +839,7 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
             ...(cwdFlag !== undefined && cwdFlag.trim().length > 0 ? { cwd: cwdFlag.trim() } : {}),
             ...(plurnkSkills !== undefined ? { plurnkSkills } : {}),
             ...(Object.keys(secretsObj).length > 0 ? { secrets: secretsObj } : {}),
+            ...(postureFlag !== undefined ? { posture: postureFlag } : {}),
         };
         return {
             scopePrefix,
@@ -1031,11 +1075,15 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
             } else if (tok.startsWith("--ref=")) {
                 ref = tok.slice("--ref=".length);
             } else if (tok === "--opt-in" || tok === "--active") {
-                const nextPosture = tok === "--opt-in" ? "opt-in" : "active";
-                if (postureFlag !== undefined && postureFlag !== nextPosture) {
-                    throw new FamilyCommandUsageError("Cannot combine --opt-in and --active.");
+                postureFlag = mergeAddPostureFlag(postureFlag, tok === "--opt-in" ? "opt-in" : "active");
+            } else if (tok === "--posture") {
+                const next = rest[++i];
+                if (next === undefined) {
+                    throw new FamilyCommandUsageError("--posture requires a value.");
                 }
-                postureFlag = nextPosture;
+                postureFlag = mergeAddPostureFlag(postureFlag, parseAddPostureFlag(next));
+            } else if (tok.startsWith("--posture=")) {
+                postureFlag = mergeAddPostureFlag(postureFlag, parseAddPostureFlag(tok.slice("--posture=".length)));
             } else if (tok.startsWith("--")) {
                 throw new FamilyCommandUsageError(`Unknown skills ${sub} option '${tok}'.`);
             } else {
@@ -1131,11 +1179,11 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
             } else if (tok.startsWith("--metadata=")) {
                 rawMetadata = tok.slice("--metadata=".length);
             } else if (tok === "--opt-in" || tok === "--active") {
-                const nextPosture = tok === "--opt-in" ? "opt-in" : "active";
-                if (postureFlag !== undefined && postureFlag !== nextPosture) {
-                    throw new FamilyCommandUsageError("Cannot combine --opt-in and --active.");
-                }
-                postureFlag = nextPosture;
+                postureFlag = mergeAddPostureFlag(postureFlag, tok === "--opt-in" ? "opt-in" : "active");
+            } else if (tok === "--posture") {
+                postureFlag = mergeAddPostureFlag(postureFlag, parseAddPostureFlag(takePersonaOpt(tok, rest[++i])));
+            } else if (tok.startsWith("--posture=")) {
+                postureFlag = mergeAddPostureFlag(postureFlag, parseAddPostureFlag(tok.slice("--posture=".length)));
             } else if (tok.startsWith("--")) {
                 throw new FamilyCommandUsageError(`Unknown personas ${sub} option '${tok}'.`);
             } else {
@@ -1211,18 +1259,25 @@ export const parseFamilyCommand = (family: string, args: readonly string[]): Par
     if ((sub === "add" || sub === "replace") && family === "env") {
         let postureFlag: "active" | "opt-in" | undefined;
         const posArgs: string[] = [];
-        for (const tok of rest) {
-            if (tok === "--opt-in" || tok === "--active") {
+        for (let i = 0; i < rest.length; i += 1) {
+            const tok = rest[i] ?? "";
+            if (tok === "--opt-in" || tok === "--active" || tok === "--posture" || tok.startsWith("--posture=")) {
                 if (scopePrefix === "session") {
                     throw new FamilyCommandUsageError(
                         "Opt-in posture applies at workspace or service scope, not session scope.",
                     );
                 }
-                const nextPosture = tok === "--opt-in" ? "opt-in" : "active";
-                if (postureFlag !== undefined && postureFlag !== nextPosture) {
-                    throw new FamilyCommandUsageError("Cannot combine --opt-in and --active.");
+                let nextPosture: "active" | "opt-in";
+                if (tok === "--opt-in" || tok === "--active") {
+                    nextPosture = tok === "--opt-in" ? "opt-in" : "active";
+                } else {
+                    const rawVal = tok === "--posture" ? rest[++i] : tok.slice("--posture=".length);
+                    if (rawVal === undefined) {
+                        throw new FamilyCommandUsageError("--posture requires a value.");
+                    }
+                    nextPosture = parseAddPostureFlag(rawVal);
                 }
-                postureFlag = nextPosture;
+                postureFlag = mergeAddPostureFlag(postureFlag, nextPosture);
             } else {
                 posArgs.push(tok);
             }

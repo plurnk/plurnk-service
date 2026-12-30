@@ -1,17 +1,23 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
+    ACTORS_SET_FLAGS,
     ARCHIVED_FILTER_VALUES,
     COMMAND_USAGE_TOPICS,
     EXTENSIONLESS_ROOT_FILENAMES,
     FAMILY_DISCOVER_FLAGS_BY_FAMILY,
     FAMILY_LIST_FLAGS,
+    FAMILY_SUBCOMMANDS_BY_FAMILY,
     INTERACTIVE_COMMANDS,
     INTERACTIVE_COMMAND_CATEGORIES,
     LIST_ORIGINS,
     LIST_STATES,
+    MCP_ADD_FLAGS,
     MODELS_LIST_FLAGS,
     MODELS_SORT_VALUES,
+    PERSONAS_ADD_FLAGS,
+    SCHEDULE_ADD_FLAGS,
     SESSION_LIFECYCLE_SUBCOMMANDS,
     SHARE_FORMAT_VALUES,
     USAGE_FLAGS,
@@ -358,4 +364,93 @@ test("{§client-interactive-commands} {§client-config-options} selectPendingGat
         mcpServers: ["gitea"],
         mcpToolsByServer: { gitea: ["issue_read", "issue_write"] },
     });
+});
+
+test("{§client-interactive-commands} {§client-family-commands} {§client-schedule-command} CommandUsage templates stay aligned with FamilyCommands, ScheduleCommand, InteractiveCommands, and ServiceHelp (#1853)", async () => {
+    // 1. Scope headers, list --posture opt-in, add/replace/disable posture flags, and family subcommand parity.
+    for (const family of ["mcp", "skills"] as const) {
+        const usage = renderCommandUsage(family, { surface: "slash" }) ?? "";
+        assert.match(usage, new RegExp(`^usage: /${family} \\[--scope session\\|workspace\\|service\\]`, "u"));
+    }
+    for (const family of ["mcp", "skills", "personas", "env", "schedule"] as const) {
+        const usage = renderCommandUsage(family, { surface: "cli" }) ?? "";
+        assert.match(usage, /--posture opt-in/u, `${family} list documents --posture opt-in`);
+        assert.match(usage, /--opt-in/u, `${family} documents --opt-in`);
+        assert.match(usage, /--active/u, `${family} documents --active`);
+        assert.match(usage, /--posture <active\|opt-in>/u, `${family} documents --posture <active|opt-in>`);
+        assert.match(usage, /--posture <disabled\|opt-in>/u, `${family} documents --posture <disabled|opt-in>`);
+        assert.match(usage, /\bopt-in </u, `${family} documents opt-in <alias>`);
+    }
+    for (const [family, subcommands] of Object.entries(FAMILY_SUBCOMMANDS_BY_FAMILY)) {
+        const usage = renderCommandUsage(family, { surface: "cli" }) ?? "";
+        for (const sub of subcommands) {
+            if (sub.value === "--scope") {
+                assert.match(usage, /--scope\b/u, `${family} usage documents --scope`);
+                continue;
+            }
+            assert.match(usage, new RegExp(`\\b${sub.value}\\b`, "u"), `${family} usage documents '${sub.value}'`);
+        }
+    }
+
+    // 2. Flag table parity for mcp, personas, schedule, models, usage, and actors.
+    const mcpUsage = renderCommandUsage("mcp", { surface: "cli" }) ?? "";
+    for (const flag of MCP_ADD_FLAGS) {
+        assert.ok(mcpUsage.includes(flag.value), `mcp usage includes ${flag.value}`);
+    }
+    const personasUsage = renderCommandUsage("personas", { surface: "cli" }) ?? "";
+    for (const flag of PERSONAS_ADD_FLAGS) {
+        assert.ok(personasUsage.includes(flag.value), `personas usage includes ${flag.value}`);
+    }
+    assert.match(personasUsage, /--skills <csv\|json>/u);
+    assert.match(personasUsage, /--mcp <csv\|json>/u);
+
+    const scheduleUsage = renderCommandUsage("schedule", { surface: "cli" }) ?? "";
+    for (const flag of SCHEDULE_ADD_FLAGS) {
+        assert.ok(scheduleUsage.includes(flag.value), `schedule usage includes ${flag.value}`);
+    }
+    const modelsUsage = renderCommandUsage("models", { surface: "cli" }) ?? "";
+    for (const flag of MODELS_LIST_FLAGS) {
+        assert.ok(modelsUsage.includes(flag.value), `models usage includes ${flag.value}`);
+    }
+    const usageUsage = renderCommandUsage("usage", { surface: "cli" }) ?? "";
+    for (const flag of USAGE_FLAGS) {
+        assert.ok(usageUsage.includes(flag.value), `usage template includes ${flag.value}`);
+    }
+    const actorsUsage = renderCommandUsage("actors", { surface: "cli" }) ?? "";
+    for (const flag of ACTORS_SET_FLAGS) {
+        assert.ok(actorsUsage.includes(flag.value), `actors usage includes ${flag.value}`);
+    }
+
+    // 3. CLI-only topics: daemon (aligned with ServiceHelp + restart/status, zero phantom verbs), web, and render.
+    const daemonUsage = renderCommandUsage("daemon", { surface: "cli" }) ?? "";
+    const synopsisMatch = /^usage: plurnk daemon <([^>]+)>/mu.exec(daemonUsage);
+    assert.ok(synopsisMatch !== null, "daemon usage carries <subcommands> synopsis");
+    const synopsisVerbs = (synopsisMatch?.[1] ?? "").split("|");
+
+    const serviceHelpSource = await readFile(
+        new URL("../../plurnk-core/src/server/ServiceHelp.ts", import.meta.url),
+        "utf8",
+    );
+    const serviceVerbs = new Set<string>();
+    for (const m of serviceHelpSource.matchAll(/plurnk-service \[options\] (?:\[([a-z|-]+)\]|([a-z-]+))/gu)) {
+        for (const v of (m[1] ?? m[2] ?? "").split("|")) {
+            if (v.length > 0) serviceVerbs.add(v);
+        }
+    }
+    const expectedDaemonVerbs = new Set([...serviceVerbs, "restart", "status"]);
+    assert.deepEqual(new Set(synopsisVerbs), expectedDaemonVerbs);
+    for (const phantom of ["logs", "enable", "disable"]) {
+        assert.ok(!synopsisVerbs.includes(phantom), `daemon synopsis excludes phantom '${phantom}'`);
+        assert.doesNotMatch(daemonUsage, new RegExp(`^\\s+${phantom}\\b`, "mu"), `daemon body excludes phantom '${phantom}'`);
+    }
+    for (const verb of expectedDaemonVerbs) {
+        assert.match(daemonUsage, new RegExp(`\\b${verb}\\b`, "u"), `daemon usage documents '${verb}'`);
+    }
+
+    const webUsage = renderCommandUsage("web", { surface: "cli" }) ?? "";
+    assert.doesNotMatch(webUsage, /--open\b/u);
+    assert.match(webUsage, /\[--app\] \[--app-id <id>\] \[--print-url\]/u);
+
+    const renderUsage = renderCommandUsage("render", { surface: "cli" }) ?? "";
+    assert.match(renderUsage, /\[--mermaid-timeout-ms <n>\]/u);
 });
