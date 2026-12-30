@@ -677,9 +677,11 @@ describe("SessionProcess state machine & supervision invariants", () => {
         });
     }
 
-    test("{§session-causal-admission} {§notifications}: cancelled parked root announces loop/terminated strictly after active descendant drain settles", async () => {
+    test("{§session-causal-admission} {§share}: cancelled parked root announces loop/terminated immediately while awaitTerminalDrains settles unwinding cancelled descendants without blocking on live sessions", async () => {
         const childEntered = Promise.withResolvers<void>();
         const releaseChild = Promise.withResolvers<void>();
+        const liveEntered = Promise.withResolvers<void>();
+        const releaseLive = Promise.withResolvers<void>();
         let childTurnSettled = false;
         const harness = createHarness({
             runLoop: async ({ sessionId, loopId }) => {
@@ -687,6 +689,11 @@ describe("SessionProcess state machine & supervision invariants", () => {
                     const row = harness.loops.get(loopId)!;
                     row.status = 202;
                     return { result: { status: 202 }, hitMaxTurns: false };
+                }
+                if (sessionId === 12) {
+                    liveEntered.resolve();
+                    await releaseLive.promise;
+                    return { result: { status: 200 }, hitMaxTurns: false };
                 }
                 childEntered.resolve();
                 await releaseChild.promise;
@@ -697,6 +704,7 @@ describe("SessionProcess state machine & supervision invariants", () => {
         harness.drains.start();
         harness.ensureSession(10, 1, null);
         harness.ensureSession(11, 1, 10);
+        harness.ensureSession(12, 1, null);
 
         await harness.drains.inject({
             workspaceId: 1,
@@ -719,28 +727,41 @@ describe("SessionProcess state machine & supervision invariants", () => {
         });
         await childEntered.promise;
 
-        const cancelPromise = harness.drains.cancelSessionTree(10, "operator_cancelled");
-        await cancelPromise;
-        await new Promise<void>((r) => setImmediate(r));
+        await harness.drains.inject({
+            workspaceId: 1,
+            sessionId: 12,
+            prompt: "unrelated live session",
+            providerSpec: PROVIDER_SPEC,
+            effort: "adaptive",
+            systemPrompt: "sys",
+        });
+        await liveEntered.promise;
+
+        await harness.drains.cancelSessionTree(10, "operator_cancelled");
 
         const preReleaseRootTerminals = harness.events.filter(
             (e) => e.method === "loop/terminated" && (e.params as { sessionId: number }).sessionId === 10,
         );
         assert.equal(
             preReleaseRootTerminals.length,
-            0,
-            "parked root must not announce loop/terminated while cancelled descendant drain is still unwinding",
+            1,
+            "O(1) session-scoped barrier announces parked root immediately without blocking on descendant",
         );
 
-        releaseChild.resolve();
-        await harness.drains.idle();
-        assert.equal(childTurnSettled, true);
+        let shareBarrierSettled = false;
+        const shareBarrier = harness.drains.awaitTerminalDrains().then(() => {
+            shareBarrierSettled = true;
+        });
+        await new Promise<void>((r) => setImmediate(r));
+        assert.equal(shareBarrierSettled, false, "awaitTerminalDrains holds while cancelled descendant 11 is still unwinding");
 
-        const terminals = harness.events
-            .filter((e) => e.method === "loop/terminated")
-            .map((e) => (e.params as { sessionId: number; result: { status: number } }).sessionId);
-        assert.deepEqual(new Set(terminals), new Set([10, 11]));
-        assert.equal(terminals.at(-1), 10);
+        releaseChild.resolve();
+        await shareBarrier;
+        assert.equal(childTurnSettled, true, "awaitTerminalDrains resolves once cancelled descendant 11 settles");
+        assert.equal(harness.loops.get(3)?.status, 102, "awaitTerminalDrains did not block on unrelated live session 12");
+
+        releaseLive.resolve();
+        await harness.drains.idle();
     });
 
     test("{§session-loop-lifecycle} {§session-causal-admission}: 200 concurrent sessions across 10 workspaces with parks, streams, cancellations, and restarts settle with zero leaks or duplicate terminals", async () => {

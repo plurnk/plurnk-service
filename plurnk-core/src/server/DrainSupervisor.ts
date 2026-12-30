@@ -212,6 +212,42 @@ export default class DrainSupervisor {
         }
     }
 
+    // {§share} {§session-causal-admission} — settle active SessionProcess drains whose loops are
+    // already terminal (e.g., cancelled `499` descendants unwinding an aborted turn) before `/share`
+    // snapshots SQLite, without blocking on sessions that still have unresolved `100`/`102`/`202` loops.
+    async awaitTerminalDrains(signal?: AbortSignal): Promise<void> {
+        const abortRace = signal === undefined
+            ? null
+            : new Promise<void>((resolve) => {
+                  if (signal.aborted) {
+                      resolve();
+                      return;
+                  }
+                  signal.addEventListener("abort", () => resolve(), { once: true });
+              });
+        for (;;) {
+            if (signal?.aborted) return;
+            const candidates = [...this.#sessions.keys()].filter((id) => {
+                const proc = this.#peekSession(id);
+                return proc !== undefined && proc.activePromises().length > 0;
+            });
+            if (candidates.length === 0) return;
+            const unwinding: Array<Promise<unknown>> = [];
+            for (const id of candidates) {
+                const unresolved = await this.#db.drain_passive_message_recipient.get<{ id: number }>({
+                    session_id: id,
+                    loop_id: null,
+                });
+                if (unresolved === undefined) {
+                    unwinding.push(...(this.#peekSession(id)?.activePromises() ?? []));
+                }
+            }
+            if (unwinding.length === 0) return;
+            const settled = Promise.allSettled(unwinding);
+            await (abortRace === null ? settled : Promise.race([settled, abortRace]));
+        }
+    }
+
     async inject(args: DrainInjectionArgs): Promise<DrainInjectionResult> {
         const delivery = await this.#admission.admitMessage(args);
         if (args.wake === false) return delivery;
@@ -364,15 +400,7 @@ export default class DrainSupervisor {
             );
         }
 
-        const descendantAnnouncements: Array<Promise<unknown>> = [];
-        const rootLoops: Array<(typeof loops)[number]> = [];
-
-        for (const entry of loops) {
-            if (includeRoot && entry.sessionId === sessionId) {
-                rootLoops.push(entry);
-                continue;
-            }
-            const { loopId, sessionId: targetSessionId, result } = entry;
+        for (const { loopId, sessionId: targetSessionId, result } of loops) {
             const row = await this.#db.drain_get_session_workspace.get<{ workspace_id: number }>({
                 session_id: targetSessionId,
             });
@@ -390,37 +418,8 @@ export default class DrainSupervisor {
                 ...(drain === undefined ? [] : [drain]),
                 ...(subscriptionBarriers.get(targetSessionId) ?? []),
             ];
-            if (held.length === 0) {
-                await announce();
-            } else {
-                descendantAnnouncements.push(
-                    this.#trackSettlement(Promise.allSettled(held).then(announce), `announce(${loopId})`),
-                );
-            }
-        }
-
-        if (rootLoops.length > 0) {
-            const subtreeHeld = [
-                ...drains.values(),
-                ...[...subscriptionBarriers.values()].flat(),
-                ...descendantAnnouncements,
-            ];
-            for (const { loopId, sessionId: targetSessionId, result } of rootLoops) {
-                const row = await this.#db.drain_get_session_workspace.get<{ workspace_id: number }>({
-                    session_id: targetSessionId,
-                });
-                if (row === undefined) continue;
-                const announce = async (): Promise<void> => {
-                    await this.#getOrSpawnSession(targetSessionId).announceLoopTermination(
-                        row.workspace_id,
-                        loopId,
-                        result,
-                        false,
-                    );
-                };
-                if (subtreeHeld.length === 0) await announce();
-                else void this.#trackSettlement(Promise.allSettled(subtreeHeld).then(announce), `announce(${loopId})`);
-            }
+            if (held.length === 0) await announce();
+            else void this.#trackSettlement(Promise.allSettled(held).then(announce), `announce(${loopId})`);
         }
     }
 
