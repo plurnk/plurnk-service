@@ -202,9 +202,15 @@ assembled built product; a source-level test does not prove that an installed
 executable works.
 
 Changes spanning packages should preserve ownership: update the schema or
-contract at its owning package, then update consumers. Do not introduce
-compatibility aliases, dual paths, or transitional behavior unless compatibility
-is itself an agreed requirement.
+contract at its owning package, then update consumers. Stability within the
+active major line (`v14.x`) is an agreed requirement (`CONTRIBUTING.md` § Major
+releases): do not cut or propose a major bump for bugfixes on spec-violating
+behavior, additive standards alignments, or harmless RFC-permitted extension
+fields. Do not introduce unrecorded compatibility aliases or dual paths; when
+retaining a legacy wire property or alias avoids a gratuitous mid-major break,
+land the canonical replacement additively and record the retained form with its
+removal witness on the standing next-major retirement ledger (#1854) instead of
+leaving source `TODO`s.
 
 **An agentic operating environment, not a mere harness.** Every subsystem, scheme, and client surface
 serves all three principals (`model`, `client`, `_plurnk`) and headless workspaces (`project_root =
@@ -235,7 +241,10 @@ bridge action), or file a concrete Forge issue immediately.
 one landing: types, schema, methods, Problems, knobs, wire actions, spec tags, tests, fixtures and docs.
 A surface-only rename, a new flag over old internals, is a defect, not a first step.
 
-**Retired forms are erased.** A retired name, syntax, knob, dependency, protocol or behaviour leaves no
+**Retired forms are erased.** Once a form is retired — immediately when internal or broken, or during
+Step 1 of the next operator-authorized major sweep for public forms recorded on the standing
+retirement ledger (#1854; `CONTRIBUTING.md` § Major releases) — that retired name, syntax, knob,
+dependency, protocol or behaviour leaves no
 trace in the living tree: no code, spec, doc, test, migration, comment or diagnostic refers to it, and
 nothing recognizes it to refuse, shim or translate it. Never vendor or inline a retired dependency or
 protocol under local names, run dual protocols on one endpoint, or relabel an old wire contract as the
