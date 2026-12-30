@@ -366,6 +366,38 @@ test("{§storage-quota} overlapping workspace roots preserve per-workspace files
         assert.equal(exceededWs.workspace?.state, "exceeded");
         assert.equal(emitted.length, 1, "workspace-only quota transition emits storage/changed");
         assert.equal(emitted[0]?.workspaceId, childRow.id);
+
+        // packetStatus fast-paths unlimited quotas when no prior active quota is held, runs when a quota is active,
+        // and runs once to emit storage/changed when clearing an active quota back to unlimited.
+        const activePacket = await accounting.packetStatus({ workspaceId: childRow.id, env: tightWsEnv });
+        assert.equal(activePacket?.workspace?.state, "exceeded");
+
+        emitted.length = 0;
+        const clearedPacket = await accounting.packetStatus({ workspaceId: childRow.id, env: baseEnv });
+        assert.equal(clearedPacket?.workspace?.state, "unlimited");
+        assert.equal(emitted.length, 1, "clearing active quota emits storage/changed transition to unlimited");
+
+        const fastUnlimited = await accounting.packetStatus({ workspaceId: childRow.id, env: baseEnv });
+        assert.equal(fastUnlimited, null, "steady-state unlimited quota skips per-turn storage measurement");
+
+        // Unconfined workspace under scope=auto is never scanned even when workspaceId is explicitly queried.
+        const unconfinedWs = join(sandbox, "unconfined-outside");
+        await mkdir(unconfinedWs, { recursive: true });
+        await writeFile(join(unconfinedWs, "outside.bin"), Buffer.alloc(32 * 1024, 0x43));
+        const unconfinedRow = await db.envelope_insert_workspace.get<{ id: number }>({
+            name: "unconfined-outside",
+            project_root: unconfinedWs,
+            settings: "{}",
+        });
+        assert.ok(unconfinedRow !== undefined);
+        const unconfinedStatus = await accounting.status({
+            workspaceId: unconfinedRow.id,
+            refresh: true,
+            env: baseEnv,
+        });
+        assert.equal(unconfinedStatus.workspace?.filesInScope, false);
+        assert.equal(unconfinedStatus.workspace?.filesBytes, 0);
+        assert.deepEqual(unconfinedStatus.workspace?.topPaths, []);
     } finally {
         await db.close();
         await rm(sandbox, { recursive: true, force: true });

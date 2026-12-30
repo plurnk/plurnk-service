@@ -155,7 +155,7 @@ export default class Engine {
     readonly #loopDriver: LoopDriver;
 
     // The daemon's callbacks arrive flat and travel as one bundle ({§session-loop-lifecycle}).
-    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, isStoragePressured, beforeWorkspaceOperation, afterWorkspaceExec, hostResourceCache, resolveSessionFamilySelection, resolveCausalActors, ...notify }: {
+    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, packetStorageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, isStoragePressured, beforeWorkspaceOperation, afterWorkspaceExec, hostResourceCache, resolveSessionFamilySelection, resolveCausalActors, ...notify }: {
         db: Db;
         lifecycle?: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -165,6 +165,7 @@ export default class Engine {
         weigh?: (text: string) => number;
         hostPaths?: HostPaths;
         storageStatus?: (args?: { readonly workspaceId?: number; readonly callerSessionId?: number; readonly refresh?: boolean; readonly autoReclaimOnPressure?: boolean; readonly readOnly?: boolean }) => Promise<ServiceStorageStatus>;
+        packetStorageStatus?: (workspaceId: number, callerSessionId?: number) => Promise<ServiceStorageStatus | null>;
         storageInvalidateFs?: (projectRoot?: string | null) => void;
         checkStorageAdmission?: StorageAdmissionCheck;
         noteStorageDeletion?: (args: { readonly workspaceId: number }) => Promise<void>;
@@ -197,13 +198,18 @@ export default class Engine {
         this.#notices = new NoticeChannel({ db, notify: notify.noticeNotify });
         this.#problems = new ProblemLog(db, this.#weighContent);
         this.#strikes = new StrikeRail(db);
+        const readPacketStorage = packetStorageStatus
+            ?? (storageStatus === undefined
+                ? undefined
+                : (workspaceId: number, callerSessionId?: number) =>
+                    storageStatus({ workspaceId, ...(callerSessionId === undefined ? {} : { callerSessionId }) }));
         this.#packets = new PacketBuilder({
             db,
             schemes,
             executors,
             ...(hostPaths === undefined ? {} : { hostPaths }),
             ...(notify.resolvePersona === undefined ? {} : { resolvePersona: notify.resolvePersona }),
-            ...(storageStatus === undefined ? {} : { storageStatus: (workspaceId, callerSessionId) => storageStatus({ workspaceId, ...(callerSessionId === undefined ? {} : { callerSessionId }) }) }) });
+            ...(readPacketStorage === undefined ? {} : { storageStatus: readPacketStorage }) });
         this.#interactions = new ClientInteractions(
             db,
             resolveCausalActors === undefined ? undefined : { resolveCausalActors },

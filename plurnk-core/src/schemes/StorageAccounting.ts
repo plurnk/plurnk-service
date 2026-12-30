@@ -110,12 +110,24 @@ interface SessionRow {
     readonly exclusive_bytes: number;
 }
 
+const VIRTUAL_KERNEL_ROOTS = new Set(["/proc", "/sys", "/dev"]);
+
+const isIgnorableFsErrno = (code: string | undefined): boolean =>
+    code === "ENOENT"
+    || code === "ENOTDIR"
+    || code === "EACCES"
+    || code === "EPERM"
+    || code === "ELOOP"
+    || code === "EINVAL"
+    || code === "ESRCH"
+    || code === "ENXIO"
+    || code === "EBADF";
+
 const safeLstat = async (target: string): Promise<Stats | null> => {
     try {
         return await lstat(target);
     } catch (cause) {
-        const code = errnoCode(cause);
-        if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "ELOOP") return null;
+        if (isIgnorableFsErrno(errnoCode(cause))) return null;
         throw cause;
     }
 };
@@ -124,8 +136,7 @@ const safeRealpath = async (target: string): Promise<string | null> => {
     try {
         return await realpath(target);
     } catch (cause) {
-        const code = errnoCode(cause);
-        if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "ELOOP") return null;
+        if (isIgnorableFsErrno(errnoCode(cause))) return null;
         throw cause;
     }
 };
@@ -137,6 +148,7 @@ const walkDirectoryBytes = async (
     seenInodes: Set<string>,
     skipDirs?: ReadonlySet<string>,
 ): Promise<{ bytes: number; newestMtimeMs: number }> => {
+    if (VIRTUAL_KERNEL_ROOTS.has(rootDir)) return { bytes: 0, newestMtimeMs: 0 };
     let bytes = 0;
     let newestMtimeMs = 0;
     const rootStat = await safeLstat(rootDir);
@@ -152,18 +164,18 @@ const walkDirectoryBytes = async (
     const stack: string[] = [rootDir];
     while (stack.length > 0) {
         const current = stack.pop()!;
-        if (skipDirs?.has(current)) continue;
+        if (VIRTUAL_KERNEL_ROOTS.has(current) || skipDirs?.has(current)) continue;
         let entries;
         try {
             entries = await readdir(current, { withFileTypes: true });
         } catch (cause) {
-            const code = errnoCode(cause);
-            if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") continue;
+            if (isIgnorableFsErrno(errnoCode(cause))) continue;
             throw cause;
         }
         for (const entry of entries) {
             if (entry.isSymbolicLink()) continue;
             const fullPath = join(current, entry.name);
+            if (VIRTUAL_KERNEL_ROOTS.has(fullPath)) continue;
             if (entry.isDirectory()) {
                 if (!skipDirs?.has(fullPath)) stack.push(fullPath);
                 continue;
@@ -186,6 +198,9 @@ const scanWorkspaceFilesystem = async (
 ): Promise<WorkspaceFsScan> => {
     const measuredAtMs = Date.now();
     const inodeSizes = new Map<string, number>();
+    if (VIRTUAL_KERNEL_ROOTS.has(projectRoot)) {
+        return { totalBytes: 0, topPaths: [], inodeSizes, measuredAtMs };
+    }
     const rootStat = await safeLstat(projectRoot);
     if (rootStat === null || !rootStat.isDirectory()) {
         return { totalBytes: 0, topPaths: [], inodeSizes, measuredAtMs };
@@ -194,8 +209,7 @@ const scanWorkspaceFilesystem = async (
     try {
         entries = await readdir(projectRoot, { withFileTypes: true });
     } catch (cause) {
-        const code = errnoCode(cause);
-        if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") {
+        if (isIgnorableFsErrno(errnoCode(cause))) {
             return { totalBytes: 0, topPaths: [], inodeSizes, measuredAtMs };
         }
         throw cause;
@@ -208,6 +222,7 @@ const scanWorkspaceFilesystem = async (
     for (const entry of entries) {
         if (entry.isSymbolicLink()) continue;
         const fullPath = join(projectRoot, entry.name);
+        if (VIRTUAL_KERNEL_ROOTS.has(fullPath)) continue;
         if (entry.isFile()) {
             const st = await safeLstat(fullPath);
             if (st === null || st.isSymbolicLink() || !st.isFile()) continue;
@@ -234,17 +249,18 @@ const scanWorkspaceFilesystem = async (
         const stack: Array<{ readonly abs: string; readonly rel: string }> = [{ abs: fullPath, rel: entry.name }];
         while (stack.length > 0) {
             const current = stack.pop()!;
+            if (VIRTUAL_KERNEL_ROOTS.has(current.abs)) continue;
             let children;
             try {
                 children = await readdir(current.abs, { withFileTypes: true });
             } catch (cause) {
-                const code = errnoCode(cause);
-                if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") continue;
+                if (isIgnorableFsErrno(errnoCode(cause))) continue;
                 throw cause;
             }
             for (const child of children) {
                 if (child.isSymbolicLink()) continue;
                 const childAbs = join(current.abs, child.name);
+                if (VIRTUAL_KERNEL_ROOTS.has(childAbs)) continue;
                 const childRel = `${current.rel}/${child.name}`;
                 if (child.isDirectory()) {
                     stack.push({ abs: childAbs, rel: childRel });
@@ -650,7 +666,7 @@ export default class StorageAccounting {
         for (const row of workspaceRows) {
             const filesInScope = inScopeFlags.get(row.id) === true;
             let wsFilesBytes = 0;
-            if (row.project_root !== null && (filesInScope || row.id === options.workspaceId)) {
+            if (row.project_root !== null && filesInScope) {
                 const scan = await this.#scanWorkspaceFs(row.project_root, refresh);
                 fsScansByWorkspaceId.set(row.id, scan);
                 wsFilesBytes = scan.totalBytes;
@@ -1066,6 +1082,32 @@ export default class StorageAccounting {
         ) {
             await this.collectAfterDeletion(options.workspaceId);
         }
+    }
+
+    // {§storage-quota} Fast-path per-turn model packet gauge probe: returns null without DB or
+    // filesystem measurement when neither daemon nor workspace quota is active (unless clearing
+    // a previously observed active quota).
+    async packetStatus(options: {
+        readonly workspaceId: number;
+        readonly callerSessionId?: number;
+        readonly env?: NodeJS.ProcessEnv;
+    }): Promise<ServiceStorageStatus | null> {
+        const env = options.env ?? process.env;
+        const policy = storagePolicy(env);
+        const hasDaemonQuota = policy.quotaBytes > 0;
+        const hasWorkspaceQuota = (await this.#effectiveWorkspaceQuota(options.workspaceId, env)) !== null;
+        const prevHadQuota =
+            this.#lastObservedState !== null
+            && (this.#lastObservedState.quotaBytes !== null
+                || (this.#lastObservedState.workspaceStates.get(options.workspaceId)?.quotaBytes ?? null) !== null);
+        if (!hasDaemonQuota && !hasWorkspaceQuota && !prevHadQuota) {
+            return null;
+        }
+        return this.status({
+            workspaceId: options.workspaceId,
+            ...(options.callerSessionId === undefined ? {} : { callerSessionId: options.callerSessionId }),
+            env,
+        });
     }
 
     async status(options: {
