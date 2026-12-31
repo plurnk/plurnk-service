@@ -1320,14 +1320,29 @@ test("{§provider-effort} {§provider-request-authority} {§model-fact-resolutio
         ].join("\n\n"), { headers: { "content-type": "text/event-stream" } });
     });
 
-    // 1. Custom BASE_URL-only declaration with CONTEXT_WINDOW still routes via compatibleProviderFromEnv (/v1 normalized + /v1/models probed)
-    // and emits zero `think` / `chat_template_kwargs` / `reasoning_effort` under default EFFORT=adaptive.
-    const kimiProvider = await instantiateProvider(
+    // 1a. Custom BASE_URL-only declaration with explicit CONTEXT_WINDOW constructs synchronously with zero /v1/models probes,
+    // normalizes bare origin URLs to /v1/chat/completions, and emits zero `think` / `chat_template_kwargs` / `reasoning_effort`.
+    const explicitWindowKimi = await instantiateProvider(
         "byovllm",
         {
             ...defaults,
             PLURNK_PROVIDERS_PROVIDER_BYOVLLM_BASE_URL: "http://127.0.0.1:8787",
             PLURNK_PROVIDERS_CONTEXT_WINDOW: "131072",
+            PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
+        },
+        "moonshotai/Kimi-K2.6:fastest",
+        async () => ({}),
+        async () => ({ registry: new Map() }),
+    );
+    assert.equal(explicitWindowKimi.contextWindow, 131_072);
+    assert.equal(seenUrls.length, 0, "explicit PLURNK_PROVIDERS_CONTEXT_WINDOW avoids unsolicited GET /v1/models probes");
+
+    // 1b. Without CONTEXT_WINDOW, custom BASE_URL-only declaration routes via compatibleProviderFromEnv (/v1 normalized + /v1/models probed).
+    const kimiProvider = await instantiateProvider(
+        "byovllm",
+        {
+            ...defaults,
+            PLURNK_PROVIDERS_PROVIDER_BYOVLLM_BASE_URL: "http://127.0.0.1:8787",
             PLURNK_PROVIDERS_PROBE_ATTEMPTS: "1",
             PLURNK_PROVIDERS_PROBE_DELAY_MS: "0",
             PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
@@ -1336,7 +1351,7 @@ test("{§provider-effort} {§provider-request-authority} {§model-fact-resolutio
         async () => ({}),
         async () => ({ registry: new Map() }),
     );
-    assert.equal(kimiProvider.contextWindow, 131_072);
+    assert.equal(kimiProvider.contextWindow, 262_144);
     assert.equal(kimiProvider.servedModel, "moonshotai/kimi-k2.6", "matches case-insensitive baseId instead of rows[0]");
 
     const r1 = await kimiProvider.generate({

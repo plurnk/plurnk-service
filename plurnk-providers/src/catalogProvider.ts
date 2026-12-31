@@ -1,5 +1,6 @@
 import {
     catalogSnapshot,
+    lookupCanonicalModel,
     lookupProvider,
     parseRoutedModelId,
     resolveModel,
@@ -39,8 +40,9 @@ import ModelProvider, {
     type PromptCacheStyle,
     type NativeRequestControls,
 } from "./ModelProvider.ts";
-import { configuredProviderInfo, createProviderModel, isCompatibleAdapter } from "./modelAdapters.ts";
+import { configuredProviderInfo, createProviderModel } from "./modelAdapters.ts";
 import { providerSource } from "./notices.ts";
+import { providerSetting } from "./provider-env.ts";
 import type { InputModality, Provider, ProviderCostNormalizer, ProviderModel } from "./types.ts";
 import { EFFORTS, type Effort } from "@plurnk/plurnk-contracts";
 import { estimateProviderCost } from "./cost.ts";
@@ -354,10 +356,11 @@ export const providerFromModelAdapter = ({
         "PLURNK_PROMPT_COUNT_ESTIMATE",
     );
 
+    const fallbackCanonical = info === undefined ? lookupCanonicalModel(model) : null;
     const maxInputTokens = info?.maxInputTokens ?? null;
     const maxOutputTokens = effectiveMaxOutputTokens(
         maxOutputTokensFromEnv(env, name),
-        info?.maxOutputTokens ?? null,
+        info?.maxOutputTokens ?? fallbackCanonical?.maxOutputTokens ?? null,
         contextWindow,
     );
     const envelope = generationEnvelopeFromEnv(
@@ -468,7 +471,7 @@ export const providerFromModelAdapter = ({
         attributionHeaders,
         contextWindow,
         // {§provider-interface} — explicit operator declaration overrides catalog input modalities.
-        inputModalities: declaredInputModalities(name, env) ?? inputModalitiesOf(info?.modalities.input),
+        inputModalities: declaredInputModalities(name, env) ?? inputModalitiesOf((info ?? fallbackCanonical)?.modalities.input),
         maxInputTokens,
         maxOutputTokens,
         outputBudget: envelope.outputBudget,
@@ -554,7 +557,13 @@ export const catalogProviderFromEnv = (
     if (catalogProvider === null && configuredProvider === null) return null;
     if ((name === "openai" || name === "ollama") && resolved === null) return null;
     if (catalogProvider === null && configuredProvider !== null && resolved === null) {
-        if (isCompatibleAdapter(configuredProvider.adapter)) return null;
+        if (configuredProvider.adapter === "llama-server") return null;
+        if (configuredProvider.adapter === "openai-compatible" && configuredProvider.shape !== "responses") {
+            const [, llamaPin] = providerSetting(name, env, "LLAMA_SERVER");
+            if (contextOverride === null || (llamaPin !== undefined && llamaPin !== "" && llamaPin !== "0")) {
+                return null;
+            }
+        }
     }
     if (resolved === null && contextOverride === null) throw new Error(uncatalogedModel(name, model));
     const wireModel = resolved?.id ?? model;
