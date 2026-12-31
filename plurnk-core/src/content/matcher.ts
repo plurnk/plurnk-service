@@ -94,7 +94,7 @@ export default class Matcher {
         body: MatcherBody,
         candidates: ReadonlyArray<{ key: string; content: string; mimetype: string }>,
         mimetypes: Mimetypes,
-    ): Promise<{ status: number; matches: CandidateMatch[]; problem?: ProblemDetails }> {
+    ): Promise<{ status: number; matches: CandidateMatch[]; problem?: ProblemDetails; queryable: number }> {
         const lineBody = PatternEdits.lineAnchored(body);
         const matches: CandidateMatch[] = [];
         let queryable = 0;
@@ -133,16 +133,16 @@ export default class Matcher {
                 if (match.problem === undefined) {
                     throw new Error(`Matcher.matchCandidates: status ${match.status} has no Problem Details`);
                 }
-                return { status: match.status, matches: [], problem: match.problem };
+                return { status: match.status, matches: [], problem: match.problem, queryable };
             }
             queryable += 1;
             if (match.status !== 200) continue;
             matches.push({ key: cand.key, matches: [...(match.matches ?? [])] });
         }
         if (queryable === 0 && unsupported !== undefined) {
-            return { status: 415, matches: [], problem: unsupported };
+            return { status: 415, matches: [], problem: unsupported, queryable: 0 };
         }
-        return { status: 200, matches };
+        return { status: 200, matches, queryable };
     }
 
 }

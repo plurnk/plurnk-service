@@ -386,6 +386,83 @@ test("{§matcher-dispatch} Matcher.matchCandidates omits unsupported resources w
     );
     assert.equal(unsupported.problem?.mimetype, "application/octet-stream");
 });
+
+test("{§matcher-dispatch} {§find} {§binary-parity} multi-entry structural FIND skips binary/unsupported members while exact single-resource FIND preserves 415 (#1872)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-find-struct-glob-"));
+    const { db, workspaceId, sessionId, mimetypes } = await setup();
+    try {
+        await rootWorkspace(db, workspaceId, root);
+        await mkdir(join(root, "frontend"), { recursive: true });
+        await mkdir(join(root, "assets"), { recursive: true });
+        await writeFile(join(root, "frontend", "index.html"), "<html><body><div id=\"app\">Hello</div></body></html>\n");
+        await writeFile(join(root, "frontend", "config.json"), "{\"host\":\"api.internal\"}\n");
+        await writeFile(join(root, "frontend", "favicon.bin"), Buffer.from([0x00, 0x01, 0x02, 0xff]));
+        await writeFile(join(root, "assets", "blob.bin"), Buffer.from([0x00, 0xde, 0xad, 0xbe, 0xef]));
+
+        const ctx = makeSchemeCtx({ db, workspaceId, sessionId, mimetypes });
+        await EntryCrud.writeEntry(
+            { authority: "", pathname: "frontend/index.html" },
+            { channels: { body: { content: "<html><body><div id=\"app\">Hello</div></body></html>\n", mimetype: "text/html" } } },
+            ctx,
+            "file",
+        );
+        await EntryCrud.writeEntry(
+            { authority: "", pathname: "frontend/config.json" },
+            { channels: { body: { content: "{\"host\":\"api.internal\"}\n", mimetype: "application/json" } } },
+            ctx,
+            "file",
+        );
+        await EntryCrud.writeEntry(
+            { authority: "", pathname: "frontend/favicon.bin" },
+            { channels: { body: { content: "", mimetype: "application/octet-stream" } } },
+            ctx,
+            "file",
+        );
+        await EntryCrud.writeEntry(
+            { authority: "", pathname: "assets/blob.bin" },
+            { channels: { body: { content: "", mimetype: "application/octet-stream" } } },
+            ctx,
+            "file",
+        );
+
+        const file = new File();
+        // 1. Multi-entry glob with binary sibling + HTML/JSON members succeeds (200) for both XPath and JSONPath
+        const xpathGlob = await file.find(
+            findStmt({ kind: "local", raw: "frontend/**" }, { dialect: "xpath", raw: "//div[@id='app']" }),
+            ctx,
+        );
+        assert.equal(xpathGlob.status, 200, JSON.stringify(xpathGlob.problem));
+        assert.deepEqual(resourcePaths(xpathGlob), ["frontend/index.html"]);
+
+        const jsonpathGlob = await file.find(
+            findStmt({ kind: "local", raw: "frontend/**" }, { dialect: "jsonpath", raw: "$.host" }),
+            ctx,
+        );
+        assert.equal(jsonpathGlob.status, 200, JSON.stringify(jsonpathGlob.problem));
+        assert.deepEqual(resourcePaths(jsonpathGlob), ["frontend/config.json"]);
+
+        // 2. Multi-entry glob over a directory containing ONLY binary members returns 204 (never 415)
+        const binaryOnlyGlob = await file.find(
+            findStmt({ kind: "local", raw: "assets/**" }, { dialect: "xpath", raw: "//div" }),
+            ctx,
+        );
+        assert.equal(binaryOnlyGlob.status, 204, JSON.stringify(binaryOnlyGlob.problem));
+
+        // 3. Exact single-resource target on an incompatible binary member preserves 415 unsupported-dialect
+        const exactBinary = await file.find(
+            findStmt({ kind: "local", raw: "assets/blob.bin" }, { dialect: "xpath", raw: "//div" }),
+            ctx,
+        );
+        assert.equal(exactBinary.status, 415);
+        assert.equal(
+            exactBinary.problem?.type,
+            "https://problems.plurnk.xyz/schemes/matcher/unsupported-dialect",
+        );
+    } finally {
+        await db.close();
+        await rm(root, { recursive: true, force: true });
+    }
+});
 });
 
 describe("Engine.whole-line-insert", () => {

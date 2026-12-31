@@ -403,7 +403,7 @@ export default class EntryFind {
             return address.bytes!(coordinate.pathname, coordinate.authority);
         };
 
-        const matches = await EntryFind.#selectMatches(statement, ctx, address, { candidates, ambientKeys, channelOf, effectiveBytes });
+        const matches = await EntryFind.#selectMatches(statement, ctx, address, { candidates, ambientKeys, channelOf, effectiveBytes, scope });
         if ("status" in matches) return matches;
 
         const projectedScope = multipleAuthorities && scopePathname !== null
@@ -632,6 +632,7 @@ export default class EntryFind {
             ambientKeys: string[];
             channelOf: (key: string) => string;
             effectiveBytes: ((key: string) => ByteSource) | undefined;
+            scope: PathScope | null;
         },
     ): Promise<Match[] | MatchOutcome> {
         const { candidates, ambientKeys, channelOf } = selection;
@@ -779,9 +780,10 @@ export default class EntryFind {
             ambientKeys: string[];
             channelOf: (key: string) => string;
             effectiveBytes: ((key: string) => ByteSource) | undefined;
+            scope: PathScope | null;
         },
     ): Promise<Match[] | MatchOutcome> {
-        const { candidates, ambientKeys, channelOf, effectiveBytes } = selection;
+        const { candidates, ambientKeys, channelOf, effectiveBytes, scope } = selection;
         const { mimetypes } = ctx;
         if (mimetypes === undefined) throw new Error("EntryFind.#matchContent: body matcher requires the mimetypes capability in ctx");
         // {§find} — the shared content-matcher primitive (Log.find runs the same
@@ -821,9 +823,9 @@ export default class EntryFind {
         }
         const byteSupplier = effectiveBytes ?? ((pathname: string): ByteSource => contentBytes.get(pathname)!);
         const r = textCandidates.length === 0
-            ? { status: 200, matches: [] as Awaited<ReturnType<typeof Matcher.matchCandidates>>["matches"] }
+            ? { status: 200, matches: [] as Awaited<ReturnType<typeof Matcher.matchCandidates>>["matches"], queryable: 0 }
             : await Matcher.matchCandidates(matcher, textCandidates, mimetypes);
-        if (r.status !== 200) return {
+        if (r.status !== 200 && r.status !== 415) return {
             status: r.status,
             matches: [],
             problem: r.problem,
@@ -835,13 +837,23 @@ export default class EntryFind {
         }
         r.matches = r.matches.filter((match) => !ambientSet.has(match.key));
         const bytesMatched = byteCandidates.length === 0
-            ? { status: 200, matches: [] as Match[] }
+            ? { status: 200, matches: [] as Match[], queryable: 0 }
             : await EntryFind.#matchBytes(matcher, byteCandidates, byteSupplier, mimetypes, channelOf);
-        if (bytesMatched.status !== 200) return {
+        if (bytesMatched.status !== 200 && bytesMatched.status !== 415) return {
             status: bytesMatched.status,
             matches: [],
             problem: bytesMatched.problem,
         };
+        const totalQueryable = r.queryable + bytesMatched.queryable;
+        const unsupported = (r.status === 415 ? r.problem : undefined)
+            ?? (bytesMatched.status === 415 ? bytesMatched.problem : undefined);
+        if (totalQueryable === 0 && unsupported !== undefined && (scope === null || scope.kind === "exact")) {
+            return {
+                status: 415,
+                matches: [],
+                problem: unsupported,
+            };
+        }
         return [
             ...r.matches.map((match) => {
                 const shift = shiftByPathname.get(match.key) ?? 0;
@@ -879,21 +891,34 @@ export default class EntryFind {
         bytesOf: (pathname: string) => ByteSource,
         mimetypes: NonNullable<PlurnkSchemeContext["mimetypes"]>,
         channelOf: (key: string) => string,
-    ): Promise<{ status: number; matches: Match[]; problem?: ProblemDetails }> {
+    ): Promise<{ status: number; matches: Match[]; problem?: ProblemDetails; queryable: number }> {
         const matches: Match[] = [];
+        let queryable = 0;
+        let unsupported: ProblemDetails | undefined;
         for (const pathname of pathnames) {
             const source = bytesOf(pathname);
             const loaded = await ByteView.load(source, pathname);
             if (!("bytes" in loaded)) {
                 if (loaded.status === 404) continue;
-                return { status: loaded.status, matches: [], problem: loaded.problem };
+                return { status: loaded.status, matches: [], problem: loaded.problem, queryable };
             }
             const match = await ByteView.match(body, loaded.bytes);
-            if (match.status >= 400) return { status: match.status, matches: [], problem: match.problem };
+            if (match.status === 415) {
+                if (match.problem === undefined) {
+                    throw new Error("EntryFind.#matchBytes: status 415 has no Problem Details");
+                }
+                unsupported ??= match.problem;
+                continue;
+            }
+            if (match.status >= 400) return { status: match.status, matches: [], problem: match.problem, queryable };
+            queryable += 1;
             if (match.status !== 200 || match.matches === undefined) continue;
             matches.push({ pathname, matches: match.matches.map((evidence) => ({ channel: channelOf(pathname), ...evidence })) });
         }
-        return { status: 200, matches };
+        if (queryable === 0 && unsupported !== undefined) {
+            return { status: 415, matches: [], problem: unsupported, queryable: 0 };
+        }
+        return { status: 200, matches, queryable };
     }
 
     // FIND result = the scheme's default-first channel groups, filtered to the matched
