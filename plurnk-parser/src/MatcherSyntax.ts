@@ -590,6 +590,60 @@ const normalizeJsonPathFilterEquals = (raw: string): string => {
     return out;
 };
 
+const normalizeJsonPathBraceUnions = (raw: string): string => {
+    if (!raw.includes(".{")) return raw;
+    let out = "";
+    let quote: "'" | '"' | null = null;
+    let bracketDepth = 0;
+    for (let i = 0; i < raw.length; i += 1) {
+        const ch = raw[i];
+        if (quote !== null) {
+            out += ch;
+            if (ch === "\\" && i + 1 < raw.length) {
+                i += 1;
+                out += raw[i];
+            } else if (ch === quote) {
+                quote = null;
+            }
+            continue;
+        }
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            out += ch;
+            continue;
+        }
+        if (ch === "[") {
+            bracketDepth += 1;
+            out += ch;
+            continue;
+        }
+        if (ch === "]" && bracketDepth > 0) {
+            bracketDepth -= 1;
+            out += ch;
+            continue;
+        }
+        if (bracketDepth === 0 && ch === "." && raw[i + 1] === "{") {
+            const closeIdx = raw.indexOf("}", i + 2);
+            if (closeIdx !== -1) {
+                const inner = raw.slice(i + 2, closeIdx).trim();
+                const parts = inner.split(",").map((part) => part.trim());
+                if (
+                    parts.length >= 1
+                    && parts.every((part) => /^[A-Za-z_$][A-Za-z0-9_$-]*$/u.test(part))
+                ) {
+                    const isDescendant = out.endsWith(".");
+                    const selector = `[${parts.map((part) => `'${part}'`).join(",")}]`;
+                    out += isDescendant ? `.${selector}` : selector;
+                    i = closeIdx;
+                    continue;
+                }
+            }
+        }
+        out += ch;
+    }
+    return out;
+};
+
 export const foldRegexModifierFlags = (matcher: MatcherBody, extraFlags: string): MatcherBody => {
     if (extraFlags.length === 0) return matcher;
     if (matcher.dialect === "regex") {
@@ -746,8 +800,12 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
             JSONPATH.compile(raw);
             return { dialect: "jsonpath", raw };
         } catch (e) {
-            // {§reno}: normalize single-`=` comparisons inside RFC 9535 `[?...]` filters (`[?(@.id = 'x')]` -> `==`).
-            const normalized = normalizeJsonPathFilterEquals(raw);
+            // {§reno}: normalize single-`=` comparisons inside RFC 9535 `[?...]` filters (`[?(@.id = 'x')]` -> `==`)
+            // and model-tier `.{k1,k2}` / `..{k1,k2}` brace projections (`$.detail.{a,b}` -> `$.detail['a','b']`).
+            let normalized = normalizeJsonPathFilterEquals(raw);
+            if (modelTier) {
+                normalized = normalizeJsonPathBraceUnions(normalized);
+            }
             if (normalized !== raw) {
                 try {
                     JSONPATH.compile(normalized);

@@ -227,6 +227,22 @@ const normalizeModelScheduleObject = (out: Record<string, unknown>): void => {
             delete out[tk];
         }
     }
+    if (
+        out.prompt === undefined
+        && out.run === undefined
+        && typeof out.rule === "string"
+        && out.rule.trim().length > 0
+        && out.rule.trim() !== "manual"
+        && out.rule.trim() !== "once"
+        && typeof out.on === "string"
+        && out.on.trim().length > 0
+        && !out.on.includes("://")
+        && !/[/*?[\]]/u.test(out.on)
+        && !/^\.?[A-Za-z0-9_.-]+\.[A-Za-z][A-Za-z0-9]{0,7}$/u.test(out.on.trim())
+    ) {
+        out.prompt = out.on;
+        delete out.on;
+    }
     if (typeof out.target === "string") {
         out.target = normalizeBareSessionUri(out.target);
     }

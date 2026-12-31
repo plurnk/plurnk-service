@@ -1578,4 +1578,71 @@ describe("PlurnkParser MCP IR and statements", () => {
             arguments: { text: "node -e 'console.log(1)'" },
         });
     });
+
+    test("{§reno} {§parser-lowering} {§matcher-prefix-claims}: normalizes model-tier timed plurnk.schedule on reminder strings to prompt and JSONPath .{k1,k2} brace projections to RFC 9535 unions (#1880)", () => {
+        // 1. Timed schedule `on: "<message>"` -> `prompt: "<message>"` when neither `prompt` nor `run` is present
+        const probeStmt = singleStatement(PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "schedule",
+                arguments: {
+                    alias: "schedule-probe",
+                    rule: "+2s",
+                    title: "schedule probe",
+                    description: "One-time reminder to acknowledge schedule-probe-ack",
+                    on: "schedule-probe-ack",
+                },
+            },
+        }));
+        assert.deepEqual(PlurnkParser.toMcpCall(probeStmt).arguments, {
+            alias: "schedule-probe",
+            rule: "+2s",
+            title: "schedule probe",
+            description: "One-time reminder to acknowledge schedule-probe-ack",
+            prompt: "schedule-probe-ack",
+        });
+
+        // URI, glob, filename, and untimed `on` triggers remain untouched in parser lowering
+        for (const preservedOn of [
+            { alias: "ev-uri", rule: "+2s", on: "github:///events/push?branch=main" },
+            { alias: "ev-glob", rule: "+2s", on: "src/**/*.ts" },
+            { alias: "ev-file", rule: "+2s", on: "tariff.ts" },
+            { alias: "untimed", on: "schedule-probe-ack" },
+        ]) {
+            const stmt = singleStatement(PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: { server: "plurnk", tool: "schedule", arguments: preservedOn },
+            }));
+            assert.equal(PlurnkParser.toMcpCall(stmt).arguments.on, preservedOn.on);
+            assert.equal(PlurnkParser.toMcpCall(stmt).arguments.prompt, undefined);
+        }
+
+        // 2. JSONPath `.{k1,k2}` and `..{k1,k2}` brace projections on model tier vs strict statements tier
+        const jsonPathMatrix: ReadonlyArray<readonly [string, string]> = [
+            ["$.detail.{lastFiredAt,doneAt,occurrence}", "$.detail['lastFiredAt','doneAt','occurrence']"],
+            ["$.{status,next}", "$['status','next']"],
+            ["$..{id,name}", "$..['id','name']"],
+            ["$.items[?(@.status = 'open')].{alias,rule}", "$.items[?(@.status == 'open')]['alias','rule']"],
+        ];
+        for (const [authored, canonical] of jsonPathMatrix) {
+            const readStmt = singleStatement(PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "read",
+                    arguments: { path: "schedule:///rules/schedule-probe", pattern: authored },
+                },
+            }));
+            assert.equal(readStmt.op, "read");
+            assert.equal(readStmt.matcher?.dialect, "jsonpath");
+            assert.equal(PlurnkParser.toMcpCall(readStmt).arguments.pattern, canonical);
+        }
+
+        const strictRead = singleStatement(
+            PlurnkParser.parseStatements('plurnk.read({ path: "schedule:///rules/schedule-probe", pattern: "$.detail.{lastFiredAt,doneAt}" })'),
+        );
+        assert.equal(strictRead.op, "read");
+        assert.equal(strictRead.matcher?.dialect, "unreadable");
+    });
 });
