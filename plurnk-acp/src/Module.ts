@@ -63,6 +63,7 @@ import {
 } from "./events.ts";
 import { GateTracker } from "./gates.ts";
 import { updateMatchesActor } from "./replay.ts";
+import { SCIM_MEDIA_TYPE, handleScimUsersRoute } from "./scim.ts";
 import {
     computeIsolatedActorId,
     parseSessionId,
@@ -445,6 +446,10 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         return resolvePublicOrigin(req, this.#seam.httpAddress(), this.#seam?.credentials);
     }
 
+    #authResourceOrigin(req?: IncomingMessage): string | undefined {
+        return this.#seam?.credentials.face()?.issuer(req);
+    }
+
     #trackHttpRequest(res: ServerResponse): void {
         this.#activeHttpRequests += 1;
         let released = false;
@@ -533,10 +538,12 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             const refusal = createInsufficientScopeRefusal({
                 domain: "acp:http",
                 codePrefix: "acp/http",
-                resourceOrigin: this.#httpOrigin(req),
+                resourceOrigin: this.#authResourceOrigin(req),
                 requiredScopes: evaluated.requiredScopes,
             });
-            res.setHeader("www-authenticate", refusal.challenge);
+            if (refusal.challenge.length > 0) {
+                res.setHeader("www-authenticate", refusal.challenge);
+            }
             writeHttpProblem(res, refusal.problem);
             return { ok: false };
         }
@@ -748,8 +755,10 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             res.end();
             return;
         }
+        const acceptHeader = req.headers.accept ?? "";
+        const prefersScimMedia = acceptHeader.toLowerCase().includes("application/scim+json");
         res.writeHead(200, {
-            "content-type": "application/json; charset=utf-8",
+            "content-type": prefersScimMedia ? SCIM_MEDIA_TYPE : "application/json; charset=utf-8",
             "content-length": String(bodyBytes.byteLength),
             "cache-control": "no-store",
             "x-content-type-options": "nosniff",
@@ -873,7 +882,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             return;
         }
 
-        const resourceOrigin = this.#httpOrigin(req);
+        const resourceOrigin = this.#authResourceOrigin(req);
         const rejectInsufficientScope = (requiredScopes: readonly string[]): void => {
             const refusal = createInsufficientScopeRefusal({
                 domain: "acp:http",
@@ -881,7 +890,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 resourceOrigin,
                 requiredScopes: [...requiredScopes],
             });
-            res.setHeader("www-authenticate", refusal.challenge);
+            if (refusal.challenge.length > 0) {
+                res.setHeader("www-authenticate", refusal.challenge);
+            }
             writeHttpProblem(res, refusal.problem);
         };
         const isWsFullAuth =
@@ -1398,14 +1409,16 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 const refusal = createInsufficientScopeRefusal({
                     domain: "acp:http",
                     codePrefix: "acp/http",
-                    resourceOrigin: this.#httpOrigin(req),
+                    resourceOrigin: this.#authResourceOrigin(req),
                     requiredScopes: [
                         `acp:${targetWorkspaceId}`,
                         `session:${targetWorkspaceId}`,
                         `actor:${targetWorkspaceId}`,
                     ],
                 });
-                res.setHeader("www-authenticate", refusal.challenge);
+                if (refusal.challenge.length > 0) {
+                    res.setHeader("www-authenticate", refusal.challenge);
+                }
                 writeHttpProblem(res, refusal.problem);
                 return { ok: false };
             }
@@ -1420,10 +1433,12 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     const refusal = createInsufficientScopeRefusal({
                         domain: "acp:http",
                         codePrefix: "acp/http",
-                        resourceOrigin: this.#httpOrigin(req),
+                        resourceOrigin: this.#authResourceOrigin(req),
                         requiredScopes: [`acp:${targetWorkspaceId}`],
                     });
-                    res.setHeader("www-authenticate", refusal.challenge);
+                    if (refusal.challenge.length > 0) {
+                        res.setHeader("www-authenticate", refusal.challenge);
+                    }
                     writeHttpProblem(res, refusal.problem);
                     return { ok: false };
                 }
@@ -1531,16 +1546,20 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             );
             return;
         }
+        const scimMatch = /^\/acp\/([^/]+)\/scim\/v2\/Users(?:\/([^/]+))?$/u.exec(url.pathname);
+        const isScimRead = scimMatch !== null && (req.method === "GET" || req.method === "HEAD");
         const filesMatch = /^\/acp\/([1-9]\d*)\/files$/.exec(url.pathname);
         const isFileDownload = filesMatch !== null && (req.method === "GET" || req.method === "HEAD");
         const isFileUpload = filesMatch !== null && req.method === "PUT";
         const admission = await admitRequest(
             this.#seam.credentials,
             req,
-            isEntryRead || isFileDownload || isEntriesRead,
+            isEntryRead || isFileDownload || isEntriesRead || isScimRead,
         );
         if (!admission.ok) {
-            res.setHeader("www-authenticate", admission.challenge);
+            if (admission.challenge.length > 0) {
+                res.setHeader("www-authenticate", admission.challenge);
+            }
             writeHttpProblem(res, admission.problem);
             return;
         }
@@ -1549,6 +1568,35 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             scopesSupported: this.#seam.credentials.face()?.scopesSupported,
         });
         const fullAuthority = evaluated.ok && (evaluated.capabilities.acp || evaluated.capabilities.fullAuthority);
+
+        if (scimMatch !== null) {
+            const resolvedWs = await this.#resolveWorkspaceSpecifier(
+                req,
+                res,
+                scimMatch[1] ?? "",
+                admission,
+                evaluated,
+                fullAuthority,
+            );
+            if (!resolvedWs.ok) return;
+            this.#trackHttpRequest(res);
+            await handleScimUsersRoute({
+                seam: this.#seam,
+                actorDirectory: this.#actors,
+                req,
+                res,
+                url,
+                workspaceId: resolvedWs.workspaceId,
+                wsTarget: resolvedWs.wsTarget,
+                rawActorSegment: scimMatch[2],
+                admission,
+                evaluated,
+                fullAuthority,
+                publicOrigin: this.#httpOrigin(req),
+                authResourceOrigin: this.#authResourceOrigin(req),
+            });
+            return;
+        }
 
         if (entriesMatch !== null) {
             await this.#handleEntriesHttpRoute(
@@ -1645,7 +1693,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                           isolatedActorId: authz.isolatedActorId,
                           capabilities: evaluated.capabilities,
                           wsTarget: authz.wsTarget,
-                          resourceOrigin: this.#httpOrigin(req),
+                          resourceOrigin: this.#authResourceOrigin(req),
                       }
                     : undefined,
                 req,
@@ -1703,10 +1751,12 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     const refusal = createInsufficientScopeRefusal({
                         domain: "acp:http",
                         codePrefix: "acp/http",
-                        resourceOrigin: this.#httpOrigin(req),
+                        resourceOrigin: this.#authResourceOrigin(req),
                         requiredScopes: [requiredFileScope],
                     });
-                    res.setHeader("www-authenticate", refusal.challenge);
+                    if (refusal.challenge.length > 0) {
+                        res.setHeader("www-authenticate", refusal.challenge);
+                    }
                     writeHttpProblem(res, refusal.problem);
                     return;
                 }
@@ -1731,7 +1781,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     url,
                     fileActor,
                     isWsFullAuth,
-                    this.#httpOrigin(req),
+                    this.#authResourceOrigin(req),
                 );
             }
             return;
@@ -1976,7 +2026,11 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         }
         const admission = await admitRequest(this.#seam.credentials, req, true);
         if (!admission.ok) {
-            writeSocketProblem(socket, admission.problem, { "WWW-Authenticate": admission.challenge });
+            writeSocketProblem(
+                socket,
+                admission.problem,
+                admission.challenge.length > 0 ? { "WWW-Authenticate": admission.challenge } : {},
+            );
             return;
         }
         if (liveFilesMatch !== null) {
@@ -2172,10 +2226,14 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 const refusal = createInsufficientScopeRefusal({
                     domain: "acp:http",
                     codePrefix: "acp/http",
-                    resourceOrigin: this.#httpOrigin(req),
+                    resourceOrigin: this.#authResourceOrigin(req),
                     requiredScopes: [requiredScope],
                 });
-                writeSocketProblem(socket, refusal.problem, { "WWW-Authenticate": refusal.challenge });
+                writeSocketProblem(
+                    socket,
+                    refusal.problem,
+                    refusal.challenge.length > 0 ? { "WWW-Authenticate": refusal.challenge } : {},
+                );
                 return;
             }
         }
@@ -2240,11 +2298,15 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 const refusal = createInsufficientScopeRefusal({
                     domain: "acp:http",
                     codePrefix: "acp/http",
-                    resourceOrigin: this.#httpOrigin(req),
+                    resourceOrigin: this.#authResourceOrigin(req),
                     requiredScopes: [reqScope],
                     detail: problem.detail,
                 });
-                writeSocketProblem(socket, problem, { "WWW-Authenticate": refusal.challenge });
+                writeSocketProblem(
+                    socket,
+                    problem,
+                    refusal.challenge.length > 0 ? { "WWW-Authenticate": refusal.challenge } : {},
+                );
                 return;
             }
             writeSocketProblem(socket, problem);

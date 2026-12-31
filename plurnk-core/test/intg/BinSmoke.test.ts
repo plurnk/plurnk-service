@@ -372,23 +372,47 @@ test("{§acp-daemon-client} bin: SIGTERM interrupts capability-demand activation
     }
 });
 
-test("{§operator-config-precedence} bin: --help prints usage without booting daemon", async () => {
-    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolvePromise, rejectPromise) => {
-        const child = spawn(process.execPath, [...CONDITION_ARGS, BIN_PATH, "--help"], {
-            env: { ...process.env, HOME: join(tmpdir(), "plurnk-help-home"), PLURNK_SERVICE_DB_PATH: join(tmpdir(), "plurnk-help-test.db"), PLURNK_HOST: "127.0.0.1", PLURNK_PORT: "0" },
-            stdio: ["ignore", "pipe", "pipe"],
+test("{§startup-admission} {§operator-config-precedence} bin: --help, -h, help, --version, and -v fast-path cleanly with empty stderr and invalid flags/subcommands exit 64", async () => {
+    const runCli = (args: readonly string[]) =>
+        new Promise<{ code: number | null; stdout: string; stderr: string }>((resolvePromise, rejectPromise) => {
+            const child = spawn(process.execPath, [...CONDITION_ARGS, BIN_PATH, ...args], {
+                env: {
+                    ...process.env,
+                    HOME: join(tmpdir(), "plurnk-help-home"),
+                    PLURNK_SERVICE_DB_PATH: join(tmpdir(), "plurnk-help-test.db"),
+                    PLURNK_HOST: "127.0.0.1",
+                    PLURNK_PORT: "0",
+                },
+                stdio: ["ignore", "pipe", "pipe"],
+            });
+            let stdout = "";
+            let stderr = "";
+            child.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
+            child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+            child.once("exit", (code) => resolvePromise({ code, stdout, stderr }));
+            child.once("error", rejectPromise);
+            setTimeout(() => { child.kill("SIGKILL"); rejectPromise(new Error(`cli timeout: ${args.join(" ")}`)); }, HARNESS_WAIT_MS).unref();
         });
-        let stdout = "";
-        let stderr = "";
-        child.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
-        child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-        child.once("exit", (code) => resolvePromise({ code, stdout, stderr }));
-        child.once("error", rejectPromise);
-        setTimeout(() => { child.kill("SIGKILL"); rejectPromise(new Error("--help timeout")); }, HARNESS_WAIT_MS).unref();
-    });
-    assert.equal(result.code, 0, `--help exits 0; got ${result.code}, stderr=${result.stderr}`);
-    assert.match(result.stdout, /usage: plurnk-service/);
-    assert.equal(result.stdout, ServiceHelp.format(await ServiceHelp.flags()), "{§operator-config-precedence}: executable help matches the packaged reference source");
+
+    const expectedHelp = ServiceHelp.format(await ServiceHelp.flags());
+    for (const helpArgs of [["--help"], ["-h"], ["help"]]) {
+        const result = await runCli(helpArgs);
+        assert.equal(result.code, 0, `${helpArgs.join(" ")} exits 0; got ${result.code}, stderr=${result.stderr}`);
+        assert.equal(result.stderr, "", `${helpArgs.join(" ")} emits zero stderr warnings`);
+        assert.equal(result.stdout, expectedHelp, "{§operator-config-precedence}: executable help matches the packaged reference source");
+    }
+
+    for (const versionArgs of [["--version"], ["-v"]]) {
+        const result = await runCli(versionArgs);
+        assert.equal(result.code, 0, `${versionArgs.join(" ")} exits 0; got ${result.code}, stderr=${result.stderr}`);
+        assert.equal(result.stderr, "", `${versionArgs.join(" ")} emits zero ExperimentalWarning stderr noise`);
+        assert.match(result.stdout, /^@plurnk\/plurnk-service@/u);
+    }
+
+    for (const invalidArgs of [["--unknown-flag"], ["bogus-subcommand"], ["help", "extra"], ["--version", "extra"]]) {
+        const result = await runCli(invalidArgs);
+        assert.equal(result.code, 64, `${invalidArgs.join(" ")} exits EX_USAGE 64; got ${result.code}`);
+    }
 });
 
 test("{§operator-config-precedence} a working directory's .env configures nothing", async () => {

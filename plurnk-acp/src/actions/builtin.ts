@@ -622,11 +622,27 @@ export const dispatchBuiltinAction = async (args: {
             verifiedScopes,
             workspaceScopeTarget(target.workspaceId, target.workspaceName),
         );
+        const rawFormat = typeof params.format === "string" ? params.format : undefined;
+        const normalizedFormat =
+            rawFormat === "digest"
+                ? "digest-tar"
+                : rawFormat === "sqlite" || rawFormat === "digest-tar" || rawFormat === "atif"
+                  ? rawFormat
+                  : undefined;
+        if (normalizedFormat === "sqlite") {
+            const peerCaps = evaluatePeerCapabilities(seam, verifiedScopes);
+            if (!peerCaps.acp && !peerCaps.fullAuthority) {
+                throwAcpInsufficientScope(["acp"]);
+            }
+        }
+        const explicitFolder = typeof params.folder === "string" ? params.folder : undefined;
         return {
             handled: true,
             result: await seam.shareWorkspace({
                 workspaceId: target.workspaceId,
-                folder: typeof params.folder === "string" ? params.folder : "",
+                folder: explicitFolder ?? "",
+                ...(explicitFolder !== undefined ? {} : { defaultFolder: true }),
+                ...(normalizedFormat !== undefined ? { format: normalizedFormat } : {}),
             }),
         };
     }

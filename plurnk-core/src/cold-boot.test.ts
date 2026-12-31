@@ -11,9 +11,10 @@ const inspectLoadedPackages = async (specifiers: readonly string[]): Promise<rea
         "import { registerHooks } from 'node:module';",
         "const loaded = new Set();",
         "registerHooks({ load(url, ctx, next) {",
+        "  if (url === 'node:sqlite') loaded.add('node:sqlite');",
         "  const nm = url.match(/node_modules\\/(@[^/]+\\/[^/]+|[^/]+)\\//);",
         "  if (nm) loaded.add(nm[1]);",
-        "  const ws = url.match(/plurnk-service\\/(plurnk-[^/]+)\\//);",
+        "  const ws = url.match(/plurnk-service[^/]*\\/(plurnk-[^/]+)\\//);",
         "  if (ws) loaded.add(ws[1]);",
         "  return next(url, ctx);",
         "}});",
@@ -31,10 +32,14 @@ const inspectLoadedPackages = async (specifiers: readonly string[]): Promise<rea
     return loaded as string[];
 };
 
-test("{§startup-admission} CLI entry defers Daemon, ACP, yaml, parser toolkits, digest, jose, and MCP SDKs", async () => {
+test("{§startup-admission} CLI entry defers node:sqlite, sqlrite, Daemon, ACP, yaml, parser toolkits, digest, jose, and MCP SDKs", async () => {
     const servicePath = fileURLToPath(new URL("./service.ts", import.meta.url));
     const loaded = await inspectLoadedPackages([servicePath]);
     for (const deferred of [
+        "node:sqlite",
+        "@possumtech/sqlrite",
+        "plurnk-models",
+        "plurnk-providers",
         "plurnk-acp",
         "zod",
         "yaml",

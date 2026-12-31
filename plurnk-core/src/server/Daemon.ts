@@ -1467,13 +1467,20 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     }
 
     // {§share}
-    shareWorkspace(args: { readonly workspaceId: number; readonly folder: string }): Promise<{ readonly folder: string }> {
+    shareWorkspace(args: {
+        readonly workspaceId: number;
+        readonly folder: string;
+        readonly format?: ShareExportFormat;
+        readonly defaultFolder?: boolean;
+    }): Promise<{ readonly folder: string }> {
         this.#syncEnvironment();
         return shareDaemonWorkspace(
             {
                 db: this.#db,
                 dbPath: this.#dbPath,
+                hostPaths: this.#hostPaths,
                 storageAccounting: this.#storageAccounting,
+                serviceVersion: this.serviceVersion,
             },
             args,
         );

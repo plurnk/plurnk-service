@@ -1,6 +1,7 @@
 import {
     SESSION_NAME,
     serializeSessionCapabilityScope,
+    type ProposalPolicy,
     type SessionCapabilityScope,
     type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
@@ -20,6 +21,7 @@ interface AutoSessionOptions {
     owner?: string;
     forkSnapshot?: boolean;
     persona?: string | null;
+    proposalPolicy?: ProposalPolicy | null;
     capabilityScope?: SessionCapabilityScope;
     visibility?: SessionVisibility | null;
 }
@@ -72,6 +74,7 @@ export default class SessionName {
             parentSessionId,
             forkSnapshot = false,
         } = options;
+        const hasProposalPolicy = options.proposalPolicy !== undefined ? 1 : 0;
         const hasCapabilityScope = options.capabilityScope !== undefined ? 1 : 0;
         const serializedScope = options.capabilityScope !== undefined
             ? serializeSessionCapabilityScope(options.capabilityScope)
@@ -86,6 +89,8 @@ export default class SessionName {
                 owner: options.owner ?? "_plurnk",
                 fork_snapshot: forkSnapshot ? 1 : 0,
                 persona: options.persona ?? null,
+                has_proposal_policy: hasProposalPolicy,
+                proposal_policy: options.proposalPolicy ?? null,
                 has_capability_scope: hasCapabilityScope,
                 capability_scope: serializedScope,
                 visibility: options.visibility ?? null,
@@ -95,6 +100,7 @@ export default class SessionName {
     }
 
     static async claimNamed(db: Db, name: string, options: AutoSessionOptions): Promise<SessionNameClaim> {
+        const hasProposalPolicy = options.proposalPolicy !== undefined ? 1 : 0;
         const hasCapabilityScope = options.capabilityScope !== undefined ? 1 : 0;
         const serializedScope = options.capabilityScope !== undefined
             ? serializeSessionCapabilityScope(options.capabilityScope)
@@ -108,6 +114,8 @@ export default class SessionName {
             owner: options.owner ?? "_plurnk",
             fork_snapshot: options.forkSnapshot ? 1 : 0,
             persona: options.persona ?? null,
+            has_proposal_policy: hasProposalPolicy,
+            proposal_policy: options.proposalPolicy ?? null,
             has_capability_scope: hasCapabilityScope,
             capability_scope: serializedScope,
             visibility: options.visibility ?? null,

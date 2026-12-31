@@ -3,13 +3,17 @@
 // history inside that INSERT ({§machine-processes}, fork.sql).
 
 import {
+    PROPOSAL_POLICIES,
     intersectSessionCapabilityScopes,
     isRecord,
     parseStoredSessionCapabilityScope,
+    type ProposalPolicy,
     type SessionCapabilityScope,
     type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
+import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 import type { Db } from "../sql/Db.ts";
+import ProposalPolicies from "./ProposalPolicies.ts";
 import SessionName from "./SessionName.ts";
 
 const CURSOR_ID_PATTERN = /^(before|after):([1-9]\d*)\/([1-9]\d*)\/([1-9]\d*)$/u;
@@ -18,6 +22,7 @@ const BARE_COORDINATE_PATTERN = /^(?:log:\/\/\/)?([1-9]\d*)\/([1-9]\d*)\/([1-9]\
 export interface ForkOptions {
     readonly sourceSessionId?: number;
     readonly throughLogEntryId?: number | null;
+    readonly proposalPolicy?: ProposalPolicy | null;
     readonly capabilityScope?: SessionCapabilityScope;
     readonly visibility?: SessionVisibility;
 }
@@ -40,12 +45,21 @@ export default class Fork {
         persona?: string | null,
         forkOptions?: ForkOptions,
     ): Promise<number> {
-        const parent = await db.session_capability_by_id.get<{ workspace_id: number; capability_scope: string | null }>({ id: parentSessionId });
+        const parent = await db.session_capability_by_id.get<{
+            workspace_id: number;
+            capability_scope: string | null;
+            proposal_policy: ProposalPolicy | null;
+        }>({ id: parentSessionId });
         if (parent === undefined) throw new Error(`fork: session ${parentSessionId} not found`);
         const sourceSessionId = forkOptions?.sourceSessionId ?? parentSessionId;
         let effectiveScope: SessionCapabilityScope = parseStoredSessionCapabilityScope(parent.capability_scope);
+        let donorPolicy: ProposalPolicy | null | undefined;
         if (sourceSessionId !== parentSessionId) {
-            const donor = await db.session_capability_by_id.get<{ workspace_id: number; capability_scope: string | null }>({ id: sourceSessionId });
+            const donor = await db.session_capability_by_id.get<{
+                workspace_id: number;
+                capability_scope: string | null;
+                proposal_policy: ProposalPolicy | null;
+            }>({ id: sourceSessionId });
             if (donor === undefined || donor.workspace_id !== parent.workspace_id) {
                 throw new Error(`fork: donor session ${sourceSessionId} does not belong to workspace ${parent.workspace_id}`);
             }
@@ -53,9 +67,20 @@ export default class Fork {
                 effectiveScope,
                 parseStoredSessionCapabilityScope(donor.capability_scope),
             );
+            donorPolicy = donor.proposal_policy;
         }
         if (forkOptions?.capabilityScope !== undefined) {
             effectiveScope = intersectSessionCapabilityScopes(effectiveScope, forkOptions.capabilityScope);
+        }
+        let resolvedProposalPolicy = forkOptions?.proposalPolicy;
+        if (resolvedProposalPolicy === undefined) {
+            const rawWsPolicy = await WorkspaceConfig.readRawKey(db, parent.workspace_id, "PLURNK_SERVICE_PROPOSALS");
+            const workspacePolicy = PROPOSAL_POLICIES.find((candidate) => candidate === rawWsPolicy) ?? null;
+            resolvedProposalPolicy = ProposalPolicies.resolveChildProposalPolicy({
+                workspacePolicy,
+                parentSessionPolicy: parent.proposal_policy,
+                ...(donorPolicy === undefined ? {} : { donorSessionPolicy: donorPolicy }),
+            });
         }
         // {§execution-output-identity} The same allocator serves addressless WORK and FORK.
         const options = {
@@ -64,6 +89,7 @@ export default class Fork {
             forkSourceSessionId: sourceSessionId,
             forkThroughLogEntryId: forkOptions?.throughLogEntryId ?? null,
             forkSnapshot: true,
+            proposalPolicy: resolvedProposalPolicy,
             capabilityScope: effectiveScope,
             ...(persona === undefined ? {} : { persona }),
             ...(forkOptions?.visibility === undefined ? {} : { visibility: forkOptions.visibility }),

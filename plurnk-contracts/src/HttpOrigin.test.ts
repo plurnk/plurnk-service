@@ -298,6 +298,18 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
     if (!loopbackShortfall.ok) {
         assert.equal(loopbackShortfall.problem.status, 403);
         assert.equal(loopbackShortfall.problem.code, "daemon/quiescence/insufficient-scope");
+        assert.equal(loopbackShortfall.challenge, "");
+    }
+    const loopbackMalformedAssume = await admitBearerRequest(
+        unconfigured,
+        { headers: { "plurnk-assume-scope": "openid" } },
+        { domain: "acp:http", codePrefix: "acp/http" },
+    );
+    assert.equal(loopbackMalformedAssume.ok, false);
+    if (!loopbackMalformedAssume.ok) {
+        assert.equal(loopbackMalformedAssume.problem.status, 403);
+        assert.equal(loopbackMalformedAssume.problem.code, "acp/http/capability-scope-malformed");
+        assert.equal(loopbackMalformedAssume.challenge, "");
     }
 
     // Active OIDC attenuation narrows scopes, clears canDelegateActor below global acp, and refuses escalation.

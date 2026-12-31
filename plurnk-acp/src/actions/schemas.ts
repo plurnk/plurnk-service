@@ -334,11 +334,11 @@ export const BUILTIN_ACTIONS: Readonly<
         scope: "workspace",
         inputSchema: {
             type: "object",
-            required: ["folder"],
             additionalProperties: false,
             properties: {
                 ...TARGET_PROPS,
                 folder: { type: "string" },
+                format: { enum: ["sqlite", "digest-tar", "digest", "atif"] },
             },
         },
         outputSchema: {

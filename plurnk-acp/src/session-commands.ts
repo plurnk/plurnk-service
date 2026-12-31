@@ -83,7 +83,7 @@ const AVAILABLE_COMMANDS: readonly AvailableCommand[] = Object.freeze([
         type: "command",
         name: "share",
         description: "Write a diagnostic digest of the workspace",
-        input: { type: "text", hint: "<folder>" },
+        input: { type: "text", hint: "[<dest>] [--format sqlite|digest-tar|digest|atif]" },
     },
     {
         type: "command",

@@ -1,7 +1,28 @@
 // {§execution-output-identity} Ambient admission and ordinary env-name reservation.
 // Explicit capability bindings belong to their module ({§mcp-module}).
-import { providerCredentialEnvNames } from "@plurnk/plurnk-models";
+import { createRequire } from "node:module";
+import { isRecord } from "@plurnk/plurnk-contracts";
+import type { providerCredentialEnvNames as ProviderCredentialEnvNamesFn } from "@plurnk/plurnk-models";
 import type HostPaths from "./HostPaths.ts";
+
+const localRequire = createRequire(import.meta.url);
+let cachedProviderCredentialEnvNames: typeof ProviderCredentialEnvNamesFn | null = null;
+
+const hasProviderCredentialEnvNames = (
+    mod: unknown,
+): mod is { readonly providerCredentialEnvNames: typeof ProviderCredentialEnvNamesFn } =>
+    isRecord(mod) && typeof mod.providerCredentialEnvNames === "function";
+
+const loadProviderCredentialEnvNames = (): readonly string[] => {
+    if (cachedProviderCredentialEnvNames === null) {
+        const loaded: unknown = localRequire("@plurnk/plurnk-models");
+        if (!hasProviderCredentialEnvNames(loaded)) {
+            throw new Error("Failed to load providerCredentialEnvNames from @plurnk/plurnk-models.");
+        }
+        cachedProviderCredentialEnvNames = loaded.providerCredentialEnvNames;
+    }
+    return cachedProviderCredentialEnvNames();
+};
 
 export default class ExecEnv {
     static readonly #runtimeSecretKeys = new Set<string>();
@@ -59,7 +80,7 @@ export default class ExecEnv {
 
     static #ownSecretNames(env: NodeJS.ProcessEnv): Set<string> {
         const providerKeys = new Set(
-            providerCredentialEnvNames(),
+            loadProviderCredentialEnvNames(),
         );
         for (const key of ExecEnv.#runtimeSecretKeys) {
             providerKeys.add(key);

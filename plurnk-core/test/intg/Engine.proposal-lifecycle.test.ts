@@ -1615,4 +1615,97 @@ test("{§proposal-disposition} {§session-model-selection}: proposal policy narr
         assert.deepEqual(await daemon.pendingProposals(workspaceId), []);
     });
 });
+
+test("{§proposal-disposition} {§session-scheme}: unattended accept parent propagates proposal_policy to work and fork children, clamps distinct yolo donors, and fails fast with no_review_channel when non-interactive owner lacks request_approval", async (t) => {
+    serverProposals(t, "review");
+    const provider = new StreamMock({
+        contextWindow: 100_000,
+        responses: [
+            // 1. Parent running under proposalPolicy: "accept" spawns work + fork children that run host sh without hanging on review
+            makeMockResponse(
+                [
+                    'await plurnk.work({ target: "session://worker1", text: "Run worker sh." });',
+                    'await plurnk.fork({ target: "session://branch1", text: "Run branch sh." });',
+                    "await plurnk.wait({});",
+                ].join("\n"),
+            ),
+            makeMockResponse('await plurnk.sh("echo worker-auto-accepted");'),
+            makeMockResponse('await plurnk.done({ text: "Worker finished." });'),
+            makeMockResponse('await plurnk.sh("echo branch-auto-accepted");'),
+            makeMockResponse('await plurnk.done({ text: "Branch finished." });'),
+            makeMockResponse('await plurnk.done({ text: "Parent finished children." });'),
+            // 2. Non-interactive non-yolo session without request_approval fails fast with no_review_channel instead of hanging
+            makeMockResponse('await plurnk.sh("echo unattended-review-rejected");'),
+            makeMockResponse('await plurnk.done({ text: "Observed fast no_review_channel rejection." });'),
+        ],
+    });
+    await withDaemon(provider, async (db, daemon) => {
+        const { workspaceId } = await daemon.createWorkspace({ name: "child-proposal-inheritance" });
+        await daemon.registerSessionOwner(workspaceId, {
+            address: "acp://noninteractive",
+            tools: [],
+            interactive: false,
+        });
+        const parentId = await namedModelSession(daemon, workspaceId, "parent");
+        await daemon.claimSessionOwner({ workspaceId, sessionId: parentId, owner: "acp://noninteractive" });
+        await daemon.setSessionProposalPolicy({ workspaceId, sessionId: parentId, policy: "accept" });
+
+        const parentRun = await daemon.runLoop({
+            workspaceId,
+            sessionId: parentId,
+            prompt: "Delegate work and fork under yolo.",
+        });
+        await waitForDb(
+            () => db.test_get_loop_status.get<{ status: number }>({ id: parentRun.loopId }),
+            (row) => row?.status === 200,
+            { timeoutMs: 15_000 },
+        );
+        assert.deepEqual(await daemon.pendingProposals(workspaceId), []);
+
+        const sessions = await daemon.listSessions(workspaceId);
+        const worker = sessions.find((s) => s.name === "worker1");
+        const branch = sessions.find((s) => s.name === "branch1");
+        assert.ok(worker && branch);
+        assert.deepEqual(await daemon.readSessionProposalPolicy({ workspaceId, sessionId: worker.id }), {
+            policy: "accept",
+            effective: "accept",
+        });
+        assert.deepEqual(await daemon.readSessionProposalPolicy({ workspaceId, sessionId: branch.id }), {
+            policy: "accept",
+            effective: "accept",
+        });
+
+        // Distinct donor clamp: a review caller forking an accept donor clamps child policy to review
+        const reviewerId = await namedModelSession(daemon, workspaceId, "reviewer");
+        await daemon.claimSessionOwner({ workspaceId, sessionId: reviewerId, owner: "acp://noninteractive" });
+        const clampedFork = await daemon.forkSession({
+            workspaceId,
+            sessionId: reviewerId,
+            fromSessionId: worker.id,
+            name: "clamped",
+        });
+        assert.deepEqual(await daemon.readSessionProposalPolicy({ workspaceId, sessionId: clampedFork.sessionId }), {
+            policy: "review",
+            effective: "review",
+        });
+
+        // Unattended review without request_approval rejects immediately with no_review_channel (no pending gate)
+        const unattendedRun = await daemon.runLoop({
+            workspaceId,
+            sessionId: reviewerId,
+            prompt: "Try host sh without interactive approval.",
+        });
+        await waitForDb(
+            () => db.test_get_loop_status.get<{ status: number }>({ id: unattendedRun.loopId }),
+            (row) => row?.status === 200,
+            { timeoutMs: 15_000 },
+        );
+        assert.deepEqual(await daemon.pendingProposals(workspaceId), []);
+        const reviewerLogs = await daemon.readLog({ workspaceId, sessionId: reviewerId });
+        const rejectedSh = reviewerLogs.find((e) => e.op === "sh");
+        assert.ok(rejectedSh);
+        assert.equal(rejectedSh.statusRx, 400);
+        assert.equal((rejectedSh.rx as { outcome?: string } | undefined)?.outcome, "no_review_channel");
+    });
+});
 });

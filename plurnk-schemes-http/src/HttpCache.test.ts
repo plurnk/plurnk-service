@@ -361,6 +361,30 @@ for (const { name, requestHeaders, responseHeaders, expectedValues } of [
         expectedValues: ["default", "bypass"],
     },
     {
+        name: "default-invariant Vary fields (Accept, Accept-Encoding, User-Agent)",
+        requestHeaders: [] as [string, string][],
+        responseHeaders: { "content-type": "text/markdown", vary: "Accept, Accept-Encoding, User-Agent" },
+        expectedValues: ["default"],
+    },
+    {
+        name: "explicit request headers combined with Vary: Accept",
+        requestHeaders: [["Accept", "text/plain"]] as [string, string][],
+        responseHeaders: { "content-type": "text/plain", vary: "Accept" },
+        expectedValues: ["bypass"],
+    },
+    {
+        name: "wildcard Vary: *",
+        requestHeaders: [] as [string, string][],
+        responseHeaders: { "content-type": "text/plain", vary: "*" },
+        expectedValues: ["bypass"],
+    },
+    {
+        name: "mixed invariant and non-invariant Vary: Accept, Authorization",
+        requestHeaders: [] as [string, string][],
+        responseHeaders: { "content-type": "text/plain", vary: "Accept, Authorization" },
+        expectedValues: ["bypass"],
+    },
+    {
         name: "an origin Vary field",
         requestHeaders: [] as [string, string][],
         responseHeaders: { "content-type": "text/plain", vary: "Accept-Language" },
@@ -1204,5 +1228,80 @@ test("{§http-lifecycle} GET appends authoritative request-method metadata after
     assert.deepEqual(
         [...header.matchAll(/^x-plurnk-request-method:[ \t]*(.+)$/gim)].map((match) => match[1].trim()),
         ["POST", "GET"],
+    );
+});
+
+test("{§revalidation} {§http-lifecycle} Vary: Accept default reads hit TTL cache and revalidate via ETag and Last-Modified 304 Not Modified (#1868)", async () => {
+    const http = new Http();
+    const target = urlTarget("https://example.com/docs.md", "/docs.md");
+    const { ctx, inspect } = makeCtx();
+    let calls = 0;
+
+    // 1. Initial GET with Vary: Accept stores default variant and serves fresh TTL read with zero network round-trips
+    await withTtl("60000", async () => {
+        await withFetch(async () => {
+            calls += 1;
+            return new Response("# Docs v1", {
+                status: 200,
+                headers: {
+                    "content-type": "text/markdown; charset=utf-8",
+                    vary: "Accept",
+                    etag: '"docs-v1"',
+                },
+            });
+        }, async () => {
+            assert.equal((await prepareRepresentation(http, readStmt(target), ctx)).status, 200);
+            assert.equal((await prepareRepresentation(http, readStmt(target), ctx)).status, 200);
+        });
+    });
+    assert.equal(calls, 1, "TTL-fresh Vary: Accept response is served from cache");
+    const initialHeader = inspect().storedEntry?.channels.header?.content ?? "";
+    assert.match(initialHeader, /^x-plurnk-cache-variant: default$/mu);
+
+    // 2. Stale ETag revalidation on Vary: Accept sends If-None-Match and preserves default cache variant across 304
+    const staleEtagHeader = stampedHeader(120_000, '\ncontent-type: text/markdown\nvary: Accept\netag: "docs-v1"');
+    const { ctx: etagCtx, inspect: etagInspect } = makeCtx(priorEntry("# Docs v1", "text/markdown", staleEtagHeader));
+    let seenInm = "";
+    await withTtl("60000", async () => {
+        await withFetch(async (_url, init) => {
+            seenInm = new Headers(init?.headers).get("if-none-match") ?? "";
+            return new Response(null, {
+                status: 304,
+                headers: { etag: '"docs-v1"', vary: "Accept, Accept-Encoding" },
+            });
+        }, async () => {
+            assert.equal((await prepareRepresentation(http, readStmt(target), etagCtx)).status, 200);
+        });
+    });
+    assert.equal(seenInm, '"docs-v1"');
+    assert.equal(etagInspect().storedEntry?.channels.body?.content, "# Docs v1");
+    assert.equal(
+        [...(etagInspect().storedEntry?.channels.header?.content ?? "").matchAll(/^x-plurnk-cache-variant:[ \t]*(.+)$/gimu)]
+            .at(-1)?.[1]?.trim(),
+        "default",
+    );
+
+    // 3. Stale Last-Modified revalidation on Vary: Accept sends If-Modified-Since and preserves default cache variant across 304
+    const lastMod = "Wed, 21 Oct 2026 07:28:00 GMT";
+    const staleLmHeader = stampedHeader(120_000, `\ncontent-type: text/markdown\nvary: Accept\nlast-modified: ${lastMod}`);
+    const { ctx: lmCtx, inspect: lmInspect } = makeCtx(priorEntry("# Docs LM", "text/markdown", staleLmHeader));
+    let seenIms = "";
+    await withTtl("60000", async () => {
+        await withFetch(async (_url, init) => {
+            seenIms = new Headers(init?.headers).get("if-modified-since") ?? "";
+            return new Response(null, {
+                status: 304,
+                headers: { "last-modified": lastMod, vary: "Accept, User-Agent" },
+            });
+        }, async () => {
+            assert.equal((await prepareRepresentation(http, readStmt(target), lmCtx)).status, 200);
+        });
+    });
+    assert.equal(seenIms, lastMod);
+    assert.equal(lmInspect().storedEntry?.channels.body?.content, "# Docs LM");
+    assert.equal(
+        [...(lmInspect().storedEntry?.channels.header?.content ?? "").matchAll(/^x-plurnk-cache-variant:[ \t]*(.+)$/gimu)]
+            .at(-1)?.[1]?.trim(),
+        "default",
     );
 });

@@ -132,7 +132,27 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 });
                 assert.deepEqual(registeredOwners.at(-1), {
                     interactive: false,
+                    tools: [],
+                });
+
+                await ctx.request(methods.agent.session.resume, {
+                    sessionId: "1#alice",
+                    cwd: "/workspace/alpha",
+                    _meta: { plurnk: { interactive: false, tools: ["request_approval"] } },
+                });
+                assert.deepEqual(registeredOwners.at(-1), {
+                    interactive: false,
                     tools: ["request_approval"],
+                });
+
+                await ctx.request(methods.agent.session.resume, {
+                    sessionId: "1#alice",
+                    cwd: "/workspace/alpha",
+                    _meta: { plurnk: { interactive: true } },
+                });
+                assert.deepEqual(registeredOwners.at(-1), {
+                    interactive: true,
+                    tools: ["request_approval", "question", "mcp_input_required"],
                 });
 
                 const listedBefore = await ctx.request(methods.agent.session.list, {

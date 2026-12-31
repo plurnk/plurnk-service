@@ -508,7 +508,8 @@ export interface PlurnkActionMap {
     };
     readonly "workspace.share": {
         readonly params: AcpActionTargetParams & {
-            readonly folder: string;
+            readonly folder?: string;
+            readonly format?: "sqlite" | "digest-tar" | "digest" | "atif";
         };
         readonly result: { readonly folder: string };
     };

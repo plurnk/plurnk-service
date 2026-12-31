@@ -1495,7 +1495,9 @@ export const registerAcpSessionOwner = async (
 ): Promise<void> => {
     const interactive = plurnkMeta.interactive ?? true;
     const clientTools = plurnkMeta.tools ?? (interactive ? ["question", "mcp_input_required"] : []);
-    const tools = ["request_approval", ...clientTools.filter((t) => t !== "request_approval")];
+    const tools = interactive
+        ? ["request_approval", ...clientTools.filter((t) => t !== "request_approval")]
+        : [...new Set(clientTools)];
     await seam.registerSessionOwner(workspaceId, {
         address: OWNER_ADDRESS,
         tools,

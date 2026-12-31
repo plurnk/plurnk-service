@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { connect } from "node:net";
 import test from "node:test";
 import { Problems } from "@plurnk/plurnk-contracts";
-import HttpListener, { SECURITY_TXT_BODY } from "./HttpListener.ts";
+import HttpListener, { LLMS_TXT_BODY, prefersMarkdownOverHtml, SECURITY_TXT_BODY } from "./HttpListener.ts";
 
 const reply = (label: string) => (_req: unknown, res: { end(body: string): void; writeHead(status: number): void }) => {
     res.writeHead(200);
@@ -74,6 +74,8 @@ test("{§http-host} a mount is an absolute pathname prefix, and each prefix is m
         assert.throws(() => listener.registerHttpUpgrade("/health", acceptUpgrade("health")), /reserved/u);
         assert.throws(() => listener.registerHttpRoute("/.well-known/security.txt", reply("sec")), /reserved/u);
         assert.throws(() => listener.registerHttpUpgrade("/.well-known/security.txt", acceptUpgrade("sec")), /reserved/u);
+        assert.throws(() => listener.registerHttpRoute("/llms.txt", reply("llms")), /reserved/u);
+        assert.throws(() => listener.registerHttpUpgrade("/llms.txt", acceptUpgrade("llms")), /reserved/u);
     } finally { await listener.close(); }
 });
 
@@ -820,4 +822,106 @@ print("COLD_WAKE_BARRIER_OK")
         timeout: 25_000,
     });
     assert.equal(stdout.trim(), "COLD_WAKE_BARRIER_OK");
+});
+
+test("{§http-host} GET/HEAD /llms.txt and root Accept: text/markdown content negotiation serve Markdown agent discovery without intercepting browser HTML or wildcard requests (#1868)", async () => {
+    for (const [accept, expected] of [
+        [undefined, false],
+        ["", false],
+        ["*/*", false],
+        ["text/*", false],
+        ["text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", false],
+        ["text/html, text/markdown", false],
+        ["text/html, text/markdown;q=0.9", false],
+        ["text/markdown;q=0", false],
+        ["text/markdown", true],
+        ["text/markdown, text/html;q=0.9, */*;q=0.1", true],
+        ["text/markdown;q=0.8, */*;q=0.5", true],
+        ["text/markdown;q=0.5, text/html;q=0", true],
+    ] as const) {
+        assert.equal(prefersMarkdownOverHtml(accept), expected, `Accept: ${String(accept)}`);
+    }
+
+    const activeHits: string[] = [];
+    const listener = await HttpListener.bind({
+        host: "127.0.0.1",
+        port: 0,
+        onActivity: (pathname) => activeHits.push(pathname),
+    });
+    try {
+        const { port } = listener.httpAddress();
+        listener.registerHttpRoute("/", (_req, res) => {
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+            res.end("<!doctype html><title>plurnk-web</title>");
+        });
+
+        // Pre-admission: 503 service-starting
+        assert.equal((await fetch(`http://127.0.0.1:${port}/llms.txt`)).status, 503);
+
+        listener.admit();
+
+        // 1. GET /llms.txt and HEAD /llms.txt serve text/markdown discovery document passively
+        const llmsGet = await fetch(`http://127.0.0.1:${port}/llms.txt`);
+        assert.equal(llmsGet.status, 200);
+        assert.equal(llmsGet.headers.get("content-type"), "text/markdown; charset=utf-8");
+        assert.equal(llmsGet.headers.get("cache-control"), "public, max-age=300");
+        const llmsText = await llmsGet.text();
+        assert.equal(llmsText, LLMS_TXT_BODY);
+        for (const endpoint of ["/acp", "/mcp", "/notifications", "/health", "/.well-known/"]) {
+            assert.ok(llmsText.includes(endpoint), `expected ${endpoint} in /llms.txt`);
+        }
+
+        const llmsHead = await fetch(`http://127.0.0.1:${port}/llms.txt`, { method: "HEAD" });
+        assert.equal(llmsHead.status, 200);
+        assert.equal(llmsHead.headers.get("content-type"), "text/markdown; charset=utf-8");
+        assert.equal(await llmsHead.text(), "");
+
+        const llmsPost = await fetch(`http://127.0.0.1:${port}/llms.txt`, { method: "POST" });
+        assert.equal(llmsPost.status, 405);
+        assert.equal(llmsPost.headers.get("allow"), "GET, HEAD");
+
+        // Cross-origin browser request to /llms.txt on loopback is rejected 403 by admitBrowserOrigin
+        const crossSite = await fetch(`http://127.0.0.1:${port}/llms.txt`, {
+            headers: {
+                origin: "https://evil.example",
+                "sec-fetch-site": "cross-site",
+            },
+        });
+        assert.equal(crossSite.status, 403);
+
+        // 2. Root GET / and HEAD / negotiate Markdown ONLY when Accept prefers text/markdown over text/html
+        const mdRoot = await fetch(`http://127.0.0.1:${port}/`, {
+            headers: { accept: "text/markdown, text/html;q=0.9, */*;q=0.1" },
+        });
+        assert.equal(mdRoot.status, 200);
+        assert.equal(mdRoot.headers.get("content-type"), "text/markdown; charset=utf-8");
+        assert.equal(mdRoot.headers.get("vary"), "Accept");
+        assert.equal(await mdRoot.text(), LLMS_TXT_BODY);
+
+        const mdRootHead = await fetch(`http://127.0.0.1:${port}/`, {
+            method: "HEAD",
+            headers: { accept: "text/markdown" },
+        });
+        assert.equal(mdRootHead.status, 200);
+        assert.equal(mdRootHead.headers.get("vary"), "Accept");
+        assert.equal(await mdRootHead.text(), "");
+        assert.equal(activeHits.length, 0, "passive /llms.txt and Markdown discovery probes do not reset idleSince");
+
+        // Browser HTML and wildcard requests reach the mounted root handler (`plurnk-web`) untouched
+        for (const browserAccept of [
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "*/*",
+            "text/html, text/markdown;q=0.9",
+        ]) {
+            const htmlRoot = await fetch(`http://127.0.0.1:${port}/`, {
+                headers: { accept: browserAccept },
+            });
+            assert.equal(htmlRoot.status, 200);
+            assert.equal(htmlRoot.headers.get("content-type"), "text/html; charset=utf-8");
+            assert.match(await htmlRoot.text(), /plurnk-web/u);
+        }
+        assert.equal(activeHits.includes("/"), true);
+    } finally {
+        await listener.close();
+    }
 });

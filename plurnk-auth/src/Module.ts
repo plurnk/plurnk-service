@@ -31,6 +31,7 @@ export type AuthPort = Pick<ApplicationPort, "credentials" | "httpAddress" | "re
     Partial<Pick<ApplicationPort, "workloadIdentity">>;
 
 const PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource";
+const CLIENT_METADATA_PATH = "/auth/client-metadata.json";
 const JWKS_PATH = "/.well-known/jwks.json";
 const AS_METADATA_PATH = "/.well-known/oauth-authorization-server";
 const TOKEN_PATH = "/auth/token";
@@ -161,6 +162,7 @@ const readBoundedFormBody = async (
 export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
     readonly #opts: ResolvedModuleOptions;
     readonly #runtime: SharedWagRuntime;
+    readonly #hostsClientMetadata: boolean;
     readonly #hostsLocalCallback: boolean;
     #verifierPromise: Promise<OidcVerifier> | null = null;
     #tokenOriginPromise: Promise<string | null> | null = null;
@@ -173,10 +175,14 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
     private constructor(opts: ResolvedModuleOptions, runtime: SharedWagRuntime) {
         this.#opts = opts;
         this.#runtime = runtime;
+        this.#hostsClientMetadata = this.#opts.issuer.length > 0;
         this.#hostsLocalCallback = this.#opts.issuer.length > 0 && this.#opts.callbackUrl.length === 0;
         const claimed: string[] = [];
         if (this.#opts.authenticates) {
             claimed.push(PROTECTED_RESOURCE_PATH);
+        }
+        if (this.#hostsClientMetadata) {
+            claimed.push(CLIENT_METADATA_PATH);
         }
         if (this.#hostsLocalCallback) {
             claimed.push(AUTH_CALLBACK_SCRIPT_PATH, AUTH_CALLBACK_PATH);
@@ -404,6 +410,36 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
         res.end(req.method === "HEAD" ? undefined : body);
     }
 
+    #serveClientMetadata(req: IncomingMessage, res: ServerResponse): void {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+            writeHttpProblem(
+                res,
+                authProblem("method-not-allowed", 405, "Only GET, HEAD, and OPTIONS are supported on client ID metadata.", { stage: "routing", retryable: false }),
+                { ...this.#corsHeaders(), allow: "GET, HEAD, OPTIONS" },
+            );
+            return;
+        }
+        const resourceOrigin = this.#resourceOrigin(req);
+        const redirectUri =
+            this.#opts.callbackUrl.length > 0 ? this.#opts.callbackUrl : `${resourceOrigin}/auth/callback`;
+        const metadata = {
+            client_id: `${resourceOrigin}${CLIENT_METADATA_PATH}`,
+            client_name: "Plurnk",
+            redirect_uris: [redirectUri],
+            grant_types: ["authorization_code", "refresh_token"],
+            response_types: ["code"],
+            token_endpoint_auth_method: "none",
+        };
+        const body = JSON.stringify(metadata);
+        res.writeHead(200, {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": Buffer.byteLength(body),
+            "cache-control": "no-store",
+            ...this.#corsHeaders(),
+        });
+        res.end(req.method === "HEAD" ? undefined : body);
+    }
+
     async #serveTokenExchange(req: IncomingMessage, res: ServerResponse): Promise<void> {
         if (req.method !== "POST") {
             writeHttpProblem(
@@ -484,6 +520,10 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
                 ...this.#corsHeaders(methods),
             });
             res.end();
+            return;
+        }
+        if (this.#hostsClientMetadata && pathname === CLIENT_METADATA_PATH) {
+            this.#serveClientMetadata(req, res);
             return;
         }
         if (this.#opts.hostsJwks && pathname === JWKS_PATH) {
