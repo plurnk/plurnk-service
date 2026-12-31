@@ -925,3 +925,32 @@ test("{§http-host} GET/HEAD /llms.txt and root Accept: text/markdown content ne
         await listener.close();
     }
 });
+
+test("{§http-host} HttpListener.close drains idle HTTP/1.1 keep-alive connections without hanging (#1878)", async () => {
+    const listener = await HttpListener.bind({ host: "127.0.0.1", port: 0 });
+    listener.admit();
+    const { port } = listener.httpAddress();
+    const socket = connect({ host: "127.0.0.1", port });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        await new Promise<void>((resolve, reject) => {
+            socket.once("connect", resolve);
+            socket.once("error", reject);
+        });
+        socket.write("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n");
+        await new Promise<void>((resolve, reject) => {
+            socket.once("data", () => resolve());
+            socket.once("error", reject);
+        });
+        await Promise.race([
+            listener.close(),
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error("listener.close() hung on idle keep-alive socket")), 3_000);
+            }),
+        ]);
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        socket.destroy();
+        await listener.close();
+    }
+});
