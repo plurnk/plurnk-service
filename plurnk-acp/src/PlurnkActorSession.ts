@@ -151,6 +151,9 @@ export interface PlurnkActorSessionOptions {
     readonly scopes?: readonly string[];
     readonly visibility?: "workspace" | "actor";
     readonly attenuate?: boolean;
+    readonly control?: boolean;
+    readonly interactive?: boolean;
+    readonly tools?: readonly string[];
     readonly create?: boolean;
     readonly delegateActor?: boolean;
     readonly projection?: "all" | "messages";
@@ -787,6 +790,9 @@ export class PlurnkActorSession {
                             ...(this.#options.scopes !== undefined ? { scopes: [...this.#options.scopes] } : {}),
                             ...(effectiveVisibility !== undefined ? { visibility: effectiveVisibility } : {}),
                             ...(this.#options.attenuate !== undefined ? { attenuate: this.#options.attenuate } : {}),
+                            ...(this.#options.control !== undefined ? { control: this.#options.control } : {}),
+                            ...(this.#options.interactive !== undefined ? { interactive: this.#options.interactive } : {}),
+                            ...(this.#options.tools !== undefined ? { tools: [...this.#options.tools] } : {}),
                         },
                     },
                 });
@@ -818,6 +824,9 @@ export class PlurnkActorSession {
                 ...(this.#options.scopes !== undefined ? { scopes: this.#options.scopes } : {}),
                 ...(effectiveVisibility !== undefined ? { visibility: effectiveVisibility } : {}),
                 ...(this.#options.attenuate !== undefined ? { attenuate: this.#options.attenuate } : {}),
+                ...(this.#options.control !== undefined ? { control: this.#options.control } : {}),
+                ...(this.#options.interactive !== undefined ? { interactive: this.#options.interactive } : {}),
+                ...(this.#options.tools !== undefined ? { tools: this.#options.tools } : {}),
                 projection,
             });
             const ensuredPlurnk = extractPlurnkRecord(ensured._meta);

@@ -39,7 +39,6 @@ import {
     resolveSessionOptions,
 } from "../session-options.ts";
 import {
-    OWNER_ADDRESS,
     assertPeerSessionCeiling,
     assertPeerWorkspaceCeiling,
     assertPeerWorkspaceFullAuthority,
@@ -51,6 +50,7 @@ import {
     isDescendantSession,
     lookupSessionTarget,
     resolveCallerIdentity,
+    resolveCurrentAcpOwnerAddress,
     resolveSessionBinding,
     resolveWorkspace,
     throwAcpInsufficientScope,
@@ -672,10 +672,16 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                     throw new RequestError(-32000, problem.detail, { ...problem, problem });
                 }
                 gates.cancelSessionGates(target.workspaceId, target.session.id);
+                const interactionOwner = await resolveCurrentAcpOwnerAddress(
+                    seam,
+                    target.workspaceId,
+                    matchedInteraction.sessionId,
+                    matchedInteraction.recipient,
+                );
                 await seam.resolveClientInteraction(
                     interactionId,
                     { action: "cancel" },
-                    { workspaceId: target.workspaceId, address: OWNER_ADDRESS },
+                    { workspaceId: target.workspaceId, address: interactionOwner },
                 );
                 broadcastSessionUpdate(target.workspaceId, target.session.id, (s) => [
                     {
@@ -714,10 +720,16 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                     p.disposition.decision === "review",
             );
             if (matchedProposal !== undefined) {
+                const proposalOwner = await resolveCurrentAcpOwnerAddress(
+                    seam,
+                    target.workspaceId,
+                    matchedProposal.sessionId,
+                    matchedProposal.owner,
+                );
                 await seam.resolveProposal(
                     matchedProposal.logEntryId,
                     { decision: "cancel" },
-                    { workspaceId: target.workspaceId, address: OWNER_ADDRESS },
+                    { workspaceId: target.workspaceId, address: proposalOwner },
                 );
                 gates.cancelProposalIfSettled(target.workspaceId, matchedProposal.logEntryId, "cancelled");
                 broadcastSessionUpdate(target.workspaceId, target.session.id, (s) => [

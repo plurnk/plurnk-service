@@ -30,7 +30,12 @@ import {
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { buildDiffChanges, buildUnifiedDiff } from "./diff.ts";
 import { extractStartLine } from "./log-entry-projection.ts";
-import { OWNER_ADDRESS, workspaceScopeTarget, type AcpPeer, type BoundSession } from "./sessions.ts";
+import {
+    resolveCurrentAcpOwnerAddress,
+    workspaceScopeTarget,
+    type AcpPeer,
+    type BoundSession,
+} from "./sessions.ts";
 import SessionTranslator, { terminalIdForEntry } from "./SessionTranslator.ts";
 
 interface Resolution extends ProposalResolution {
@@ -696,6 +701,12 @@ export class GateTracker {
                         peer,
                         session,
                         async () => {
+                            const ownerAddress = await resolveCurrentAcpOwnerAddress(
+                                seam,
+                                gate.workspaceId,
+                                proposal.sessionId,
+                                proposal.owner,
+                            );
                             await seam.resolveProposal(
                                 resolution.logEntryId,
                                 {
@@ -705,7 +716,7 @@ export class GateTracker {
                                     ...(resolution.body !== undefined ? { body: resolution.body } : {}),
                                     ...(resolvedBy !== undefined ? { resolvedBy } : {}),
                                 },
-                                { workspaceId: gate.workspaceId, address: OWNER_ADDRESS },
+                                { workspaceId: gate.workspaceId, address: ownerAddress },
                             );
                         },
                         notifyPeerSession,
@@ -735,10 +746,16 @@ export class GateTracker {
                         peer,
                         session,
                         async () => {
+                            const ownerAddress = await resolveCurrentAcpOwnerAddress(
+                                seam,
+                                gate.workspaceId,
+                                interaction.sessionId,
+                                interaction.recipient,
+                            );
                             await seam.resolveClientInteraction(
                                 resolved.interactionId,
                                 resolved.resolution,
-                                { workspaceId: gate.workspaceId, address: OWNER_ADDRESS },
+                                { workspaceId: gate.workspaceId, address: ownerAddress },
                             );
                             const notifyPeers = dispatchedPeers.length > 0 ? dispatchedPeers : [...peers];
                             for (const p of notifyPeers) {

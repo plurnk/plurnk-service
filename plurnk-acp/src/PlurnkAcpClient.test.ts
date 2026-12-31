@@ -2389,4 +2389,162 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             await h.close();
         }
     });
+
+    test("{§acp-daemon-client} {§acp-session-owner}: PlurnkAcpClient ensureSession, createActorSession, and prompt forward and preserve tools across WebSocket reconnects while isolating sibling session postures (#1890)", async () => {
+        const h = await createHarness();
+        try {
+            const openedSockets: WebSocketLike[] = [];
+            const BaseWs = createRuntimeWebSocketConstructor();
+            const TrackingWs = function (
+                this: unknown,
+                url: string,
+                protocols?: string | string[],
+            ): WebSocketLike {
+                const sock = new BaseWs(url, protocols);
+                openedSockets.push(sock);
+                return sock;
+            } as unknown as NonNullable<ConstructorParameters<typeof PlurnkAcpClient>[0]["WebSocket"]>;
+
+            const interactiveClient = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+                WebSocket: TrackingWs,
+            });
+            const roomClient = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+                WebSocket: TrackingWs,
+            });
+            const inlineClient = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+            });
+
+            // 1. Three sibling sessions in workspace 1 coexist with distinct owner postures without clobbering acp://operator
+            const dm = await interactiveClient.ensureSession({
+                cwd: "/workspace/alpha",
+                sessionName: "dm",
+                interactive: true,
+            });
+            const room = await roomClient.ensureSession({
+                cwd: "/workspace/alpha",
+                sessionName: "room",
+                interactive: false,
+                tools: ["request_approval"],
+            });
+            const inline = await inlineClient.ensureSession({
+                cwd: "/workspace/alpha",
+                sessionName: "inline",
+                interactive: false,
+            });
+            assert.equal(dm.sessionId, "1#dm");
+            assert.equal(room.sessionId, "1#room");
+            assert.equal(inline.sessionId, "1#inline");
+
+            const dmSession = h.port.sessions.find((s) => s.name === "dm");
+            const roomSession = h.port.sessions.find((s) => s.name === "room");
+            const inlineSession = h.port.sessions.find((s) => s.name === "inline");
+            assert.equal(dmSession?.owner, "acp://operator");
+            assert.equal(roomSession?.owner, "acp://operator/noninteractive?tools=request_approval");
+            assert.equal(inlineSession?.owner, "acp://operator/noninteractive");
+
+            assert.deepEqual(h.port.sessionOwners.get("1\0acp://operator"), {
+                workspaceId: 1,
+                address: "acp://operator",
+                tools: ["request_approval", "question", "mcp_input_required"],
+                interactive: true,
+            });
+            assert.deepEqual(
+                h.port.sessionOwners.get("1\0acp://operator/noninteractive?tools=request_approval"),
+                {
+                    workspaceId: 1,
+                    address: "acp://operator/noninteractive?tools=request_approval",
+                    tools: ["request_approval"],
+                    interactive: false,
+                },
+            );
+            assert.deepEqual(h.port.sessionOwners.get("1\0acp://operator/noninteractive"), {
+                workspaceId: 1,
+                address: "acp://operator/noninteractive",
+                tools: [],
+                interactive: false,
+            });
+
+            // 2. Auxiliary `interactive: false` ensureSession on `1#dm` while `interactiveClient` remains bound
+            //    does NOT downgrade `1#dm` out from under the live interactive peer!
+            await inlineClient.ensureSession({
+                cwd: "/workspace/alpha",
+                sessionId: "1#dm",
+                interactive: false,
+            });
+            assert.equal(
+                dmSession?.owner,
+                "acp://operator",
+                "active interactive control peer protects 1#dm from auxiliary interactive:false downgrade",
+            );
+
+            // 3. Force WebSocket disconnect on `roomClient` and wake: `#reconnectTrackedSessions` preserves
+            //    `interactive: false, tools: ["request_approval"]` instead of dropping `tools`!
+            const roomSock = openedSockets[1];
+            assert.ok(roomSock);
+            let roomDisconnected = false;
+            roomClient.onDisconnect(() => {
+                roomDisconnected = true;
+            });
+            // Mutate roomSession.owner temporarily to prove reconnect `session/resume` re-claims the exact posture!
+            roomSession.owner = "acp://operator/noninteractive";
+            roomSock.close();
+            await waitFor(() => roomDisconnected);
+            await roomClient.wake();
+            assert.equal(
+                roomSession?.owner,
+                "acp://operator/noninteractive?tools=request_approval",
+                "auto-reconnect session/resume preserves tracked tools: ['request_approval']",
+            );
+
+            // 4. Updating `interactive`/`tools` on `prompt()` updates tracked posture across subsequent reconnects too,
+            //    and `createActorSession` forwards `interactive` and `tools`.
+            await roomClient.prompt({
+                sessionId: "1#room",
+                prompt: [{ type: "text", text: "Switch room to unattended." }],
+                _meta: { plurnk: { interactive: false, tools: [] } },
+            });
+            assert.equal(roomSession.owner, "acp://operator/noninteractive");
+            roomSession.owner = "acp://operator";
+            const reconnectedRoomSock = openedSockets.at(-1);
+            assert.ok(reconnectedRoomSock);
+            roomDisconnected = false;
+            reconnectedRoomSock.close();
+            await waitFor(() => roomDisconnected);
+            await roomClient.wake();
+            assert.equal(
+                roomSession?.owner,
+                "acp://operator/noninteractive",
+                "prompt()-updated owner posture persists across subsequent reconnect",
+            );
+
+            const actorRoomSession = createActorSession(roomClient, {
+                cwd: "/workspace/alpha",
+                sessionName: "actor-room",
+                create: true,
+                scopes: ["entries:read"],
+                visibility: "actor",
+                interactive: false,
+                tools: ["request_approval"],
+            });
+            const actorRoomId = await actorRoomSession.open();
+            assert.equal(actorRoomId, "1#actor-room");
+            assert.equal(
+                h.port.sessions.find((s) => s.name === "actor-room")?.owner,
+                "acp://operator/noninteractive?tools=request_approval",
+            );
+
+            actorRoomSession.close();
+            inlineClient.close();
+            roomClient.close();
+            interactiveClient.close();
+        } finally {
+            await h.close();
+        }
+    });
 });
