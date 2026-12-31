@@ -1,5 +1,9 @@
 # @plurnk/plurnk-mimetypes-application-pdf
 
+## 14.11.0
+
+No changes in this release.
+
 ## 14.10.0
 
 No changes in this release.

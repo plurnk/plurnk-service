@@ -1,5 +1,36 @@
 # @plurnk/plurnk-mimetypes
 
+## 14.11.0
+
+### Minor Changes
+
+- Resolve custom `openai-compatible` `/v1/models` context-window probing,
+  `reasoning_content` replay, and spurious `think: true` emission (#1856); align
+  OpenAI wire shapes, Ollama `/api/show` capability mapping, Anthropic/OpenAI cache
+  affinity, native Claude `max` effort, and long-context tiered pricing (#1863);
+  settle orphaned-pipe subprocesses after exit, skip initialization rows on
+  multi-turn log curation sweeps, elide vacuous `mcp({})` stubs, and close
+  model-tier RENO gaps including `ExecStatement.cwd` routing and non-`file`
+  `scheme://` script promotion (#1859, #1860, #1861, #1862); project ATIF v1.7
+  `tool_definitions`, subagent `FinalMetrics`, and proposal metadata (#1857);
+  inherit child `proposal_policy`, support `/share --format=atif|digest-tar`, and
+  fast-path zero-turn CLI inspect exits (#1858); classify `PLURNK_PROVIDERS_HOSTS*`
+  as host-only and support `--posture` command aliases (#1852, #1853); align
+  OpenTelemetry GenAI v1.37+ spans/histograms and `OTEL_RESOURCE_ATTRIBUTES`
+  (#1864); support portable `.mcp.json`, `type: "http"`, `${env:VAR}` interpolation,
+  and current MCP Registry schema (#1865); honor hierarchical ripgrep `.ignore`
+  files (#1866), Vixie `@` cron macros and POSIX DOM-union-DOW semantics (#1867),
+  `Vary: Accept`-keyed HTTP reads and inbound `GET /llms.txt` (#1868), ACPv2/HTTP
+  Problem Details, OAuth CIMD, and SCIM v2 Group `Operations` wire hygiene (#1869),
+  upstream `odin`/`yaml`/`zig` Tree-sitter WASM `2.0.1` pins (#1870), and v14 LTS
+  major-restraint and upstream standards tracking (#1855).
+
+### Patch Changes
+
+- Updated dependencies
+  - @plurnk/plurnk-contracts@14.11.0
+  - @plurnk/plurnk-meta@14.11.0
+
 ## 14.10.0
 
 ### Patch Changes

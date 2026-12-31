@@ -1,5 +1,13 @@
 # @plurnk/plurnk-schemes
 
+## 14.11.0
+
+### Patch Changes
+
+- Updated dependencies
+  - @plurnk/plurnk-contracts@14.11.0
+  - @plurnk/plurnk-meta@14.11.0
+
 ## 14.10.0
 
 ### Patch Changes
