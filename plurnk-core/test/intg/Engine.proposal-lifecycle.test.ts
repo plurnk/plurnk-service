@@ -1302,6 +1302,84 @@ test("{§membership-auto-add} READ x wait liveness matrix: unresolvable relative
     assert.notEqual(waitAfterRace.status, 202, "wait agrees nothing is in flight after raced-delete refusal");
     assert.ok(relative(h.root, missingOutside).startsWith(".."));
 });
+
+test("{§membership-auto-add} {§fs-write-surface} EDIT: scoped model edits auto-admit existing untracked non-ignored in-root text files while preserving review proposals, ignore/exclusion guards, and markerless occupancy (#1871)", { timeout: 60_000 }, async (t) => {
+    const h = await harness(t, { PLURNK_MEMBERS_no_locks: "!**/*.lock" });
+    await writeFile(join(h.root, "fresh_pattern.py"), "def calc():\n    return 1\n");
+    await writeFile(join(h.root, "fresh_range.py"), "line1\nline2\nline3\n");
+    await writeFile(join(h.root, "fresh_review.py"), "status = 'draft'\n");
+    await writeFile(join(h.root, "yarn.lock"), "lock-v1\n");
+    const sister = `plurnk-edit-sister-${crypto.randomUUID()}.md`;
+    const sisterPath = join(h.root, "..", sister);
+    await writeFile(sisterPath, "# sister\nalpha\n");
+    t.after(async () => { await rm(sisterPath, { force: true }); });
+
+    // 1. Pattern edit on existing untracked non-ignored file auto-admits and applies cleanly.
+    const patEdit = await h.model('await plurnk.edit({"path":"fresh_pattern.py","pattern":"return 1","text":"return 2"});') as { status: number };
+    assert.equal(patEdit.status, 200, JSON.stringify(patEdit));
+    assert.equal(await h.member("fresh_pattern.py"), true);
+    assert.equal(await readFile(join(h.root, "fresh_pattern.py"), "utf8"), "def calc():\n    return 2\n");
+    assert.equal(h.notices.length, 1);
+    assert.match(h.notices[0], /'fresh_pattern\.py' is now a member of this workspace\./u);
+
+    // 2. Numeric range edit on existing untracked non-ignored file auto-admits and applies cleanly.
+    const rangeEdit = await h.model('await plurnk.edit({"path":"fresh_range.py","range":"2,2","text":"updated"});') as { status: number };
+    assert.equal(rangeEdit.status, 200, JSON.stringify(rangeEdit));
+    assert.equal(await h.member("fresh_range.py"), true);
+    assert.equal(await readFile(join(h.root, "fresh_range.py"), "utf8"), "line1\nupdated\nline3\n");
+    assert.equal(h.notices.length, 2);
+
+    // 3. Glob edit fanout across tracked + untracked non-ignored files auto-admits untracked docs/guide.md.
+    const globEdit = await h.model('await plurnk.edit({"path":"docs/*.md","pattern":"beta","text":"beta-patched"});') as { status: number };
+    assert.equal(globEdit.status, 200, JSON.stringify(globEdit));
+    assert.equal(await h.member("docs/guide.md"), true);
+    assert.equal(await readFile(join(h.root, "docs", "guide.md"), "utf8"), "# guide\nbeta-patched\n");
+    assert.equal(h.notices.length, 3);
+
+    // 4. Markerless edit (new-file creation) on an occupied untracked file still refuses with 403 path-occupied-by-nonmember without admitting.
+    const clobber = await h.model('await plurnk.edit({"path":"loose.md","text":"clobber\\n"});') as { status: number; problem?: { type?: string } };
+    assert.equal(clobber.status, 403, JSON.stringify(clobber));
+    assert.match(clobber.problem?.type ?? "", /\/path-occupied-by-nonmember$/u);
+    assert.equal(await h.member("loose.md"), false);
+
+    // 5. Gitignored, exact-excluded, wildcard-excluded, binary, outside-root, and client edits never auto-admit.
+    for (const [program, pathname] of [
+        ['await plurnk.edit({"path":"ignored.log","pattern":"alpha","text":"omega"});', "ignored.log"],
+        ['await plurnk.edit({"path":"loose2.md","pattern":"alpha","text":"omega"});', "loose2.md"],
+        ['await plurnk.edit({"path":"yarn.lock","pattern":"lock-v1","text":"lock-v2"});', "yarn.lock"],
+        ['await plurnk.edit({"path":"blob.bin","range":"1,1","text":"x"});', "blob.bin"],
+        [`await plurnk.edit(${JSON.stringify({ path: `../${sister}`, pattern: "alpha", text: "omega" })});`, `../${sister}`],
+    ] as const) {
+        const refused = await h.model(program) as { status: number };
+        assert.ok(refused.status >= 400, `${pathname} should refuse: ${JSON.stringify(refused)}`);
+        assert.equal(await h.member(pathname), false, `${pathname} must stay unadmitted`);
+    }
+    const clientRefused = await h.client('await plurnk.edit({"path":"loose.md","pattern":"alpha","text":"omega"});') as { status: number };
+    assert.ok(clientRefused.status >= 400);
+    assert.equal(await h.member("loose.md"), false);
+    assert.equal(h.notices.length, 3, "refused edits emit zero member_added notices");
+
+    // 6. Under PLURNK_SERVICE_PROPOSALS=review (with default PLURNK_SERVICE_EFFECT_READ=accept),
+    // auto-add admits the untracked file and the edit still pauses on a normal 202 udiff proposal.
+    const hRev = await harness(t, {});
+    await writeFile(join(hRev.root, "fresh_review.py"), "status = 'draft'\n");
+    await ownSession(hRev.db, hRev.workspaceId, hRev.sessionId);
+    serverProposals(t, "review");
+    const reviewed = await hRev.review('await plurnk.edit({"path":"fresh_review.py","pattern":"draft","text":"approved"});', "accept");
+    assert.equal(reviewed.proposal.op, "edit");
+    assert.match(String(reviewed.proposal.body), /\+status = 'approved'/u);
+    assert.equal((reviewed.result as { status: number }).status, 200);
+    assert.equal(await hRev.member("fresh_review.py"), true);
+    assert.equal(await readFile(join(hRev.root, "fresh_review.py"), "utf8"), "status = 'approved'\n");
+    assert.equal(hRev.notices.length, 1);
+
+    // 7. When PLURNK_MEMBERS_AUTO_ADD=0, scoped edits on untracked files refuse without admitting.
+    const hOff = await harness(t, { PLURNK_MEMBERS_AUTO_ADD: "0" });
+    const offEdit = await hOff.model('await plurnk.edit({"path":"loose.md","pattern":"alpha","text":"omega"});') as { status: number };
+    assert.equal(offEdit.status, 404);
+    assert.equal(await hOff.member("loose.md"), false);
+    assert.equal(hOff.notices.length, 0);
+});
 });
 
 describe("question-tool", () => {
