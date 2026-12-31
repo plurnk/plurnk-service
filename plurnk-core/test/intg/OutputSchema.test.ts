@@ -644,4 +644,84 @@ describe("OutputSchema (#1754)", () => {
         });
         assert.equal(t2.status, 200);
     });
+
+    test("{§message-completion} done({ text }) settles string-admitting outputSchema contracts directly (including numeric-looking strings) and reports schema issues on string-constraint violations (#1882)", async () => {
+        const provider = new Mock({
+            contextWindow: 100_000,
+            responses: [
+                // Loop 1 (`{ type: "string" }`): raw unquoted string in `done.text` -> 200 with data === "pong ready"
+                mcpMockTurn('await plurnk.done({"text":"pong ready"});'),
+                // Loop 2 (`{ type: "string" }`): numeric-looking raw string `"42"` in `done.text` -> 200 as string `"42"`, not JSON number 42
+                mcpMockTurn('await plurnk.done({"text":"42"});'),
+                // Loop 3 (`{ type: "string", pattern: "^pong [0-9]+$" }`): Turn 1 violates pattern -> 422 with schema issues; Turn 2 repairs -> 200
+                mcpMockTurn('await plurnk.done({"text":"wrong reply"});'),
+                mcpMockTurn('await plurnk.done({"text":"pong 7"});'),
+            ],
+        });
+
+        await withDaemon(provider, async (db, daemon, addr) => {
+            const ws = await connect(addr);
+            try {
+                const { workspaceId } = await daemon.createWorkspace({ name: "string-output-schema-ws" });
+                await rpcCall(ws, 100, "workspace.attach", { workspaceId });
+                const pong = await daemon.createSession({ workspaceId, name: "pong" });
+
+                const r1 = await runLoopToTerminal(ws, 1, {
+                    workspaceId,
+                    sessionId: pong.sessionId,
+                    prompt: "Initialize pong.",
+                    outputSchema: { type: "string" },
+                });
+                assert.equal(r1.finalStatus, 200);
+                const m1 = await daemon.readMessages({ workspaceId, sessionId: pong.sessionId, loopId: r1.loopId });
+                assert.equal(m1.findLast((m) => m.direction === "outbound")?.data, "pong ready");
+
+                const r2 = await runLoopToTerminal(ws, 2, {
+                    workspaceId,
+                    sessionId: pong.sessionId,
+                    prompt: "Reply with string 42.",
+                    outputSchema: { type: "string" },
+                });
+                assert.equal(r2.finalStatus, 200);
+                const m2 = await daemon.readMessages({ workspaceId, sessionId: pong.sessionId, loopId: r2.loopId });
+                assert.equal(m2.findLast((m) => m.direction === "outbound")?.data, "42");
+
+                const r3 = await runLoopToTerminal(ws, 3, {
+                    workspaceId,
+                    sessionId: pong.sessionId,
+                    prompt: "Reply matching pong pattern.",
+                    outputSchema: { type: "string", pattern: "^pong [0-9]+$" },
+                });
+                assert.equal(r3.finalStatus, 200);
+                const firstInferenceTurn = (
+                    await db.test_list_turns_in_loop.all<{ id: number; kind: string }>({ loop_id: r3.loopId })
+                ).find((t) => t.kind === "inference");
+                assert.ok(firstInferenceTurn);
+                const t1Rows = await db.test_log_entries_by_turn.all<{ op: string; status_rx: number; rx: string }>({
+                    turn_id: firstInferenceTurn.id,
+                });
+                const failedDone = t1Rows.find((r) => r.op === "done");
+                assert.ok(failedDone);
+                assert.equal(failedDone.status_rx, 422);
+                const prob = JSON.parse(failedDone.rx).problem as {
+                    type: string;
+                    detail: string;
+                    issues?: Array<{ keyword: string }>;
+                };
+                assert.match(prob.type, /\/output-schema-invalid$/u);
+                assert.ok(Array.isArray(prob.issues) && prob.issues.length >= 1, `expected schema issues, got ${prob.detail}`);
+
+                const opsJson = await daemon.readEntry({
+                    workspaceId,
+                    sessionId: pong.sessionId,
+                    target: `ops://pong/3`,
+                    channel: "json",
+                });
+                assert.equal(opsJson.status, 200);
+                assert.equal(JSON.parse(opsJson.entry?.channels.json?.content ?? "null"), "pong 7");
+            } finally {
+                ws.close();
+            }
+        });
+    });
 });

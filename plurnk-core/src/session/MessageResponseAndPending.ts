@@ -237,10 +237,37 @@ export const respondToMessage = async (
             if (statement.body.structured === true) {
                 candidate = statement.body.json;
             } else {
+                const rawText = statement.body.raw;
+                const rawValidForAll = schemaTargets.every(
+                    (targetContract) => Validator.validateOutputSchemaInstance(targetContract.schema, rawText).valid,
+                );
+                const allDeclareString = schemaTargets.every(
+                    (targetContract) =>
+                        targetContract.schema.type === "string"
+                        || (Array.isArray(targetContract.schema.type) && targetContract.schema.type.includes("string")),
+                );
+                let parsedOk = false;
+                let parsedValue: unknown;
+                let parseCause: unknown;
                 try {
-                    candidate = JSON.parse(statement.body.raw);
+                    parsedValue = JSON.parse(rawText);
+                    parsedOk = true;
                 } catch (cause) {
-                    const msg = cause instanceof Error ? cause.message : "malformed JSON";
+                    parseCause = cause;
+                }
+                if (
+                    parsedOk
+                    && schemaTargets.every(
+                        (targetContract) => Validator.validateOutputSchemaInstance(targetContract.schema, parsedValue).valid,
+                    )
+                ) {
+                    candidate = parsedValue;
+                } else if (rawValidForAll || allDeclareString) {
+                    candidate = rawText;
+                } else if (parsedOk) {
+                    candidate = parsedValue;
+                } else {
+                    const msg = parseCause instanceof Error ? parseCause.message : "malformed JSON";
                     return failure(
                         "output-schema-invalid",
                         422,
