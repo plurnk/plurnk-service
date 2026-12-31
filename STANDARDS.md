@@ -30,7 +30,7 @@ Generated deterministically from `deps-waivers.json` (`npm run standards:write`;
 | MCP | [Official MCP Server Registry API](https://github.com/modelcontextprotocol/registry) | `e94cbab4a1` | `adopted` | {§mcp-module}, {§mcp-configuration} · `plurnk-mcp/src/config.test.ts` | 2026-12-30 |
 | ACP | [ACP Agent Registry Manifest Schema](https://github.com/agentclientprotocol/registry) | `3edede43cc` | `adopted` | {§acp-daemon-client}, {§acp-overview} · `plurnk-acp/src/Module.test.ts` | 2026-12-30 |
 | ATIF | [Harbor Agent Trajectory Interchange Format (ATIF v1.7)](https://github.com/laude-institute/harbor) | `74cc631201` | `adopted` | {§atif-trajectory-export}, {§share} · `plurnk-digest/src/Atif.test.ts` | 2026-12-30 |
-| ATIF | [ATIF Trajectory Validator (atif-scan)](https://github.com/huggingface/atif-scan) | `e558ee6123` | `adopted` | {§atif-trajectory-export} · `plurnk-digest/src/Atif.test.ts` | 2026-12-30 |
+| ATIF | [ATIF Trajectory Validator (atif-scan)](https://github.com/huggingface/atif-scan) | `a86432bb41` | `adopted` | {§atif-trajectory-export} · `plurnk-digest/src/Atif.test.ts` | 2026-12-31 |
 | OTel | [OpenTelemetry GenAI Semantic Conventions](https://github.com/open-telemetry/semantic-conventions-genai) | `d0343625ba` | `adopted` | {§observability-boundary}, {§otel-module} · `plurnk-core/src/observe/genai.test.ts` | 2026-12-30 |
 | Context | [AGENTS.md Repository Guidance Format](https://github.com/agentsmd/agents.md) | `d001185d79` | `adopted` | {§packet-inject}, {§host-path-layout} · `plurnk-core/test/intg/packet-wire.test.ts` | 2026-12-30 |
 | Context | [llms.txt Website Context Standard](https://github.com/AnswerDotAI/llms-txt) | `8350e2bf7e` | `adopted` | {§http-lifecycle} · `plurnk-schemes-http/src/Http.test.ts` | 2026-12-30 |

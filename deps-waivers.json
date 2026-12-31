@@ -356,15 +356,15 @@
                 "repo": "huggingface/atif-scan",
                 "track": "branch",
                 "ref": "main",
-                "pinned": "e558ee61234edb16b70a6c0057bab64986ece907",
+                "pinned": "a86432bb41f77c17ea72961ccca6fbad472a5c06",
                 "disposition": "adopted",
                 "specTags": [
                     "atif-trajectory-export"
                 ],
                 "testWitness": "plurnk-digest/src/Atif.test.ts",
-                "verifiedAt": "2026-12-30",
+                "verifiedAt": "2026-12-31",
                 "budgetDays": 14,
-                "notes": "Schema and trajectory invariant conformance for ATIF-v1.7 exports"
+                "notes": "Schema and trajectory invariant conformance for ATIF-v1.7 exports (verified against 0.9.2 awareness v11 & metadata-echo detectors)"
             },
             {
                 "id": "otel-semconv-genai",
