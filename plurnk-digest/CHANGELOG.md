@@ -1,5 +1,25 @@
 # @plurnk/plurnk-digest
 
+## 14.12.0
+
+### Patch Changes
+
+- 530967e: Convert `TokenCalibration` and forensic `Room` estimates by the latest settled
+  emission's exact rational `weight / reported` ratio so `wholeBudget` and wall
+  estimates scale proportionally across packet growth and `kill` curation drops
+  (#1877).
+- dc01515: Align `Room:` wall-estimate reconstruction (`{§digest-forensic-fidelity}`)
+  with additive `{§tokenomics}` token calibration
+  (`max(0, weight - (wholeBudget - capacity))`) (#1876).
+- Updated dependencies
+- Updated dependencies [9d21f2e]
+- Updated dependencies [36e616a]
+- Updated dependencies [30a59f5]
+- Updated dependencies [b9ab62b]
+  - @plurnk/plurnk-contracts@14.12.0
+  - @plurnk/plurnk-meta@14.12.0
+  - @plurnk/plurnk-providers@14.12.0
+
 ## 14.11.0
 
 ### Minor Changes

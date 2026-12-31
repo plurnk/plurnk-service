@@ -1,5 +1,24 @@
 # @plurnk/plurnk-contracts
 
+## 14.12.0
+
+### Patch Changes
+
+- Bump `@cfworker/json-schema` to `^4.6.0` and `json-schema-to-typescript` to
+  `^18.4.0` (#1886).
+- 36e616a: State the `plurnk` `read`/`find` mechanism on projected `<server>:///` catalog
+  headers (including returned `<server>:///resources/` tool links) and unwrap
+  echoed `<scheme://...>` autolinks and `<scheme://...> — <label>`
+  `resource_link` receipts in `parsePath` (#1884).
+- 30a59f5: Classify standard JSONC configuration files (`tsconfig.json`,
+  `tsconfig.*.json`, `jsconfig*.json`, `.vscode/*.json`, `.devcontainer/*.json`,
+  `.zed/*.json`, `biome.json`, `turbo.json`, `.eslintrc*`, `.prettierrc*`,
+  `.babelrc*`, etc.) as `application/jsonc` and derive partial or folded textual
+  `log://` excerpts under `text/plain` (#1875).
+- b9ab62b: Normalize model-tier timed `plurnk.schedule` non-URI/non-glob `on` reminder
+  strings to `prompt`, and normalize model-tier JSONPath `.{k1,k2}` /
+  `..{k1,k2}` brace projections to RFC 9535 `['k1','k2']` unions (#1880).
+
 ## 14.11.0
 
 ### Minor Changes

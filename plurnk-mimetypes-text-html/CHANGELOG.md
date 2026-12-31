@@ -1,5 +1,12 @@
 # @plurnk/plurnk-mimetypes-text-html
 
+## 14.12.0
+
+### Patch Changes
+
+- Updated dependencies [9d21f2e]
+  - @plurnk/plurnk-meta@14.12.0
+
 ## 14.11.0
 
 ### Patch Changes

@@ -1,5 +1,19 @@
 # @plurnk/plurnk-providers
 
+## 14.12.0
+
+### Patch Changes
+
+- Updated dependencies
+- Updated dependencies [9d21f2e]
+- Updated dependencies [36e616a]
+- Updated dependencies [30a59f5]
+- Updated dependencies [b9ab62b]
+  - @plurnk/plurnk-contracts@14.12.0
+  - @plurnk/plurnk-meta@14.12.0
+  - @plurnk/plurnk-aliases@14.12.0
+  - @plurnk/plurnk-models@14.12.0
+
 ## 14.11.0
 
 ### Minor Changes

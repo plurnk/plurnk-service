@@ -1,5 +1,15 @@
 # @plurnk/plurnk-mimetypes-application-json
 
+## 14.12.0
+
+### Patch Changes
+
+- 30a59f5: Classify standard JSONC configuration files (`tsconfig.json`,
+  `tsconfig.*.json`, `jsconfig*.json`, `.vscode/*.json`, `.devcontainer/*.json`,
+  `.zed/*.json`, `biome.json`, `turbo.json`, `.eslintrc*`, `.prettierrc*`,
+  `.babelrc*`, etc.) as `application/jsonc` and derive partial or folded textual
+  `log://` excerpts under `text/plain` (#1875).
+
 ## 14.11.0
 
 No changes in this release.

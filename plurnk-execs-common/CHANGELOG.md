@@ -1,5 +1,9 @@
 # @plurnk/plurnk-execs-common
 
+## 14.12.0
+
+No changes in this release.
+
 ## 14.11.0
 
 No changes in this release.

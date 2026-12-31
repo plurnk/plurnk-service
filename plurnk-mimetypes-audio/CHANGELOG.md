@@ -1,5 +1,11 @@
 # @plurnk/plurnk-mimetypes-audio
 
+## 14.12.0
+
+### Patch Changes
+
+- 5dbb04a: Bump `music-metadata` to `^13.12.0` (#1885).
+
 ## 14.11.0
 
 No changes in this release.

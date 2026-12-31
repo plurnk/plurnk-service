@@ -1,5 +1,12 @@
 # @plurnk/plurnk-mimetypes-application-sarif
 
+## 14.12.0
+
+### Patch Changes
+
+- Updated dependencies [30a59f5]
+  - @plurnk/plurnk-mimetypes-application-json@14.12.0
+
 ## 14.11.0
 
 ### Patch Changes
