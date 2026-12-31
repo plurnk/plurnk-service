@@ -108,6 +108,7 @@ import {
     workspaceSecretsUnset,
     type McpSecretsHost,
 } from "./secretsActions.ts";
+import { resolveServerCardDefinitionInput } from "./serverCard.ts";
 
 const NONEMPTY_STRING = { type: "string", minLength: 1 } as const;
 const OPEN_OBJECT = { type: "object", additionalProperties: true } as const;
@@ -353,7 +354,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                 discovery: {
                     inputs: ["query"],
                     emptyListsAll: true,
-                    details: "`{\"discover\": true}` browses the MCP Registry; `{\"discover\": \"<query>\"}` searches by server name (`cursor` and `limit` paginate results). Each candidate carries the exact definition to add.",
+                    details: "`{\"discover\": true}` browses the MCP Registry; `{\"discover\": \"<query>\"}` searches by server name (`cursor` and `limit` paginate results) or resolves hosted SEP-2127 MCP Server Cards from a domain, AI Catalog URL, or Server Card URL. Each candidate carries the exact definition to add.",
                 },
                 discover: (query) => discoverRegistryCandidates(this.#env, query, registry),
             }),
@@ -722,9 +723,10 @@ export default class Module implements DaemonModule<SetupSeam> {
             );
         }
         const secretsPatch = rawSecrets === undefined ? undefined : readSecretsPatch({ secrets: rawSecrets });
+        const resolvedRawDefinition = await resolveServerCardDefinitionInput(this.#env, alias, rawDefinition);
         let definition: McpServerDefinition;
         try {
-            definition = readDefinition(rawDefinition, alias);
+            definition = readDefinition(resolvedRawDefinition, alias);
         } catch (cause) {
             const diag = cause instanceof Error ? cause.message.trim() : String(cause).trim();
             throw actionError("definition-invalid", 400, "The MCP server definition is invalid.", {

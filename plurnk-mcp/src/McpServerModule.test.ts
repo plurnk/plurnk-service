@@ -234,7 +234,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
         readonly events?: ReadonlySet<string>;
     }>();
     const runtimeStreamSubscribers = new Set<(workspaceId: number, method: string, params: unknown) => void>();
-    let routeHandler: HttpRouteHandler | null = null;
+    const routeHandlers = new Map<string, HttpRouteHandler>();
 
     const workspaceSkills = new Map<number, Map<string, Map<string, Uint8Array>>>();
     const putWorkspaceSkills = (
@@ -569,8 +569,11 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
         credentials,
         httpAddress: () => ({ host: "127.0.0.1", port: boundPort }),
         registerHttpRoute: (prefix: string, handler: HttpRouteHandler) => {
-            assert.equal(prefix, "/mcp");
-            routeHandler = handler;
+            assert.ok(
+                prefix === "/mcp" || prefix === "/.well-known/ai-catalog.json",
+                `unexpected route mount '${prefix}'`,
+            );
+            routeHandlers.set(prefix, handler);
         },
         subscribeToEvents: (
             cb: (workspaceId: number | null, method: string, params: unknown) => void,
@@ -1125,8 +1128,16 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
     mod.start(seam);
 
     const server = createServer((req, res) => {
-        assert.notEqual(routeHandler, null);
-        void routeHandler!(req, res);
+        const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        const matchedPrefix = [...routeHandlers.keys()]
+            .toSorted((a, b) => b.length - a.length)
+            .find((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+        const handler = matchedPrefix !== undefined ? routeHandlers.get(matchedPrefix) : undefined;
+        if (handler === undefined) {
+            res.writeHead(404).end();
+            return;
+        }
+        void handler(req, res);
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -1150,6 +1161,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
 
     const restartServerModule = async (): Promise<void> => {
         await mod.close();
+        routeHandlers.clear();
         const nextMod = McpServerModule.create({
             ...(options.allowOrigin !== undefined ? { allowOrigin: options.allowOrigin } : {}),
             ...(options.env !== undefined ? { env: options.env } : {}),
@@ -1251,7 +1263,7 @@ test("{§mcp-module} {§mcp-http-server} daemon-module exports both the Function
     const modules = createModules();
     assert.equal(modules.length, 2);
     assert.equal("mounts" in modules[0], false);
-    assert.deepEqual(modules[1].mounts, ["/mcp"]);
+    assert.deepEqual(modules[1].mounts, ["/mcp", "/.well-known/ai-catalog.json"]);
 });
 
 test("{§mcp-http-server} McpServerModule enforces start/stop/close lifecycle invariants and returns 503 when stopped", async (t) => {

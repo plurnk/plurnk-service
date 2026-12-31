@@ -20,6 +20,7 @@ import { mcpHttpProblem } from "./HttpExchange.ts";
 
 export interface ResolveMcpRouteOptions {
     readonly capabilities?: PrincipalCapabilities | null;
+    readonly activateWorkspace?: boolean;
     readonly buildInsufficientScope?: (
         requiredScopes: readonly string[],
         detail?: string,
@@ -277,7 +278,9 @@ export const resolveMcpRouteTarget = async (
         };
     }
 
-    await seam.activateWorkspace({ workspaceId });
+    if (options.activateWorkspace !== false) {
+        await seam.activateWorkspace({ workspaceId });
+    }
 
     if (sessionSegment !== undefined) {
         if (!hasSessionAccess) {

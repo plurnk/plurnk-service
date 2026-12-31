@@ -8,7 +8,7 @@ An enabled MCP server is callable under its `server` name and exposes its catalo
 | --- | --- |
 | `{}` (or `{"query": "files", "state": "active", "limit": 20}`) | List servers (active, disabled, or `unavailable` with exact Problem and connection diagnostic), optionally filtered and paginated. |
 | `{"alias": "files"}` | Inspect one server definition (read-only; `404` when absent). |
-| `{"discover": true}` / `{"discover": "sqlite", "limit": 10}` | Browse or search `PLURNK_MCP_REGISTRY_URL` and return addable candidate definitions without persisting. |
+| `{"discover": true}` / `{"discover": "sqlite", "limit": 10}` / `{"discover": "https://example.com"}` | Browse or search `PLURNK_MCP_REGISTRY_URL`, or resolve hosted MCP Server Cards from a domain, AI Catalog URL, or Server Card URL, returning addable candidate definitions without persisting. |
 | `{"alias": "files", "type": "stdio", "command": "npx", "args": ["-y", "@acme/mcp-files"], "cwd": "/srv/acme"}` | Save, enable, and connect a local stdio server (replaces the complete definition; also editable at `mcp:///servers/files`). |
 | `{"alias": "remote", "type": "streamable-http", "url": "https://example.com/mcp", "authorization": {"type": "bearer", "token": "${MCP_TOKEN}"}}` | Save, enable, and connect a remote HTTP server (returns `202` with `state: "authorization-required"` when OAuth sign-in is required; the operator completes sign-in via `/mcp oauth <alias>` or Settings before tools activate). |
 | `{"alias": "files", "enabled": false}` | Disconnect and withdraw tools (`false`) or reconnect (`true`) without deleting the definition. |

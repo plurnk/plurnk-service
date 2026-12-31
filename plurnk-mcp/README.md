@@ -21,7 +21,7 @@ PLURNK_MCP_forge_TOOLS=["issue_read","issue_search"]
 
 ## Inbound `/mcp` server
 
-Mounts `/mcp`, `/mcp/<workspace>`, and `/mcp/<workspace>/<session>` (`_plurnk` rejected `400 session-reserved`; discovery and catalog reads never auto-create workspaces or sessions):
+Mounts `/mcp`, `/mcp/<workspace>`, `/mcp/<workspace>/<session>`, `/mcp[/<workspace>[/<session>]]/server-card`, and `/.well-known/ai-catalog.json` (`_plurnk` rejected `400 session-reserved`; discovery, Server Cards, and catalog reads never auto-create workspaces or sessions):
 
 - **Task-backed `send` delegation:** Exposes a singular `send` tool (`{ text, session?, attachments?, reply?, actor? }`) driving model sessions directly via `io.modelcontextprotocol/tasks` (`CreateTaskResult`, stateless durable `tasks/get`, shared-session-safe `tasks/cancel`) with `2025-era` blocking fallback and `notifications/progress`.
 - **Resources & SEP-2640 skills:** Exposes `skill://<alias>/SKILL.md` manifests, `skills/list`, `skills/get`, `resources/directory/read`, `skill://{+path}`, `plurnk:///messages/{session}/{loopId}/{replyId}/{index}/{+name}` reply `resource_link`s, `files:read`-gated `workspace:///{+path}`, pinned-route `plurnk:///status.json`, `plurnk:///recent.json`, and `log:///{loopSeq}/{turnSeq}/{sequence}/{op}`, and route-scoped `subscriptions/listen`.

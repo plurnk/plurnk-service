@@ -59,6 +59,18 @@ export const applyCorsHeaders = (res: ServerResponse, origin: string, req?: Inco
     }
 };
 
+export const applyDiscoveryCorsHeaders = (res: ServerResponse, origin: string): void => {
+    if (origin.length === 0) return;
+    const headers = buildCorsHeaders(origin, {
+        methods: "GET, HEAD, OPTIONS",
+        allowHeaders: "authorization, plurnk-assume-scope, content-type, accept, if-none-match",
+        exposeHeaders: "ETag",
+    });
+    for (const [key, value] of Object.entries(headers)) {
+        res.setHeader(key, value);
+    }
+};
+
 export const mcpHttpProblem = (
     slug: string,
     status: number,
