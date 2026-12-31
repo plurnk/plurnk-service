@@ -1561,7 +1561,11 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                     return null;
                 },
             });
+            const cleanupCallbacks: Array<() => void | Promise<void>> = [];
             t.after(async () => {
+                for (const fn of cleanupCallbacks.toReversed()) {
+                    await fn();
+                }
                 await daemon.stop();
                 await http.close();
                 await db.close();
@@ -1596,7 +1600,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 transport: "websocket",
                 token: "tok-bob",
             });
-            t.after(() => {
+            cleanupCallbacks.push(() => {
                 stewardWatcher.close();
                 boardWatcher.close();
                 aliceClient.close();
@@ -1754,7 +1758,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 transport: "websocket",
                 token: "tok-steward",
             });
-            t.after(() => stewardInteractive.close());
+            cleanupCallbacks.push(() => stewardInteractive.close());
 
             const stewardActorSession = createActorSession(stewardInteractive, {
                 sessionId: `${gookieId}#coach`,
@@ -1769,7 +1773,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 sessionId: `${gookieId}#coach`,
                 delegateActor: false,
             });
-            t.after(() => {
+            cleanupCallbacks.push(() => {
                 stewardActorSession.close();
                 aliceDirectSession.close();
                 bobDirectSession.close();

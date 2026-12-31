@@ -334,6 +334,7 @@ export default class HttpListener implements HttpHost {
         }
         this.#closing ??= new Promise<void>((resolve, reject) => {
             this.#server.close((cause) => (cause === undefined ? resolve() : reject(cause)));
+            this.#server.closeIdleConnections();
         });
         await this.#closing;
     }
