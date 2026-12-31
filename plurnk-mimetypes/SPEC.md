@@ -126,8 +126,8 @@ A package declares one or more handlers in `package.json` under `"plurnk"`:
 
 - **Detection priority (`detect({ path?, ext?, hint? }, registry)`):** Resolves in strict order:
   1. `hint` (caller-asserted mimetype).
-  2. `path` basename matching a registered filename (`Dockerfile`, `Makefile`).
-  3. `ext`, or dotted suffixes of `basename(path)` longest-first (matching compound extensions such as `.sarif.json` before `.json`, case-insensitive, leading dot enforced).
+  2. `path` basename matching a registered filename (`Dockerfile`, `Makefile`, `tsconfig.json`, `biome.json`).
+  3. `ext`, or dotted suffixes of `basename(path)` longest-first (including leading-dot compound dotfiles such as `.eslintrc.json` and compound extensions such as `.sarif.json` before `.json`, case-insensitive, leading dot enforced; when `.jsonc` is registered, `tsconfig.*.json`, `jsconfig.*.json`, and `.vscode/*.json`, `.devcontainer/*.json`, and `.zed/*.json` resolve to `.jsonc`'s handler before generic `.json`, #1875).
   `Mimetypes.detect()` applies `MimetypesOptions.defaultMimetype` when all three lanes miss.
 - **One Tree-sitter runtime, serialized loads:** Every Tree-sitter handler shares one `web-tree-sitter` WASM runtime initialized once per process, and grammar loads (`Language.load()`) are serialized through the shared gate; no handler calls `Parser.init()` or `Language.load()` directly. Linear WASM memory grows to the largest single parse and is reused across parses; `dispose()` frees parser and query objects inside it.
 - **Backend selection hierarchy:**

@@ -8,7 +8,7 @@
 // can fall back to regex/visual parsing (SPEC {§matcher-dispatch}).
 
 import { Problems, type MatcherBody, type ParsedPath } from "@plurnk/plurnk-contracts";
-import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
+import { TextCoordinates, type Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import {
     Matcher as SchemeMatcher,
     type MatchEvidence,
@@ -40,9 +40,15 @@ export default class Matcher {
             result = await Matcher.matchAgainstContent(PatternEdits.lineAnchored(body), content, mimetype, ctx.mimetypes);
         } else {
             const scheme = target.kind === "url" ? target.scheme : "file";
-            result = await SearchIndex.snapshot(ctx, {
-                content, mimetype, scheme, pathname: target.kind === "url" ? target.pathname : target.raw,
+            const targetPathname = target.kind === "url" ? target.pathname : target.raw;
+            const foldedSlice = visibleLines !== undefined && visibleLines.length < TextCoordinates.lineCount(source.content);
+            const initialMimetype = foldedSlice && body.dialect === "fts" ? "text/plain" : mimetype;
+            const runWithSnapshot = async (snapshotMimetype: string): Promise<MatchResult> => SearchIndex.snapshot(ctx, {
+                content, mimetype: snapshotMimetype, scheme, pathname: targetPathname,
             }, async (snapshot): Promise<MatchResult> => {
+                if (snapshot.disposition === "failed" && scheme === "log" && body.dialect === "fts" && snapshotMimetype !== "text/plain") {
+                    return runWithSnapshot("text/plain");
+                }
                 if (snapshot.disposition === "excluded" || snapshot.disposition === "failed") {
                     return { status: 422, problem: Problems.create("schemes:matcher", "search-unavailable", 422,
                         `The selected representation is not indexed: ${snapshot.reason ?? snapshot.disposition}.`) };
@@ -66,6 +72,7 @@ export default class Matcher {
                     return { ...graph, matches: graph.matches.flatMap(({ matches }) => matches) };
                 }
             });
+            result = await runWithSnapshot(initialMimetype);
         }
         if (result.status >= 300 || result.status === 203) return result;
         const matches = visibleLines === undefined ? result.matches : LineSelection.evidence(result.matches ?? [], visibleLines);

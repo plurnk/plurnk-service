@@ -36,7 +36,7 @@ const info = (mimetype: string, extra: Partial<HandlerInfo> = {}): HandlerInfo =
 describe("{§mimetype-content} binary axis (taxonomy heuristic)", () => {
     const text = [
         "text/plain", "text/markdown", "text/html", "text/csv",
-        "application/json", "application/yaml", "application/toml", "application/xml",
+        "application/json", "application/jsonc", "application/yaml", "application/toml", "application/xml",
         "application/jsonl", "application/x-ndjson",
         "application/vnd.api+json", "image/svg+xml", "application/cloudevents+yaml",
     ];
@@ -204,6 +204,50 @@ describe("{§treesitter-runtime-gate} detect", () => {
     it("{§treesitter-runtime-gate} ignores empty-string ext", () => {
         const reg = registry({ byExtension: { ".js": "text/javascript" } });
         assert.equal(detect({ path: "foo.js", ext: "" }, reg), "text/javascript");
+    });
+
+    it("{§treesitter-runtime-gate} routes JSONC config filenames, compound dotfiles, tsconfig/jsconfig variants, and IDE folders to application/jsonc while keeping strict .json and .sarif.json intact (#1875)", async () => {
+        const full = new Mimetypes();
+        await full.ready();
+        try {
+            for (const jsoncPath of [
+                "tsconfig.json",
+                "packages/web/tsconfig.build.json",
+                "jsconfig.json",
+                "jsconfig.app.json",
+                ".vscode/settings.json",
+                ".vscode/launch.json",
+                ".vscode/tasks.json",
+                "repo/.devcontainer/devcontainer.json",
+                "devcontainer.json",
+                ".devcontainer.json",
+                ".zed/settings.json",
+                "biome.json",
+                "turbo.json",
+                "rush.json",
+                "api-extractor.json",
+                "project.code-workspace",
+                "javascript.code-snippets",
+                ".eslintrc",
+                ".eslintrc.json",
+                ".prettierrc",
+                ".prettierrc.json",
+                ".babelrc",
+                ".babelrc.json",
+                ".stylelintrc",
+                ".stylelintrc.json",
+                ".swcrc",
+                ".hintrc",
+            ]) {
+                assert.equal(await full.detect({ path: jsoncPath }), "application/jsonc", jsoncPath);
+            }
+            for (const strictJson of ["package.json", "data.json", "src/settings.json", ".unknown.json"]) {
+                assert.equal(await full.detect({ path: strictJson }), "application/json", strictJson);
+            }
+            assert.equal(await full.detect({ path: ".vscode/report.sarif.json" }), "application/sarif+json");
+        } finally {
+            await full.dispose();
+        }
     });
 
 });

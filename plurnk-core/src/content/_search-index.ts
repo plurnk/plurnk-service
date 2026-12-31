@@ -347,16 +347,20 @@ export default class SearchIndex {
                 mimetypeTx: row.mimetype_tx,
                 mimetypeRx: row.mimetype_rx,
             }, LogVisibility.parse(row.folded));
-            const binary = (await mimetypes.classify(projection.mimetype)).binary;
+            const rawBinary = (await mimetypes.classify(projection.mimetype)).binary;
+            // {§derivation-dedup-parallel} (#1875): sliced, previewed, pattern-filtered, or folded `log`
+            // excerpts hold partial lines rather than standalone documents, so derive them as `text/plain`.
+            const derivationMimetype = projection.partial && !rawBinary ? "text/plain" : projection.mimetype;
+            const binary = derivationMimetype === projection.mimetype ? rawBinary : false;
             const projectionIdentity = await projectionIdentityFor(
-                projection.mimetype,
+                derivationMimetype,
                 projection.content.length,
                 binary,
                 undefined,
             );
             const hash = derivationHash({
                 contentHash: contentHash(projection.content),
-                mimetype: projection.mimetype,
+                mimetype: derivationMimetype,
                 binary,
                 projectionIdentity,
                 dispositionIdentity: "included",
@@ -367,7 +371,7 @@ export default class SearchIndex {
                     attachment: "log",
                     folded: row.folded,
                     pathname: LogEntryProjection.coordinate(row.coordinate, row),
-                    mimetype: projection.mimetype,
+                    mimetype: derivationMimetype,
                     contentLength: projection.content.length,
                     contentHash: contentHash(projection.content),
                     body: () => Promise.resolve(projection.content),
