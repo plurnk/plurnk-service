@@ -1127,7 +1127,7 @@ describe("PlurnkParser MCP IR and statements", () => {
             server: "plurnk",
             tool: "find",
             aside: "",
-            arguments: { path: "sympy/**/*.py", pattern: "~evaluate", range: "5" },
+            arguments: { path: "sympy/**/*.py", pattern: "~evaluate", range: "1,5" },
         });
 
         // 7. Ambiguity & safety refusals stay hard `error` items

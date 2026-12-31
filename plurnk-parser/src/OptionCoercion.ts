@@ -462,6 +462,17 @@ export const assertAllowedKeys = (
             }
         }
     }
+    if (
+        allowCommentaryKeys
+        && (opLabel === "plurnk.read" || opLabel === "plurnk.find")
+        && !isBlankOption(obj.pattern ?? obj.matcher ?? obj.query)
+    ) {
+        for (const rk of ["range", "lines", "line", "scope", "region"] as const) {
+            if (typeof obj[rk] === "string" && /^['"]?@@?['"]?$/u.test(obj[rk].trim())) {
+                delete obj[rk];
+            }
+        }
+    }
     if (allowCommentaryKeys && allowed.has("range") && !allowed.has("from")) {
         let hasExplicitRange = !isBlankOption(obj.range ?? obj.lines ?? obj.line ?? obj.scope);
         if (!hasExplicitRange) {
@@ -588,8 +599,15 @@ export const assertAllowedKeys = (
             obj.oldText = obj.context;
             delete obj.context;
         }
+        if (hasOldSelector()) {
+            for (const rk of ["range", "lines", "line", "scope"] as const) {
+                if (typeof obj[rk] === "string" && /^['"]?@@?['"]?$/u.test(obj[rk].trim())) {
+                    delete obj[rk];
+                }
+            }
+        }
         if (
-            (obj.range === "0" || obj.range === 0 || (typeof obj.range === "string" && obj.range.trim() === "@@"))
+            (obj.range === "0" || obj.range === 0)
             && hasOldSelector()
             && typeof explicitRep === "string"
             && explicitRep.length > 0
@@ -1161,6 +1179,20 @@ export const toLineMarker = (value: unknown, pos: Position, rangeMode = false, m
     const raw = toRangeString(value, pos);
     if (raw === null) return null;
     return rangeMode ? parseRangeMarker(raw, pos, modelTier) : parseLineMarker(raw, pos, modelTier);
+};
+
+export const toFindLineMarker = (value: unknown, pos: Position, modelTier = false): LineMarker | null => {
+    const marker = toLineMarker(value, pos, true, modelTier);
+    if (
+        modelTier
+        && marker !== null
+        && marker.marks.length === 1
+        && Number.isSafeInteger(marker.marks[0])
+        && marker.marks[0] >= 2
+    ) {
+        return { marks: [1, marker.marks[0]] };
+    }
+    return marker;
 };
 
 export const toTextLineMarker = (
