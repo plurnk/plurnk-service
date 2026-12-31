@@ -35,26 +35,25 @@ export const assertPublishedArtifact = (candidate, published) => {
 
 export const publishCandidates = async (records, { publish, lookup = registryPackage, wait = awaitRegistryVersion }) => {
     const batches = publicationBatches(candidateGraph(records.map(({ manifest }) => manifest)));
-    for (const record of records) {
+    await Promise.all(records.map(async (record) => {
         const published = await lookup(record.name, record.version);
         if (published !== undefined) assertPublishedArtifact(record, published);
-    }
+    }));
     for (const batch of batches) {
-        const pending = [];
-        for (const { name } of batch) {
+        const pending = (await Promise.all(batch.map(async ({ name }) => {
             const record = records.find((item) => item.name === name);
             const existing = await lookup(name, record.version);
             if (existing !== undefined) {
                 assertPublishedArtifact(record, existing);
-                continue;
+                return null;
             }
             await publish(record);
-            pending.push(record);
-        }
-        for (const record of pending) {
+            return record;
+        }))).filter((record) => record !== null);
+        await Promise.all(pending.map(async (record) => {
             const { name, version } = record;
             await wait({ name, version, lookup: async () => (await lookup(name, version))?.version });
             assertPublishedArtifact(record, await lookup(name, version));
-        }
+        }));
     }
 };

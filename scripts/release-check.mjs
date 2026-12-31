@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { assertClean, output, packCandidate, readJson, selectPackages, writeJson } from "./lib/release-candidate.mjs";
 import { assertNpmPublisher, assertReleaseRepository } from "./lib/release-authority.mjs";
 import { assertReleaseHosting, packageReleaseNotes } from "./release-finalize.mjs";
@@ -35,6 +36,9 @@ for (const [root, repo] of repositories) {
     }
 }
 await assertNpmPublisher(process.cwd());
+const monorepoRoot = fileURLToPath(new URL("..", import.meta.url));
+await run(process.execPath, [fileURLToPath(new URL("./deps-preflight.mjs", import.meta.url)), "--universe"], monorepoRoot);
+await run(process.execPath, [fileURLToPath(new URL("./standards-check.mjs", import.meta.url))], monorepoRoot);
 await mkdir(directory); // Never replace an earlier qualification or its retained archives.
 for (const [root] of repositories) {
     await run("npm", ["run", "build", "--if-present"], root);
@@ -48,8 +52,7 @@ for (const [root] of repositories) {
     const commit = await output("git", ["rev-parse", "HEAD"], root);
     if (records.some((record) => record.root === root && record.commit !== commit)) throw new Error(`${root}: release sources changed during qualification`);
 }
-const packages = [];
-for (const record of records) packages.push(await packCandidate(record, directory));
+const packages = await Promise.all(records.map((record) => packCandidate(record, directory)));
 await verifyConsumer(packages, { directory, evidence: path.join(directory, "candidate-lock.json") });
 for (const [root] of repositories) {
     await assertClean(root);
