@@ -754,11 +754,17 @@ export const buildStandaloneExec = (
         const initialBody = explicitBody ?? inlineScriptBody;
         const promoteBodyToScript = explicitScript === undefined && isBareScriptFilename(runtime, initialBody);
         const candidateScript = promoteBodyToScript ? initialBody : explicitScript;
-        const rawScript = typeof candidateScript === "string" ? candidateScript : undefined;
+        const authoredScript = typeof candidateScript === "string" ? candidateScript : undefined;
         if (first.cwd !== undefined && first.cwd !== null && typeof first.cwd !== "string") {
             throw new PlurnkParseError(pos.line, pos.column, "visitor", "`cwd` must be a string.", "error", recovery);
         }
-        const rawCwd = typeof first.cwd === "string" && first.cwd.length > 0 ? first.cwd : undefined;
+        const authoredCwd = typeof first.cwd === "string" && first.cwd.length > 0 ? first.cwd : undefined;
+        const promoteSchemeCwdToScript =
+            authoredScript === undefined
+            && authoredCwd !== undefined
+            && /^(?!file:\/\/)[a-z][a-z0-9+._-]*:\/\//iu.test(authoredCwd.trim());
+        const rawScript = promoteSchemeCwdToScript ? authoredCwd : authoredScript;
+        const rawCwd = promoteSchemeCwdToScript ? undefined : authoredCwd;
         let effectiveRuntime: RuntimeTag = runtime;
         let effectiveScript: string | undefined = rawScript;
         let effectiveCwd: string | undefined = rawCwd;

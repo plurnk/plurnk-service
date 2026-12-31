@@ -1581,6 +1581,45 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
         assert.equal("runtime" in pathDirFallback ? pathDirFallback.target?.raw : "wrong", "packages/sub");
         assert.equal("runtime" in pathDirFallback ? pathDirFallback.cwd : "wrong", undefined);
 
+        // Non-`file` `scheme://` URIs passed in `cwd` when `script` is omitted promote to `ExecStatement.target` across both tiers.
+        const modelSchemeCwd = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "js",
+                    aside: "run skill script",
+                    arguments: { cwd: "skill://sample/scripts/main.mjs", code: "--flag" },
+                },
+            }),
+        );
+        assert.equal("runtime" in modelSchemeCwd ? modelSchemeCwd.target?.raw : "wrong", "skill://sample/scripts/main.mjs");
+        assert.equal("runtime" in modelSchemeCwd ? modelSchemeCwd.cwd : "wrong", undefined);
+        assert.deepEqual(PlurnkParser.toMcpCall(modelSchemeCwd), {
+            server: "plurnk",
+            tool: "js",
+            aside: "run skill script",
+            arguments: { script: "skill://sample/scripts/main.mjs", text: "--flag" },
+        });
+        const stmtSchemeCwd = singleStatement(
+            PlurnkParser.parseStatements('plurnk.js({"cwd":"skill://sample/scripts/main.mjs","code":null})'),
+        );
+        assert.equal("runtime" in stmtSchemeCwd ? stmtSchemeCwd.target?.raw : "wrong", "skill://sample/scripts/main.mjs");
+        assert.equal("runtime" in stmtSchemeCwd ? stmtSchemeCwd.cwd : "wrong", undefined);
+        const nonexistentCwd = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "sh",
+                    aside: "bad dir",
+                    arguments: { cwd: "/nonexistent", text: "pnpm typecheck" },
+                },
+            }),
+        );
+        assert.equal("runtime" in nonexistentCwd ? nonexistentCwd.target : "wrong", null);
+        assert.equal("runtime" in nonexistentCwd ? nonexistentCwd.cwd : "wrong", "/nonexistent");
+
         // 2. Trailing `">...` XML/DSML invoke-boundary leak in `tool`/`server` + `<parameter name="aside">...` recovery + `asstr` aside alias
         const leakedNote = singleStatement(
             PlurnkParser.lowerMcpCall({
