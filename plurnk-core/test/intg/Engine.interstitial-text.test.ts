@@ -630,10 +630,10 @@ const NOTICE = `[${JSON.stringify({
     message: "No `note` taken on previous turn.",
 })}]`;
 
-const reasoningUsage = (reasoningTokens: number): NonNullable<MockResponse["usage"]> => ({
-    inputTokens: 100,
+const reasoningUsage = (reasoningTokens: number, inputTokens = 100): NonNullable<MockResponse["usage"]> => ({
+    inputTokens,
     outputTokens: 100 + reasoningTokens,
-    totalTokens: 200 + reasoningTokens,
+    totalTokens: inputTokens + 100 + reasoningTokens,
     outputTokenDetails: { textTokens: 100, reasoningTokens },
 });
 
@@ -965,7 +965,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
             const loopId = await insertLoop(db, sessionId, 1, "Curate.");
             const { engine, schemes } = await makeCrmEngine(db);
             const wide = new Mock({ contextWindow: 1_000_000, responses: [
-                mcpMockTurn(`plurnk.note({"text":${JSON.stringify("Remember ".repeat(5_000))}})`),
+                mcpMockTurn(`plurnk.note({"text":${JSON.stringify("Remember ".repeat(5_000))}})`, { usage: reasoningUsage(0, 4_000) }),
             ] });
             assert.equal((await engine.runTurn({ workspaceId, sessionId, loopId, provider: wide, messages: [] })).status, 102);
             const prevOut = process.env.PLURNK_PROVIDERS_OUTPUT_BUDGET;
@@ -975,7 +975,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
                 process.env.PLURNK_PROVIDERS_OUTPUT_BUDGET = String(1_000_000 - 12_000);
                 delete process.env.PLURNK_PROVIDERS_REASONING_BUDGET;
                 tight = new Mock({ contextWindow: 1_000_000, responses: [
-                    mcpMockTurn('crm.crm_query({"soql":"SELECT Id"})', { usage: reasoningUsage(1024) }),
+                    mcpMockTurn('crm.crm_query({"soql":"SELECT Id"})', { usage: reasoningUsage(1024, 24_000) }),
                     mcpMockTurn('plurnk.kill({"path":"log:///**/note"})'),
                 ] });
             } finally {
@@ -984,7 +984,9 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
                 if (prevReas === undefined) delete process.env.PLURNK_PROVIDERS_REASONING_BUDGET;
                 else process.env.PLURNK_PROVIDERS_REASONING_BUDGET = prevReas;
             }
-            assert.equal((await engine.runTurn({ workspaceId, sessionId, loopId, provider: tight, messages: [] })).status, 102);
+            const overTurn = await engine.runTurn({ workspaceId, sessionId, loopId, provider: tight, messages: [] });
+            assert.equal(overTurn.status, 102);
+            assert.match(await noticesOf(db, overTurn.turnId), /"budget_exceeded"/u);
             const third = await engine.runTurn({ workspaceId, sessionId, loopId, provider: tight, messages: [] });
             assert.doesNotMatch(await noticesOf(db, third.turnId), /"continued_without_note"/u);
             await quiesceExecs(schemes);
