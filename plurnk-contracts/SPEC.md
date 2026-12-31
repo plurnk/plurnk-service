@@ -130,7 +130,7 @@ flowchart LR
 
 ## §path-syntax 4. Target and path grammar
 
-- **URL vs. local path decomposition**: Targets matching `[a-z][a-z0-9+._-]*://` decompose via WHATWG `URL` into `UrlPath` (preserving brace globs, shielding `?` glob wildcards and `?(...)` extglobs on queryless internal schemes, and preserving lossless serialized `query` and `fragment` on query-bearing URIs); all other targets become `LocalPath { kind: "local", raw, fragment? }`.
+- **URL vs. local path decomposition**: Targets matching `[a-z][a-z0-9+._-]*://` (including echoed `<scheme://...>` autolinks and `<scheme://...> — <label>` tool-result receipts) decompose via WHATWG `URL` into `UrlPath` (preserving brace globs, shielding `?` glob wildcards and `?(...)` extglobs on queryless internal schemes, and preserving lossless serialized `query` and `fragment` on query-bearing URIs); all other targets become `LocalPath { kind: "local", raw, fragment? }`.
 - **Parenthesis tolerance and backslash escaping**: Literal parentheses render verbatim in targets and receipts; `%28`/`%29` in pathnames decode to `(` / `)`, and `\\`, `\(`, `\)` unescape losslessly via `PathSyntax`.
 - **Glob classification and session names**: `PathSyntax.hasGlob` and `globMagicIndex` classify glob metacharacters vs. exact paths. `SESSION_NAME` (`[A-Za-z0-9][A-Za-z0-9_-]{0,62}`) validates minted session authority names (excluding `_plurnk`).
 

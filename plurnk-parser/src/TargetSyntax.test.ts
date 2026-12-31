@@ -273,4 +273,54 @@ test("{§parse-recovery} {§path-syntax}: triple-slash skill:/// URIs recover to
         [["a", "/SKILL.md"], ["b", "/SKILL.md"]],
     );
 });
+
+test("{§reno} {§path-syntax}: echoed <scheme://...> autolinks and <scheme://...> — label resource_link receipts unwrap to canonical UrlPath (#1884)", () => {
+    const bareAutolink = parsePath("<auditor_peer:///resources/plurnk%3A%2F%2F%2Fmessages%2F401f917c%2F1%2F21%2F0%2Fcertificate.md>");
+    assert.equal(bareAutolink?.kind, "url");
+    if (bareAutolink?.kind !== "url") return;
+    assert.equal(bareAutolink.scheme, "auditor_peer");
+    assert.equal(bareAutolink.hostname, null);
+    assert.equal(
+        bareAutolink.pathname,
+        "/resources/plurnk%3A%2F%2F%2Fmessages%2F401f917c%2F1%2F21%2F0%2Fcertificate.md",
+    );
+    assert.equal(
+        bareAutolink.raw,
+        "auditor_peer:///resources/plurnk%3A%2F%2F%2Fmessages%2F401f917c%2F1%2F21%2F0%2Fcertificate.md",
+    );
+
+    const labeledReceipt = parsePath(
+        "<auditor_peer:///resources/plurnk%3A%2F%2F%2Fmessages%2F401f917c%2F1%2F21%2F0%2Fcertificate.md> — certificate.md",
+    );
+    assert.equal(labeledReceipt?.kind, "url");
+    if (labeledReceipt?.kind !== "url") return;
+    assert.equal(labeledReceipt.scheme, "auditor_peer");
+    assert.equal(labeledReceipt.raw, bareAutolink.raw);
+
+    const lowered = PlurnkParser.lowerMcpCall({
+        name: "mcp",
+        arguments: {
+            server: "plurnk",
+            tool: "read",
+            aside: "read attached certificate",
+            arguments: {
+                path: "<auditor_peer:///resources/plurnk%3A%2F%2F%2Fmessages%2F401f917c%2F1%2F21%2F0%2Fcertificate.md> — certificate.md",
+                range: "1,-1",
+            },
+        },
+    });
+    assert.equal(lowered.items.length, 1);
+    assert.equal(lowered.items[0]?.kind, "statement");
+    if (lowered.items[0]?.kind !== "statement") return;
+    const reflected = PlurnkParser.toMcpCall(lowered.items[0].statement);
+    assert.deepEqual(reflected, {
+        server: "plurnk",
+        tool: "read",
+        aside: "read attached certificate",
+        arguments: {
+            path: "auditor_peer:///resources/plurnk%3A%2F%2F%2Fmessages%2F401f917c%2F1%2F21%2F0%2Fcertificate.md",
+            range: "1,-1",
+        },
+    });
+});
 });

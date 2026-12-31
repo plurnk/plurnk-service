@@ -513,7 +513,7 @@ test("{§mcp-setup} a catalog change rebuilds the executor on the connection the
         const first = await h.lane(1, new Map([["a", definition]]));
         assert.deepEqual(h.inService(1), ["a"]);
         assert.deepEqual(first.runtimes[0]?.decl.summary, { from: "tools", description: "Echo tools for transport testing." });
-        const expectedDetails = `Server catalog: \`a:///\` (\`a:///resources\`, \`a:///prompts\`).\n\n${instructions}`;
+        const expectedDetails = `Server catalog (via \`plurnk\` \`read\`/\`find\`, including tool \`a:///resources/\` links): \`a:///\` (\`a:///resources\`, \`a:///prompts\`).\n\n${instructions}`;
         assert.equal(first.runtimes[0]?.decl.details, expectedDetails);
         const connectStarts = (await readFile(started, "utf8")).trim().split("\n").filter((line) => line.length > 0).length;
         assert.ok(connectStarts >= 1 && connectStarts <= 2, `connect starts the real server and at most the SDK's probe sibling; got ${connectStarts}`);
