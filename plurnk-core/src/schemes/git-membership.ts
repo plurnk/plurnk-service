@@ -1044,13 +1044,6 @@ export default class GitMembership {
     // within confinement, not barred by an exact literal `!path` exclusion.
     static async isAmbientCandidate(db: Db, workspaceId: number, key: string, _signal?: AbortSignal): Promise<boolean> {
         if (key === "" || key === ".." || key.endsWith("/..") || isAbsolute(key)) return false;
-        const known = await db.crud_get_member_sig.get<MemberSnapshot>({
-            workspace_id: workspaceId,
-            scheme: "file",
-            authority: "",
-            pathname: key,
-        });
-        if (known !== undefined && known.synced_sig !== null && known.synced_sig !== "absent") return false;
         const root = await GitMembership.#loadWorkspaceRoot(db, workspaceId);
         if (root === null) return false;
         const policy = GitMembership.#policyFailClosed();
