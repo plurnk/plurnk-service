@@ -230,6 +230,24 @@ describe("{§mimetype-query} queryGlob", () => {
             ).map(({ matched }) => matched),
             ["    @set_config(notes=[])\n    def test_absent_codetag"],
         );
+        const goText = [
+            "package chart",
+            "func (r *v2Accessor) Values() map[string]any {",
+            "    return r.c.Values",
+            "}",
+        ].join("\n");
+        assert.deepEqual(
+            queryGlob(goText, "func (r \\*v2Accessor) Values\\(\\) map\\[string\\]any {").map(({ matched }) => matched),
+            ["func (r *v2Accessor) Values() map[string]any {"],
+        );
+        assert.deepEqual(
+            queryGlob(goText, "func (r \\*missingAccessor) Values\\(\\) map\\[string\\]any {"),
+            [],
+        );
+        assert.deepEqual(
+            queryGlob(goText, "*Values() map[string]any {").map(({ matched }) => matched),
+            ["func (r *v2Accessor) Values() map[string]any {"],
+        );
     });
 
     it("{§mimetype-query} escapes regex metacharacters in non-glob positions", () => {

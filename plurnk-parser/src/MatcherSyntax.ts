@@ -730,6 +730,18 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
             REGEX_FORM);
     }
     if (raw.startsWith("$")) {
+        // {§reno}: on the model tier, `$identifier` (`$find`, `$or`, `$schema`, `$ref`, `$PATH`)
+        // is never RFC 9535 JSONPath (`$` must be alone or followed by `.`, `[`, or whitespace);
+        // lower to a canonical escaped regex (or glob-regex when wildcards are present) so replay
+        // never re-claims JSONPath.
+        if (modelTier && /^\$[A-Za-z0-9_]/u.test(raw)) {
+            const asGlob = /(?<!\\)[*?]/u.test(raw) ? readGlobRegex(raw, "") : null;
+            if (asGlob !== null) {
+                return { dialect: "regex", raw, pattern: asGlob.pattern, flags: asGlob.flags };
+            }
+            const escaped = raw.replaceAll(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
+            return { dialect: "regex", raw, pattern: escaped, flags: "" };
+        }
         try {
             JSONPATH.compile(raw);
             return { dialect: "jsonpath", raw };

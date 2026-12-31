@@ -27,25 +27,28 @@ export default class EntryFts {
         );
         let near = 0;
         let pendingNear = false;
-        return normalized.replace(/"(?:[^"]|"")*"?|(?!NEAR\b)[A-Za-z0-9_]+(?:\([^()\s"]*\)|[()][^\s()"]*)+|[()]|[^\s()"]+/gu, (token) => {
-            if (token === "(") {
-                if (pendingNear || near > 0) near += 1;
-                pendingNear = false;
-                return token;
-            }
-            if (token === ")") {
-                if (near > 0) near -= 1;
-                return token;
-            }
-            pendingNear = token === "NEAR";
-            if (near > 0 || token.startsWith("\"") || EntryFts.#NATIVE_WORD.test(token)) return token;
-            const [, caret, body, star] = /^(\^?)(.*?)(\*?)$/su.exec(token)!;
-            return `${caret}"${body}"${star}`;
-        });
+        return normalized.replace(
+            /"(?:[^"]|"")*"?|(?!NEAR\b)[A-Za-z0-9_]+(?:\\?\((?:\\.|[^()\s"])*\\?\)|\\?[()][^\s()"]*)+|(?:\\.|[^\s()"])+|[()]/gu,
+            (token) => {
+                if (token === "(") {
+                    if (pendingNear || near > 0) near += 1;
+                    pendingNear = false;
+                    return token;
+                }
+                if (token === ")") {
+                    if (near > 0) near -= 1;
+                    return token;
+                }
+                pendingNear = token === "NEAR";
+                if (near > 0 || token.startsWith("\"") || EntryFts.#NATIVE_WORD.test(token)) return token;
+                const [, caret, body, star] = /^(\^?)(.*?)(\*?)$/su.exec(token)!;
+                return `${caret}"${body}"${star}`;
+            },
+        );
     }
 
-    // Operators, column filters (`col:`, `{…}`, `-col`), `+` and barewords with `^`/`*` are FTS5's own.
-    static readonly #NATIVE_WORD = /^(?:AND|OR|NOT|NEAR|\+|.*[:{}].*|-.*|\^?(?:[A-Za-z0-9_]|[\u0080-\u{10FFFF}])+\*?)$/su;
+    // Operators, column filters (`col:term`, `{…}`, `-col`), `+` and barewords with `^`/`*` are FTS5's own.
+    static readonly #NATIVE_WORD = /^(?:AND|OR|NOT|NEAR|\+|\{[^{}]+\}(?::\S+)?|-?[A-Za-z_][A-Za-z0-9_]*:(?![:/\\])(?:"[^"]*"|[\^A-Za-z0-9_*]+)|-.*|\^?(?:[A-Za-z0-9_]|[\u0080-\u{10FFFF}])+\*?)$/su;
 
     // SQLite owns parsing, tokenization and matching; highlight only locates its matches.
     static async rankCandidates(

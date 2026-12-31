@@ -782,6 +782,25 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                 expectedOps: "plurnk.skills({}) // list skills",
             },
             {
+                label: "model-tier $identifier literal pattern lowers to canonical escaped regex instead of failing RFC 9535 JSONPath",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "find",
+                        aside: "find mongo operator",
+                        arguments: { path: "*", pattern: "$find" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "find mongo operator",
+                    arguments: { path: "*", pattern: "/\\$find/" },
+                },
+                expectedOps: 'plurnk.find({"path":"*","pattern":"/\\\\$find/"}) // find mongo operator',
+            },
+            {
                 label: "non-HTTP find with arbitrary dummy non-string headers ({ x: 1 }) strips residual headers while wss:// preserves headers",
                 call: {
                     name: "mcp",
