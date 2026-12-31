@@ -8,6 +8,34 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.12.0 — 2026-12-31
+
+Features:
+
+- mcp: implement SEP-2127 MCP Server Cards and AI Catalog discovery (#1785)
+- mimetypes: disambiguate $identifier, escaped literals, and FTS5 punctuation (#1873)
+- parser: normalize vacuous @ range, -1,0 append, 0,N/N ranges, and skills discover (#1874)
+
+Fixes:
+
+- mcp: teach plurnk read on server catalogs and unwrap \<uri> receipts (#1884)
+- core: isolate model list and opt-in selection defaults to session scope (#1883)
+- core: accept raw done.text strings on string outputSchemas (#1882)
+- parser: RENO timed schedule on->prompt and JSONPath .{a,b} unions (#1880)
+- core: project resident outcomes on session-enabled opt-in entries (#1881)
+- core: keep isAmbientCandidate confinement eligibility independent of entry state (#1879)
+- core: preserve channel-not-found on members and expose file media #readable (#1879)
+- core: keep full read log derivations whole and tighten $ident RENO (#1873, #1875)
+- core: drain idle keep-alive sockets on HttpListener.close and LIFO teardown (#1878)
+- mimetypes: classify JSONC configs and derive partial log slices as text/plain (#1875)
+- core: auto-admit untracked non-ignored in-root text files on scoped model edit (#1871)
+- core: skip unsupported members during multi-entry structural find globs (#1872)
+- digest: align Room wall-estimate reconstruction with additive calibration (#1876)
+
+Performance:
+
+- core: convert TokenCalibration proportionally by sample ratio (#1877)
+
 ## 14.11.0 — 2026-12-30
 
 Features:
