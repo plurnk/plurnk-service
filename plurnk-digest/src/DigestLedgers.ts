@@ -236,7 +236,9 @@ const roomMeasures = (session: SessionRow, m: DigestModel): Array<{ weight: numb
             if (count === null || count === 0) continue;
             measures.push({
                 weight: packet.weight, budget: wholeBudget, capacity: inputCapacity, wall: inputWall, count,
-                estimate: Math.max(0, packet.weight - (wholeBudget - inputCapacity)),
+                estimate: wholeBudget > 0
+                    ? Number((BigInt(packet.weight) * BigInt(inputCapacity) + BigInt(wholeBudget) - 1n) / BigInt(wholeBudget))
+                    : packet.weight,
             });
         }
     }

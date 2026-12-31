@@ -203,46 +203,67 @@ test("{§tokenomics} a converted budget changes the room without changing cost u
 });
 
 describe("TokenCalibration", () => {
-test("{§tokenomics} without a sample the offset is 0", () => {
-    assert.equal(TokenCalibration.offset(undefined), 0);
+test("{§tokenomics} without a sample conversion stays uncalibrated", () => {
+    assert.equal(TokenCalibration.sample(undefined), undefined);
 });
 
-test("{§tokenomics} one sample fixes the additive offset: measured weight minus reported tokens", () => {
-    assert.equal(TokenCalibration.offset({ weight: 400, reported: 260 }), 140, "saved tokens on the measured packet credit the allowance");
-    assert.equal(TokenCalibration.offset({ weight: 100, reported: 300 }), -200, "a denser tokenization deducts the observed overhead");
+test("{§tokenomics} one sample retains the exact positive integer weight and reported token pair", () => {
+    assert.deepEqual(TokenCalibration.sample({ weight: 400, reported: 260 }), { weight: 400, reported: 260 });
+    assert.deepEqual(TokenCalibration.sample({ weight: 100, reported: 300 }), { weight: 100, reported: 300 });
 });
 
 test("{§tokenomics} a sample that is not a positive integer is refused", () => {
-    assert.throws(() => TokenCalibration.offset({ weight: 100, reported: 0 }), /calibration sample reported must be a positive safe integer/u);
-    assert.throws(() => TokenCalibration.offset({ weight: 1.5, reported: 1 }), /calibration sample weight must be a positive safe integer/u);
+    assert.throws(() => TokenCalibration.sample({ weight: 100, reported: 0 }), /calibration sample reported must be a positive safe integer/u);
+    assert.throws(() => TokenCalibration.sample({ weight: 1.5, reported: 1 }), /calibration sample weight must be a positive safe integer/u);
 });
 
-test("{§tokenomics} capacity and estimatedTokens translate by the additive offset without extrapolating unmeasured content", () => {
+test("{§tokenomics} capacity and estimatedTokens scale proportionally across large packet growth and post-kill drops", () => {
     assert.equal(TokenCalibration.capacity(100_000), 100_000, "cold-start conversion is 1:1");
-    assert.equal(TokenCalibration.capacity(100_000, 3_600), 103_600, "credits only the saved tokens actually observed");
-    assert.equal(TokenCalibration.capacity(100_000, -5_000), 95_000, "deducts observed tokenization overhead");
-    assert.equal(TokenCalibration.capacity(100, -250), 0, "no room fits; never fabricate negative capacity");
-    assert.equal(TokenCalibration.capacity(null, 3_600), null, "unknown physical capacity stays unknown");
+    assert.equal(TokenCalibration.capacity(null, { weight: 9_000, reported: 5_400 }), null, "unknown physical capacity stays unknown");
 
+    const proseSample = { weight: 9_000, reported: 5_400 };
+    assert.equal(TokenCalibration.capacity(100_000, proseSample), 166_666, "unlocks full proportional BPE capacity");
+    assert.equal(TokenCalibration.estimatedTokens(0, proseSample), 0);
     assert.equal(TokenCalibration.estimatedTokens(9_000), 9_000);
-    assert.equal(TokenCalibration.estimatedTokens(9_000, 3_600), 5_400, "at the measured weight, estimated tokens equal reported tokens");
-    assert.equal(TokenCalibration.estimatedTokens(19_000, 3_600), 15_400, "unmeasured growth is budgeted 1:1");
-    assert.equal(TokenCalibration.estimatedTokens(1_000, 3_600), 0, "clamps at zero when curated below the prior offset");
+    assert.equal(TokenCalibration.estimatedTokens(9_000, proseSample), 5_400, "exact fixed-point at the measured weight");
+
+    // Growth swing: Turn 1 (6,500 weight -> 4,300 tokens including fixed wire framing) growing to 140,000 weight.
+    const turn1Sample = { weight: 6_500, reported: 4_300 };
+    assert.equal(TokenCalibration.estimatedTokens(140_000, turn1Sample), 92_616, "scales proportionally across large packet growth");
+
+    // Post-kill swing: Turn N (140,000 weight -> 85,000 tokens) curated down to 20,000 weight.
+    const largeSample = { weight: 140_000, reported: 85_000 };
+    assert.equal(TokenCalibration.estimatedTokens(20_000, largeSample), 12_143, "retains non-zero proportional estimate instead of clamping to zero");
+    assert.equal(TokenCalibration.capacity(128_000, largeSample), 210_823);
+
+    // Dense tokenization (reported > weight) shrinks capacity and floors at 0 when below 1 curation unit.
+    const denseSample = { weight: 100, reported: 300 };
+    assert.equal(TokenCalibration.capacity(100_000, denseSample), 33_333);
+    assert.equal(TokenCalibration.capacity(1, denseSample), 0, "no room fits; never fabricate negative capacity");
+    assert.equal(TokenCalibration.estimatedTokens(100, denseSample), 300);
+
+    // Galois adjoint invariant: any packet within calibrated capacity estimates at or below physical inputCapacity.
+    for (const sample of [proseSample, turn1Sample, largeSample, denseSample, { weight: 7_777, reported: 4_321 }]) {
+        for (const cap of [1, 512, 32_768, 128_000, 983_040]) {
+            const budget = TokenCalibration.capacity(cap, sample)!;
+            assert.ok(TokenCalibration.estimatedTokens(budget, sample) <= cap, `budget ${budget} for cap ${cap} never exceeds physical capacity`);
+        }
+    }
 });
 
 test("{§tokenomics} invalid conversion inputs fail at the unit boundary", () => {
     for (const capacity of [-1, 0, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
         assert.throws(() => TokenCalibration.capacity(capacity), /input capacity must be a positive safe integer/u);
     }
-    for (const offset of [1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
-        assert.throws(() => TokenCalibration.capacity(100, offset), /calibration offset must be a safe integer/u);
-        assert.throws(() => TokenCalibration.estimatedTokens(100, offset), /calibration offset must be a safe integer/u);
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+        assert.throws(() => TokenCalibration.capacity(100, { weight: bad, reported: 10 }), /calibration sample weight must be a positive safe integer/u);
+        assert.throws(() => TokenCalibration.estimatedTokens(100, { weight: 10, reported: bad }), /calibration sample reported must be a positive safe integer/u);
     }
     for (const weight of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
         assert.throws(() => TokenCalibration.estimatedTokens(weight), /packet weight must be a non-negative safe integer/u);
     }
-    assert.throws(() => TokenCalibration.capacity(Number.MAX_SAFE_INTEGER, 1), /curation capacity must be a non-negative safe integer/u);
-    assert.throws(() => TokenCalibration.estimatedTokens(Number.MAX_SAFE_INTEGER, -1), /estimated tokens must be a non-negative safe integer/u);
+    assert.throws(() => TokenCalibration.capacity(Number.MAX_SAFE_INTEGER, { weight: 2, reported: 1 }), /curation capacity must be a non-negative safe integer/u);
+    assert.throws(() => TokenCalibration.estimatedTokens(Number.MAX_SAFE_INTEGER, { weight: 1, reported: 2 }), /estimated tokens must be a non-negative safe integer/u);
 });
 
 test("{§tokenomics} content_hash is a stable per-content identity — identical content, identical hash; no per-model keying", () => {
