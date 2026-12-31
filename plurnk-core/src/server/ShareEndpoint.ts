@@ -148,7 +148,11 @@ export default class ShareEndpoint implements DaemonModule {
             requiredScopes: ["acp"],
         });
         if (!admitted.ok) {
-            writeHttpProblem(res, admitted.problem, { "www-authenticate": admitted.challenge });
+            writeHttpProblem(
+                res,
+                admitted.problem,
+                admitted.challenge.length > 0 ? { "www-authenticate": admitted.challenge } : {},
+            );
             return;
         }
 

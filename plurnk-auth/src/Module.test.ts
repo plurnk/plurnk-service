@@ -49,6 +49,7 @@ test("[{§auth-oauth}] {§auth-configuration} RFC 9728 protected-resource metada
 
     assert.deepEqual(hosted.module.mounts, [
         "/.well-known/oauth-protected-resource",
+        "/auth/client-metadata.json",
         "/auth/callback.js",
         "/auth/callback",
     ]);
@@ -97,6 +98,36 @@ test("[{§auth-oauth}] {§auth-configuration} RFC 9728 protected-resource metada
     const subPathRes = await fetch(`${hosted.base}/.well-known/oauth-protected-resource/extra`);
     assert.equal(subPathRes.status, 404);
 
+    // IETF Client ID Metadata Document (CIMD) on /auth/client-metadata.json:
+    const cimdRes = await fetch(`${hosted.base}/auth/client-metadata.json`, {
+        headers: {
+            "x-forwarded-proto": "https",
+            "x-forwarded-host": "plurnk.example.com",
+        },
+    });
+    assert.equal(cimdRes.status, 200);
+    assert.equal(cimdRes.headers.get("content-type"), "application/json; charset=utf-8");
+    assert.equal(cimdRes.headers.get("cache-control"), "no-store");
+    assert.equal(cimdRes.headers.get("access-control-allow-origin"), "https://app.example.com");
+    assert.deepEqual(await cimdRes.json(), {
+        client_id: "https://plurnk.example.com/auth/client-metadata.json",
+        client_name: "Plurnk",
+        redirect_uris: ["https://plurnk.example.com/auth/callback"],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+    });
+    const cimdHead = await fetch(`${hosted.base}/auth/client-metadata.json`, { method: "HEAD" });
+    assert.equal(cimdHead.status, 200);
+    assert.equal(await cimdHead.text(), "");
+    const cimdOpt = await fetch(`${hosted.base}/auth/client-metadata.json`, { method: "OPTIONS" });
+    assert.equal(cimdOpt.status, 204);
+    assert.equal(cimdOpt.headers.get("access-control-allow-origin"), "https://app.example.com");
+    const cimdPost = await fetch(`${hosted.base}/auth/client-metadata.json`, { method: "POST" });
+    assert.equal(cimdPost.status, 405);
+    assert.equal(cimdPost.headers.get("allow"), "GET, HEAD, OPTIONS");
+    assert.equal((await fetch(`${hosted.base}/auth/client-metadata.json/extra`)).status, 404);
+
     // Explicit PLURNK_AUTH_CALLBACK and empty PLURNK_AUTH_ALLOW_ORIGIN:
     const customCallback = await bootAuthModule({
         PLURNK_AUTH_ISSUER: idp.issuer,
@@ -105,8 +136,23 @@ test("[{§auth-oauth}] {§auth-configuration} RFC 9728 protected-resource metada
     });
     t.after(() => customCallback.close());
 
-    assert.deepEqual(customCallback.module.mounts, ["/.well-known/oauth-protected-resource"]);
+    assert.deepEqual(customCallback.module.mounts, [
+        "/.well-known/oauth-protected-resource",
+        "/auth/client-metadata.json",
+    ]);
     assert.equal((await fetch(`${customCallback.base}/auth/callback`)).status, 404);
+
+    const customCimdRes = await fetch(`${customCallback.base}/auth/client-metadata.json`);
+    assert.equal(customCimdRes.status, 200);
+    assert.equal(customCimdRes.headers.get("access-control-allow-origin"), null);
+    assert.deepEqual(await customCimdRes.json(), {
+        client_id: `${customCallback.base}/auth/client-metadata.json`,
+        client_name: "Plurnk",
+        redirect_uris: ["https://frontend.example.com/oauth/cb"],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+    });
 
     const cbRes = await fetch(`${customCallback.base}/.well-known/oauth-protected-resource`);
     assert.equal(cbRes.status, 200);

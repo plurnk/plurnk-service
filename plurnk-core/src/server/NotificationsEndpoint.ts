@@ -222,7 +222,11 @@ export default class NotificationsEndpoint implements DaemonModule {
             codePrefix: "daemon/notifications",
         });
         if (!admitted.ok) {
-            writeProblem(res, admitted.problem, { "www-authenticate": admitted.challenge });
+            writeProblem(
+                res,
+                admitted.problem,
+                admitted.challenge.length > 0 ? { "www-authenticate": admitted.challenge } : {},
+            );
             return;
         }
 
@@ -241,7 +245,11 @@ export default class NotificationsEndpoint implements DaemonModule {
                 resourceOrigin: this.#seam.credentials.face()?.issuer(req),
                 detail: "Session-scoped notification streams require the 'acp' capability scope.",
             });
-            writeProblem(res, refusal.problem, { "www-authenticate": refusal.challenge });
+            writeProblem(
+                res,
+                refusal.problem,
+                refusal.challenge.length > 0 ? { "www-authenticate": refusal.challenge } : {},
+            );
             return;
         }
 
@@ -299,7 +307,11 @@ export default class NotificationsEndpoint implements DaemonModule {
                 resourceOrigin: this.#seam.credentials.face()?.issuer(req),
                 detail: "Session-scoped notification streams require the 'acp' capability scope.",
             });
-            writeProblem(res, refusal.problem, { "www-authenticate": refusal.challenge });
+            writeProblem(
+                res,
+                refusal.problem,
+                refusal.challenge.length > 0 ? { "www-authenticate": refusal.challenge } : {},
+            );
             return;
         }
 

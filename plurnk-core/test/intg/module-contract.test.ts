@@ -1777,12 +1777,13 @@ test("{§auth-oauth} an authenticating AuthModule claims protected-resource meta
     });
     assert.deepEqual(auth.mounts, [
         "/.well-known/oauth-protected-resource",
+        "/auth/client-metadata.json",
         "/auth/callback.js",
         "/auth/callback",
     ]);
     assert.deepEqual(
         AuthModule.create({ issuer: "https://id.example.com", callbackUrl: "https://web.example.com/auth/callback" }).mounts,
-        ["/.well-known/oauth-protected-resource"],
+        ["/.well-known/oauth-protected-resource", "/auth/client-metadata.json"],
     );
     const client = AcpModule.create();
     const { daemon, get, port } = await fixture(t, client);
@@ -1794,6 +1795,11 @@ test("{§auth-oauth} an authenticating AuthModule claims protected-resource meta
     assert.equal(metadata.resource, `http://127.0.0.1:${port}`);
     assert.deepEqual(metadata.authorization_servers, ["https://id.example.com"]);
     assert.equal(metadata.client_id, "plurnk-web");
+    const cimdRes = await get("/auth/client-metadata.json");
+    assert.equal(cimdRes.status, 200);
+    const cimd = JSON.parse(cimdRes.body) as { client_id: string; redirect_uris: string[] };
+    assert.equal(cimd.client_id, `http://127.0.0.1:${port}/auth/client-metadata.json`);
+    assert.deepEqual(cimd.redirect_uris, [`http://127.0.0.1:${port}/auth/callback`]);
     assert.equal((await get("/auth/callback")).status, 200);
     assert.equal((await get("/")).status, 404);
     const acpRefused = await fetch(`http://127.0.0.1:${port}/acp`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });

@@ -63,6 +63,120 @@ test("{§http-admission} writeHttpProblem and writeUpgradeProblem serialize RFC 
     writeUpgradeProblem(socket, problem, { "WWW-Authenticate": "Bearer" });
     assert.match(socketPayload, /^HTTP\/1\.1 404 Not Found\r\n/u);
     assert.match(socketPayload, /WWW-Authenticate: Bearer\r\n/u);
+
+    // Empty WWW-Authenticate headers are omitted when bearer auth is disabled
+    let unauthHeaders: Record<string, string> = {};
+    let removedEmptyAuth = false;
+    writeHttpProblem(
+        {
+            headersSent: false,
+            writableEnded: false,
+            destroyed: false,
+            getHeader: (name: string) => (name === "www-authenticate" ? "" : undefined),
+            removeHeader: (name: string) => {
+                if (name === "www-authenticate") removedEmptyAuth = true;
+            },
+            writeHead: (_s: number, h: Record<string, string>) => {
+                unauthHeaders = h;
+            },
+            end: () => {},
+        } as unknown as ServerResponse,
+        Problems.create("http", "insufficient-scope", 403, "Forbidden."),
+        { "www-authenticate": "" },
+    );
+    assert.equal("www-authenticate" in unauthHeaders, false);
+    assert.equal(removedEmptyAuth, true);
+
+    let unauthUpgradePayload = "";
+    writeUpgradeProblem(
+        {
+            writableEnded: false,
+            destroyed: false,
+            end: (chunk: string) => {
+                unauthUpgradePayload = chunk;
+            },
+        } as unknown as Duplex,
+        Problems.create("http", "insufficient-scope", 403, "Forbidden."),
+        { "WWW-Authenticate": "" },
+    );
+    assert.match(unauthUpgradePayload, /^HTTP\/1\.1 403 Forbidden\r\n/u);
+    assert.doesNotMatch(unauthUpgradePayload, /WWW-Authenticate/iu);
+
+    // Already-aborted client requests destroy the response socket without emitting unregistered 499
+    const cancelledProblem = Problems.create("acp", "request-cancelled", 499, "Client cancelled request.");
+    let abortedWroteHead = false;
+    let abortedDestroyed = false;
+    writeHttpProblem(
+        {
+            headersSent: false,
+            writableEnded: false,
+            destroyed: false,
+            req: { destroyed: true, complete: false },
+            writeHead: () => {
+                abortedWroteHead = true;
+            },
+            destroy: () => {
+                abortedDestroyed = true;
+            },
+            end: () => {},
+        } as unknown as ServerResponse,
+        cancelledProblem,
+    );
+    assert.equal(abortedWroteHead, false);
+    assert.equal(abortedDestroyed, true);
+
+    // A normal completed IncomingMessage whose Readable stream auto-destroyed (`complete: true, destroyed: true`) still delivers its HTTP Problem response!
+    let completedStatus = 0;
+    writeHttpProblem(
+        {
+            headersSent: false,
+            writableEnded: false,
+            destroyed: false,
+            req: { complete: true, destroyed: true, aborted: false },
+            writeHead: (s: number) => {
+                completedStatus = s;
+            },
+            end: () => {},
+        } as unknown as ServerResponse,
+        Problems.create("acp", "bearer-token-required", 401, "Missing token."),
+    );
+    assert.equal(completedStatus, 401);
+
+    // Deliverable 499 problems on an open HTTP connection or upgrade socket map to 409 Conflict (sourceStatus: 499)
+    let mappedStatus = 0;
+    let mappedBody = "";
+    writeHttpProblem(
+        {
+            headersSent: false,
+            writableEnded: false,
+            destroyed: false,
+            writeHead: (s: number) => {
+                mappedStatus = s;
+            },
+            end: (b: string) => {
+                mappedBody = b;
+            },
+        } as unknown as ServerResponse,
+        cancelledProblem,
+    );
+    assert.equal(mappedStatus, 409);
+    const parsedMapped = JSON.parse(mappedBody) as { status: number; sourceStatus?: number };
+    assert.equal(parsedMapped.status, 409);
+    assert.equal(parsedMapped.sourceStatus, 499);
+    assert.equal(cancelledProblem.status, 499);
+
+    let mappedUpgrade = "";
+    writeUpgradeProblem(
+        {
+            writableEnded: false,
+            destroyed: false,
+            end: (chunk: string) => {
+                mappedUpgrade = chunk;
+            },
+        } as unknown as Duplex,
+        cancelledProblem,
+    );
+    assert.match(mappedUpgrade, /^HTTP\/1\.1 409 Conflict\r\n/u);
 });
 
 test("{§http-admission} attachSseKeepAlive and InFlightTracker manage SSE heartbeats and async settlement", async () => {

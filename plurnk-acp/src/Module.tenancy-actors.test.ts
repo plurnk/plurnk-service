@@ -1392,4 +1392,362 @@ describe("{§acp-actor-directory} {§acp-actor-isolation} plurnk-acp tenancy, SC
             await h.close();
         }
     });
+
+    test("{§acp-actor-directory} {§acp-http-authorization}: additive SCIM 2.0 /acp/<workspace>/scim/v2/Users routes support application/scim+json, pagination, PatchOp, viewer redaction, and omit WWW-Authenticate on loopback 403 (#1869)", async () => {
+        const h = await createHarness({
+            authMode: "oauth",
+            env: {
+                PLURNK_ACP_ALLOW_ORIGIN: "https://console.example.com",
+                PLURNK_ACTORS_POLICY: "closed",
+            },
+            scopesSupported: [
+                "openid",
+                "acp",
+                "acp:gookie",
+                "session:gookie",
+                "actor:gookie",
+                "files:read:gookie",
+            ],
+            extraWorkspaces: [
+                {
+                    id: 2,
+                    name: "gookie",
+                    projectRoot: null,
+                    projectLabel: "gookie",
+                    createdAt: "2026-12-30T00:00:00.000Z",
+                    archivedAt: null,
+                },
+            ],
+        });
+
+        try {
+            h.port.registerToken("steward-gookie", {
+                subject: "sarah-sub",
+                handle: "sarah",
+                name: "Sarah Steward",
+                scopes: ["openid", "acp:gookie"],
+                expiresAt: Date.now() + 60_000,
+            });
+            h.port.registerToken("leo-gookie", {
+                subject: "kid-leo",
+                handle: "leo",
+                name: "Leo",
+                scopes: ["openid", "actor:gookie"],
+                expiresAt: Date.now() + 60_000,
+            });
+            h.port.registerToken("maya-gookie", {
+                subject: "kid-maya",
+                handle: "maya",
+                name: "Maya",
+                scopes: ["openid", "actor:gookie"],
+                expiresAt: Date.now() + 60_000,
+            });
+            h.port.registerToken("files-only-gookie", {
+                subject: "reader-sub",
+                handle: "reader",
+                scopes: ["openid", "files:read:gookie"],
+                expiresAt: Date.now() + 60_000,
+            });
+
+            // 1. CORS OPTIONS preflight advertises PATCH and Location
+            const scimUsersUrl = (ws: string, id?: string): string =>
+                id === undefined
+                    ? `${h.baseUrl}/${ws}/scim/v2/Users`
+                    : `${h.baseUrl}/${ws}/scim/v2/Users/${encodeURIComponent(id)}`;
+
+            const preflight = await fetch(scimUsersUrl("gookie"), { method: "OPTIONS" });
+            assert.equal(preflight.status, 204);
+            assert.match(preflight.headers.get("access-control-allow-methods") ?? "", /\bPATCH\b/u);
+            assert.match(preflight.headers.get("access-control-expose-headers") ?? "", /\blocation\b/iu);
+
+            // 2. Steward POST /acp/gookie/scim/v2/Users creates SCIM 2.0 User resources (`201 Created`, `application/scim+json`)
+            const createLeo = await fetch(`${h.baseUrl}/gookie/scim/v2/Users`, {
+                method: "POST",
+                headers: {
+                    authorization: "Bearer steward-gookie",
+                    "content-type": "application/scim+json",
+                },
+                body: JSON.stringify({
+                    schemas: ["urn:ietf:params:scim:schemas:core:2.0:User", "urn:gookie:scim:1.0:Private"],
+                    id: "kid-leo",
+                    userName: "leo",
+                    displayName: "Leo Initial",
+                    name: { givenName: "Leo", familyName: "Smith" },
+                    emails: [{ value: "leo@family.example", primary: true }],
+                    roles: [{ value: "child", primary: true }],
+                    "urn:gookie:scim:1.0:Private": { pinHash: "secret-1", allowanceCents: 500 },
+                }),
+            });
+            assert.equal(createLeo.status, 201);
+            assert.equal(createLeo.headers.get("content-type"), "application/scim+json; charset=utf-8");
+            assert.equal(createLeo.headers.get("location"), scimUsersUrl("2", "kid-leo"));
+            const createdLeoBody = (await createLeo.json()) as {
+                id: string;
+                displayName?: string;
+                meta?: { location?: string };
+            };
+            assert.equal(createdLeoBody.id, "kid-leo");
+            assert.equal(createdLeoBody.meta?.location, scimUsersUrl("2", "kid-leo"));
+
+            // Duplicate POST returns 409 actor-conflict; query token on POST returns 401; bad Content-Type returns 415
+            const dupLeo = await fetch(`${h.baseUrl}/gookie/scim/v2/Users`, {
+                method: "POST",
+                headers: {
+                    authorization: "Bearer steward-gookie",
+                    "content-type": "application/scim+json",
+                },
+                body: JSON.stringify({ id: "kid-leo", userName: "leo" }),
+            });
+            assert.equal(dupLeo.status, 409);
+
+            const postQueryTok = await fetch(`${h.baseUrl}/gookie/scim/v2/Users?access_token=steward-gookie`, {
+                method: "POST",
+                headers: { "content-type": "application/scim+json" },
+                body: JSON.stringify({ id: "kid-zoe", userName: "zoe" }),
+            });
+            assert.equal(postQueryTok.status, 401);
+
+            const badMediaPost = await fetch(`${h.baseUrl}/gookie/scim/v2/Users`, {
+                method: "POST",
+                headers: {
+                    authorization: "Bearer steward-gookie",
+                    "content-type": "text/plain",
+                },
+                body: "not-scim",
+            });
+            assert.equal(badMediaPost.status, 415);
+
+            // Seed Maya (active) and Charlie (inactive)
+            assert.equal(
+                (
+                    await fetch(`${h.baseUrl}/2/scim/v2/Users`, {
+                        method: "POST",
+                        headers: {
+                            authorization: "Bearer steward-gookie",
+                            "content-type": "application/scim+json",
+                        },
+                        body: JSON.stringify({
+                            id: "kid-maya",
+                            userName: "maya",
+                            displayName: "Maya Active",
+                        }),
+                    })
+                ).status,
+                201,
+            );
+            assert.equal(
+                (
+                    await fetch(`${h.baseUrl}/2/scim/v2/Users`, {
+                        method: "POST",
+                        headers: {
+                            authorization: "Bearer steward-gookie",
+                            "content-type": "application/json",
+                        },
+                        body: JSON.stringify({
+                            id: "kid-charlie",
+                            userName: "charlie",
+                            displayName: "Charlie Inactive",
+                            active: false,
+                        }),
+                    })
+                ).status,
+                201,
+            );
+
+            // 3. Authorization checks: non-steward POST/PATCH -> 403 with WWW-Authenticate (OAuth active); non-participant GET -> 403; ungranted workspace -> 404
+            const mayaPost = await fetch(`${h.baseUrl}/gookie/scim/v2/Users`, {
+                method: "POST",
+                headers: {
+                    authorization: "Bearer maya-gookie",
+                    "content-type": "application/scim+json",
+                },
+                body: JSON.stringify({ id: "intruder", userName: "intruder" }),
+            });
+            assert.equal(mayaPost.status, 403);
+            assert.match(mayaPost.headers.get("www-authenticate") ?? "", /error="insufficient_scope"/u);
+
+            const mayaPatch = await fetch(scimUsersUrl("gookie", "kid-leo"), {
+                method: "PATCH",
+                headers: {
+                    authorization: "Bearer maya-gookie",
+                    "content-type": "application/scim+json",
+                },
+                body: JSON.stringify({
+                    schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                    Operations: [{ op: "replace", path: "active", value: false }],
+                }),
+            });
+            assert.equal(mayaPatch.status, 403);
+
+            const filesOnlyGet = await fetch(scimUsersUrl("gookie"), {
+                headers: { authorization: "Bearer files-only-gookie" },
+            });
+            assert.equal(filesOnlyGet.status, 403);
+            assert.match(filesOnlyGet.headers.get("www-authenticate") ?? "", /error="insufficient_scope"/u);
+
+            const ungrantedWs = await fetch(scimUsersUrl("1"), {
+                headers: { authorization: "Bearer steward-gookie" },
+            });
+            assert.equal(ungrantedWs.status, 404);
+
+            // 4. PATCH /acp/gookie/scim/v2/Users/<id> with RFC 7644 PatchOp + partial merge
+            const patchLeo = await fetch(scimUsersUrl("gookie", "kid-leo"), {
+                method: "PATCH",
+                headers: {
+                    authorization: "Bearer steward-gookie",
+                    "content-type": "application/scim+json",
+                },
+                body: JSON.stringify({
+                    schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                    Operations: [
+                        { op: "Replace", path: "displayName", value: "Leo Patched" },
+                        { op: "replace", path: "name.givenName", value: "Leonardo" },
+                        { op: "add", path: "roles", value: [{ value: "scout" }] },
+                        { op: "replace", path: "urn:gookie:scim:1.0:Private:allowanceCents", value: 900 },
+                    ],
+                }),
+            });
+            assert.equal(patchLeo.status, 200);
+            assert.equal(patchLeo.headers.get("content-type"), "application/scim+json; charset=utf-8");
+            const patchedLeoBody = (await patchLeo.json()) as {
+                displayName?: string;
+                name?: { givenName?: string; familyName?: string };
+                roles?: Array<{ value: string }>;
+                "urn:gookie:scim:1.0:Private"?: { pinHash?: string; allowanceCents?: number };
+            };
+            assert.equal(patchedLeoBody.displayName, "Leo Patched");
+            assert.equal(patchedLeoBody.name?.givenName, "Leonardo");
+            assert.equal(patchedLeoBody.name?.familyName, "Smith");
+            assert.deepEqual(
+                patchedLeoBody.roles?.map((r) => r.value),
+                ["child", "scout"],
+            );
+            assert.deepEqual(patchedLeoBody["urn:gookie:scim:1.0:Private"], {
+                pinHash: "secret-1",
+                allowanceCents: 900,
+            });
+
+            // Missing target on PATCH returns 404
+            const patchMissing = await fetch(scimUsersUrl("gookie", "no-such-user"), {
+                method: "PATCH",
+                headers: {
+                    authorization: "Bearer steward-gookie",
+                    "content-type": "application/scim+json",
+                },
+                body: JSON.stringify({
+                    schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                    Operations: [{ op: "replace", path: "displayName", value: "Ghost" }],
+                }),
+            });
+            assert.equal(patchMissing.status, 404);
+
+            // 5. GET ListResponse pagination + viewer redaction + GET /Users/:id ETag 304
+            const stewardPage = await fetch(`${h.baseUrl}/gookie/scim/v2/Users?startIndex=2&count=1`, {
+                headers: { authorization: "Bearer steward-gookie" },
+            });
+            assert.equal(stewardPage.status, 200);
+            assert.equal(stewardPage.headers.get("content-type"), "application/scim+json; charset=utf-8");
+            const stewardList = (await stewardPage.json()) as {
+                schemas: string[];
+                totalResults: number;
+                startIndex: number;
+                itemsPerPage: number;
+                Resources: Array<{ id: string }>;
+            };
+            assert.deepEqual(stewardList.schemas, ["urn:ietf:params:scim:api:messages:2.0:ListResponse"]);
+            assert.equal(stewardList.totalResults, 3);
+            assert.equal(stewardList.startIndex, 2);
+            assert.equal(stewardList.itemsPerPage, 1);
+            assert.deepEqual(
+                stewardList.Resources.map((u) => u.id),
+                ["kid-leo"],
+            );
+
+            // Peer Maya sees only active users with PII/private extensions redacted
+            const mayaListRes = await fetch(`${h.baseUrl}/gookie/scim/v2/Users`, {
+                headers: { authorization: "Bearer maya-gookie" },
+            });
+            assert.equal(mayaListRes.status, 200);
+            const mayaList = (await mayaListRes.json()) as {
+                totalResults: number;
+                Resources: Array<Record<string, unknown>>;
+            };
+            assert.equal(mayaList.totalResults, 2);
+            assert.deepEqual(
+                mayaList.Resources.map((u) => u.id),
+                ["kid-leo", "kid-maya"],
+            );
+            const leoFromMaya = mayaList.Resources.find((u) => u.id === "kid-leo")!;
+            assert.equal(leoFromMaya.displayName, "Leo Patched");
+            assert.equal(leoFromMaya.emails, undefined);
+            assert.equal(leoFromMaya["urn:gookie:scim:1.0:Private"], undefined);
+
+            const mayaGetCharlie = await fetch(scimUsersUrl("gookie", "kid-charlie"), {
+                headers: { authorization: "Bearer maya-gookie" },
+            });
+            assert.equal(mayaGetCharlie.status, 404);
+
+            // Self-read Leo sees full unredacted record + If-None-Match 304
+            const leoSelfGet = await fetch(scimUsersUrl("gookie", "kid-leo"), {
+                headers: { authorization: "Bearer leo-gookie" },
+            });
+            assert.equal(leoSelfGet.status, 200);
+            const leoEtag = leoSelfGet.headers.get("etag");
+            assert.ok(leoEtag !== null);
+            const leoSelfBody = (await leoSelfGet.json()) as Record<string, unknown>;
+            assert.deepEqual(leoSelfBody["urn:gookie:scim:1.0:Private"], {
+                pinHash: "secret-1",
+                allowanceCents: 900,
+            });
+
+            const leoSelf304 = await fetch(scimUsersUrl("gookie", "kid-leo"), {
+                headers: { authorization: "Bearer leo-gookie", "if-none-match": leoEtag },
+            });
+            assert.equal(leoSelf304.status, 304);
+
+            // Existing `workspace.actors.list` action sees SCIM v2 mutations seamlessly (#1854)
+            const stewardClient = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "http",
+                token: "steward-gookie",
+            });
+            try {
+                await stewardClient.connect();
+                const viaActorsAction = await stewardClient.actors.list({
+                    workspace: "gookie",
+                    includeInactive: true,
+                });
+                assert.equal(viaActorsAction.actors.length, 3);
+                assert.equal(
+                    viaActorsAction.actors.find((a) => a.id === "kid-leo")?.displayName,
+                    "Leo Patched",
+                );
+            } finally {
+                stewardClient.close();
+            }
+        } finally {
+            await h.close();
+        }
+
+        // 6. Unauthenticated loopback harness (`credentials.face() === null`) omits WWW-Authenticate on 403 responses
+        const loopbackH = await createHarness({ authMode: "none" });
+        try {
+            const attenuated403 = await fetch(`${loopbackH.baseUrl}/1/scim/v2/Users`, {
+                headers: { "plurnk-assume-scope": "files:read:1" },
+            });
+            assert.equal(attenuated403.status, 403);
+            assert.equal(attenuated403.headers.get("www-authenticate"), null);
+
+            const origin403 = await fetch(`${loopbackH.baseUrl}/1/scim/v2/Users`, {
+                headers: {
+                    origin: "https://evil.example",
+                    "sec-fetch-site": "cross-site",
+                },
+            });
+            assert.equal(origin403.status, 403);
+            assert.equal(origin403.headers.get("www-authenticate"), null);
+        } finally {
+            await loopbackH.close();
+        }
+    });
 });

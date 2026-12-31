@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
+    DAEMON_NOTIFICATION_EVENTS,
     Validator,
     toDaemonNotification,
     type ApplicationEventHandler,
@@ -570,4 +572,100 @@ test("{§notifications} {§http-host} GET /notifications?cwd=<absPath> resolves 
     ac.abort();
     assert.match(text, /alpha-hit\.md/u);
     assert.doesNotMatch(text, /beta-only\.md/u);
+});
+
+test("{§notifications} {§workspace-files} {§http-host} 3-way parity across DaemonNotificationEnvelope.json, SPEC.md, and docs/notifications.md plus loopback 403 WWW-Authenticate omission (#1869)", async (t) => {
+    const [rawSchema, specMd, docsMd] = await Promise.all([
+        readFile(new URL("../../../plurnk-contracts/schema/DaemonNotificationEnvelope.json", import.meta.url), "utf8"),
+        readFile(new URL("../../SPEC.md", import.meta.url), "utf8"),
+        readFile(new URL("../../docs/notifications.md", import.meta.url), "utf8"),
+    ]);
+
+    const schema = JSON.parse(rawSchema) as {
+        oneOf: Array<{ properties: { event: { const: string } } }>;
+        $defs: { WorkspaceFileChanged: { properties: { event: { enum: string[] } } } };
+    };
+
+    assert.equal(DAEMON_NOTIFICATION_EVENTS.length, 25);
+    const expectedAllEvents = ["notifications/snapshot", "notifications/resync", ...DAEMON_NOTIFICATION_EVENTS].toSorted();
+    const schemaEvents = schema.oneOf.map((branch) => branch.properties.event.const).toSorted();
+    assert.deepEqual(schemaEvents, expectedAllEvents);
+
+    const schemaFileEvents = schema.$defs.WorkspaceFileChanged.properties.event.enum;
+    assert.deepEqual(schemaFileEvents, ["write", "move", "delete"]);
+
+    // Extract events from `plurnk-core/SPEC.md` {§notifications} table (excluding `subscribeToRuntimeStream` row)
+    const sectionGlyph = "\u00a7";
+    const notifSectionStart = specMd.indexOf(`### ${sectionGlyph}notifications `);
+    assert.ok(notifSectionStart >= 0, "expected {§notifications} section in plurnk-core/SPEC.md");
+    const nextSectionStart = specMd.indexOf(`\n### ${sectionGlyph}`, notifSectionStart + 1);
+    const notifSection = specMd.slice(notifSectionStart, nextSectionStart > 0 ? nextSectionStart : undefined);
+    const specWatchEvents: string[] = [];
+    for (const line of notifSection.split("\n")) {
+        if (!line.startsWith("| Watch control") && !line.startsWith("| Discrete")) continue;
+        const cells = line.split(/(?<!\\)\|/u).map((c) => c.trim());
+        const eventCell = cells[2] ?? "";
+        for (const match of eventCell.matchAll(/`([a-z]+\/[a-z-]+)`/gu)) {
+            const ev = match[1];
+            if (ev !== undefined) specWatchEvents.push(ev);
+        }
+    }
+    assert.deepEqual(specWatchEvents.toSorted(), expectedAllEvents);
+
+    // Extract `workspace/file-changed` event union from both {§workspace-files} and {§notifications} in `plurnk-core/SPEC.md`
+    const extractFileChangedEvents = (snippet: string, label: string): string[] => {
+        const match = /event:\s*("(?:[a-z]+"(?:\s*\\?\|\s*"[a-z]+")*))/u.exec(snippet);
+        assert.ok(match !== null, `expected workspace/file-changed event union in ${label}`);
+        const rawUnion = match[1] ?? "";
+        const out: string[] = [];
+        for (const m of rawUnion.matchAll(/"([a-z]+)"/gu)) {
+            if (m[1] !== undefined) out.push(m[1]);
+        }
+        return out;
+    };
+    const specWsFilesLine = specMd
+        .split("\n")
+        .find((line) => line.startsWith("| `workspace/file-changed` |"));
+    assert.ok(specWsFilesLine !== undefined, "expected workspace/file-changed row in {§workspace-files}");
+    assert.deepEqual(extractFileChangedEvents(specWsFilesLine, "SPEC.md {§workspace-files}"), schemaFileEvents);
+
+    const specNotifWsLine = notifSection
+        .split("\n")
+        .find((line) => line.startsWith("| Discrete") && line.includes("`workspace/file-changed`"));
+    assert.ok(specNotifWsLine !== undefined, "expected workspace/file-changed row in {§notifications}");
+    const fileChangedPhrase = /workspace project-file mutations \(`\{[^`]+\}`/u.exec(specNotifWsLine);
+    assert.ok(fileChangedPhrase !== null, "expected workspace project-file mutations shape in {§notifications}");
+    assert.deepEqual(extractFileChangedEvents(fileChangedPhrase[0], "SPEC.md {§notifications}"), schemaFileEvents);
+
+    // Extract events and `workspace/file-changed` event union from `plurnk-core/docs/notifications.md`
+    const docsTableStart = docsMd.indexOf("## Stream envelope alphabet");
+    assert.ok(docsTableStart >= 0, "expected ## Stream envelope alphabet in docs/notifications.md");
+    const docsSection = docsMd.slice(docsTableStart);
+    const docsEvents: string[] = [];
+    let docsFileChangedLine: string | undefined;
+    for (const line of docsSection.split("\n")) {
+        if (!line.startsWith("| ") || line.startsWith("| Family ") || line.startsWith("| ---")) continue;
+        const cells = line.split(/(?<!\\)\|/u).map((c) => c.trim());
+        const eventCell = cells[2] ?? "";
+        const evMatch = /^`([a-z]+\/[a-z-]+)`$/u.exec(eventCell);
+        const evName = evMatch?.[1];
+        if (evName !== undefined) {
+            docsEvents.push(evName);
+            if (evName === "workspace/file-changed") {
+                docsFileChangedLine = line;
+            }
+        }
+    }
+    assert.deepEqual(docsEvents.toSorted(), expectedAllEvents);
+    assert.ok(docsFileChangedLine !== undefined, "expected workspace/file-changed row in docs/notifications.md");
+    assert.deepEqual(extractFileChangedEvents(docsFileChangedLine, "docs/notifications.md"), schemaFileEvents);
+
+    // Verify unauthenticated loopback 403 omits WWW-Authenticate while OAuth-enabled 403 emits WWW-Authenticate: Bearer
+    const loopbackFx = await startEndpoint({ oauth: false, epoch: "1111222233334444", latestId: 1 });
+    t.after(() => loopbackFx.close());
+    const loopback403 = await fetch(`http://127.0.0.1:${loopbackFx.port}/notifications/1/s1`, {
+        headers: { "plurnk-assume-scope": "files:read:1" },
+    });
+    assert.equal(loopback403.status, 403);
+    assert.equal(loopback403.headers.get("www-authenticate"), null);
 });

@@ -16,9 +16,42 @@ export const readIncomingMessageBody = async (req: IncomingMessage): Promise<Buf
     return Buffer.concat(chunks);
 };
 
+const sanitizeProblemHeaders = (
+    extraHeaders: Readonly<Record<string, string>>,
+): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(extraHeaders)) {
+        if (key.toLowerCase() === "www-authenticate" && value.trim().length === 0) {
+            continue;
+        }
+        out[key] = value;
+    }
+    return out;
+};
+
+const isAbortedHttpRequest = (res: ServerResponse): boolean => {
+    if (res.socket?.destroyed) return true;
+    if (!("req" in res) || typeof res.req !== "object" || res.req === null) return false;
+    if ("socket" in res.req && typeof res.req.socket === "object" && res.req.socket !== null && res.req.socket.destroyed) {
+        return true;
+    }
+    return res.req.destroyed && !res.req.complete;
+};
+
+const normalizeHttpWireProblem = (problem: ProblemDetails): ProblemDetails =>
+    problem.status === 499
+        ? {
+              ...problem,
+              status: 409,
+              ...(problem.sourceStatus === undefined ? { sourceStatus: 499 } : {}),
+          }
+        : problem;
+
 /**
  * {§http-admission} Writes an RFC 9457 `application/problem+json` HTTP response when headers
- * have not yet been sent.
+ * have not yet been sent, destroying already-aborted client responses without sending an
+ * unregistered `499` wire status and mapping deliverable `499` cancellations to `409 Conflict`
+ * (`sourceStatus: 499`).
  */
 export const writeHttpProblem = (
     res: ServerResponse,
@@ -26,12 +59,21 @@ export const writeHttpProblem = (
     extraHeaders: Readonly<Record<string, string>> = {},
 ): void => {
     if (res.headersSent || res.writableEnded || res.destroyed) return;
-    const body = JSON.stringify(problem);
-    res.writeHead(problem.status, {
+    if (isAbortedHttpRequest(res)) {
+        res.destroy?.();
+        return;
+    }
+    const existingAuth = res.getHeader?.("www-authenticate");
+    if (typeof existingAuth === "string" && existingAuth.trim().length === 0) {
+        res.removeHeader?.("www-authenticate");
+    }
+    const wireProblem = normalizeHttpWireProblem(problem);
+    const body = JSON.stringify(wireProblem);
+    res.writeHead(wireProblem.status, {
         "content-type": "application/problem+json",
         "cache-control": "no-store",
         "content-length": String(Buffer.byteLength(body)),
-        ...extraHeaders,
+        ...sanitizeProblemHeaders(extraHeaders),
     });
     res.end(body);
 };
@@ -46,15 +88,16 @@ export const writeUpgradeProblem = (
     extraHeaders: Readonly<Record<string, string>> = {},
 ): void => {
     if (socket.writableEnded || socket.destroyed) return;
-    const body = JSON.stringify(problem);
-    const statusText = STATUS_CODES[problem.status] ?? "Error";
+    const wireProblem = normalizeHttpWireProblem(problem);
+    const body = JSON.stringify(wireProblem);
+    const statusText = STATUS_CODES[wireProblem.status] ?? "Error";
     const lines = [
-        `HTTP/1.1 ${problem.status} ${statusText}`,
+        `HTTP/1.1 ${wireProblem.status} ${statusText}`,
         "Content-Type: application/problem+json",
         "Cache-Control: no-store",
         "Connection: close",
         `Content-Length: ${Buffer.byteLength(body)}`,
-        ...Object.entries(extraHeaders).map(([key, value]) => `${key}: ${value}`),
+        ...Object.entries(sanitizeProblemHeaders(extraHeaders)).map(([key, value]) => `${key}: ${value}`),
         "",
         body,
     ];

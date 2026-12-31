@@ -59,10 +59,11 @@ export { writeHttpProblem, writeSocketProblem };
 
 export const applyCorsHeaders = (res: ServerResponse, allowOrigin: string): void => {
     const headers = buildCorsHeaders(allowOrigin, {
-        methods: "GET, HEAD, POST, PUT, DELETE, OPTIONS",
+        methods: "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
         allowHeaders:
             "authorization, content-type, acp-connection-id, acp-session-id, accept, if-match, if-none-match, last-event-id, mcp-protocol-version, plurnk-assume-scope, traceparent, tracestate",
-        exposeHeaders: "acp-connection-id, acp-session-id, etag, x-plurnk-revision, content-disposition",
+        exposeHeaders:
+            "acp-connection-id, acp-session-id, etag, x-plurnk-revision, content-disposition, location",
     });
     for (const [key, value] of Object.entries(headers)) {
         res.setHeader(key, value);
@@ -95,7 +96,7 @@ export const admitRequest = (
 export const assertIsolatedEntryAccess = async (args: {
     readonly seam: ApplicationPort;
     readonly res: ServerResponse;
-    readonly resourceOrigin: string;
+    readonly resourceOrigin?: string;
     readonly workspaceId: number;
     readonly wsTarget: WorkspaceScopeTarget;
     readonly sessionId?: number;
@@ -149,7 +150,9 @@ export const assertIsolatedEntryAccess = async (args: {
             resourceOrigin,
             requiredScopes: [`entries:read:${workspaceId}`],
         });
-        res.setHeader("www-authenticate", refusal.challenge);
+        if (refusal.challenge.length > 0) {
+            res.setHeader("www-authenticate", refusal.challenge);
+        }
         writeHttpProblem(res, refusal.problem);
         return false;
     }
@@ -164,7 +167,9 @@ export const assertIsolatedEntryAccess = async (args: {
             resourceOrigin,
             requiredScopes: [`files:read:${workspaceId}`],
         });
-        res.setHeader("www-authenticate", refusal.challenge);
+        if (refusal.challenge.length > 0) {
+            res.setHeader("www-authenticate", refusal.challenge);
+        }
         writeHttpProblem(res, refusal.problem);
         return false;
     }
@@ -453,7 +458,7 @@ export const handleEntryRoute = async (
         readonly isolatedActorId: string;
         readonly capabilities: PrincipalCapabilities;
         readonly wsTarget: WorkspaceScopeTarget;
-        readonly resourceOrigin: string;
+        readonly resourceOrigin?: string;
     },
     req?: IncomingMessage,
 ): Promise<void> => {
@@ -869,7 +874,9 @@ export const handleWorkspaceFileUploadRoute = async (
                 requiredScopes: [reqScope],
                 detail: problem.detail,
             });
-            res.setHeader("www-authenticate", refusal.challenge);
+            if (refusal.challenge.length > 0) {
+                res.setHeader("www-authenticate", refusal.challenge);
+            }
         }
         writeHttpProblem(res, problem ?? httpProblem("request-failed", 500, "Internal server error."));
     } finally {

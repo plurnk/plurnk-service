@@ -415,7 +415,9 @@ const formatBearerChallenge = (resourceOrigin: string | undefined, parameters: s
 
 /**
  * {§credential-authority} {§http-admission} Builds an RFC 6750 §3.1 `403 insufficient_scope`
- * `WWW-Authenticate` challenge and non-retryable RFC 9457 Problem (`stage: "authorization"`).
+ * `WWW-Authenticate` challenge (when `resourceOrigin` is non-empty, omitting the challenge
+ * as `""` when bearer authentication is disabled) and non-retryable RFC 9457 Problem
+ * (`stage: "authorization"`).
  */
 export const createInsufficientScopeRefusal = (
     options: InsufficientScopeOptions,
@@ -436,10 +438,14 @@ export const createInsufficientScopeRefusal = (
             ? `Obtain an access token carrying ${scopeList.map((s) => `\`${s}\``).join(" or ")}.`
             : "Obtain an access token with the required capability scope.");
     const scopeParam = scopeText.length > 0 ? `, scope="${quoteAuthParam(scopeText)}"` : "";
-    const challenge = formatBearerChallenge(
-        options.resourceOrigin,
-        `, error="insufficient_scope"${scopeParam}, error_description="${quoteAuthParam(detail)}"`,
-    );
+    const trimmedResourceOrigin = options.resourceOrigin?.trim() ?? "";
+    const challenge =
+        trimmedResourceOrigin.length > 0
+            ? formatBearerChallenge(
+                  trimmedResourceOrigin,
+                  `, error="insufficient_scope"${scopeParam}, error_description="${quoteAuthParam(detail)}"`,
+              )
+            : "";
     return {
         ok: false,
         challenge,
@@ -563,8 +569,8 @@ export const admitBearerRequest = async (
     const codePrefix = options.codePrefix;
     const rawAssumeScope = extractRequestedAssumeScope(req, options.allowQueryToken === true);
     const face = credentials.face();
-    const resourceOrigin = face?.issuer(req);
-    if (face === null || resourceOrigin === undefined) {
+    const rawResourceOrigin = face?.issuer(req);
+    if (face === null || rawResourceOrigin === undefined) {
         if (rawAssumeScope === null) {
             return { ok: true, subject: null };
         }
@@ -602,6 +608,8 @@ export const admitBearerRequest = async (
             scopes: attenuated.scopes,
         };
     }
+
+    const resourceOrigin = rawResourceOrigin.trim() || "http://localhost";
 
     const problem = (slug: string, status: number, detail: string, fields: Readonly<Record<string, unknown>>): ProblemDetails =>
         Problems.create(domain, slug, status, detail, {

@@ -28,25 +28,28 @@ Every `data:` payload matches `@plurnk/plurnk-contracts/schema/DaemonNotificatio
 | --- | --- | --- | --- | --- |
 | Watch control | `notifications/snapshot` | `<id> \| null` | `<id> \| null` | `{ reason, epoch, latestId, workspaces, sessions, proposals, interactions, omitted }` |
 | Watch control | `notifications/resync` | `<id> \| null` | `<id> \| null` | `{ reason: "restarted" \| "evicted" \| "malformed", epoch, latestId }` (`?since=now` only) |
-| Workspace | `workspace/created` | `<id>` | `null` | `{ id, name, projectRoot, projectLabel }` |
+| Workspace | `workspace/created` | `<id> \| null` | `null` | `{ id, name, projectRoot, projectLabel }` |
 | Workspace | `workspace/renamed` | `<id>` | `null` | `{ id, name }` |
 | Workspace | `workspace/archived` | `<id>` | `null` | `{ id, archivedAt }` |
-| Workspace | `workspace/deleted` | `<id>` | `null` | `{ id, name, deletedFiles, reclaimedBytes }` |
-| Workspace | `workspace/file-changed` | `<id>` | `null` | `{ workspaceId, paths, source: "client" \| "model" \| "external", event: "create" \| "write" \| "move" \| "delete" }` |
-| Storage | `storage/changed` | `null` | `null` | `{ state, scope, quotaBytes, pressureThreshold, headroomBytes, usedBytes, percent, reclaimableBytes, breakdown, measuredAt }` |
-| Config | `config/changed` | `<id> \| null` | `<id> \| null` | `{ workspaceId, sessionId?, scope: "service" \| "workspace" \| "session", key }` |
+| Workspace | `workspace/deleted` | `<id> \| null` | `null` | `{ id, name, deletedFiles, reclaimedBytes }` |
+| Workspace | `workspace/file-changed` | `<id>` | `null` | `{ workspaceId, paths, source: "model" \| "client" \| "external", event: "write" \| "move" \| "delete", actor? }` |
+| Workspace | `workspace/entry-changed` | `<id>` | `null` | `{ workspaceId, target, channel?, source: "model" \| "client" \| "_plurnk", event: "create" \| "write" \| "move" \| "delete", revision: string \| null, actor? }` |
+| Schedule | `schedule/changed` | `<id>` | `null` | `{ workspaceId, alias, event: "created" \| "updated" \| "triggered" \| "status" \| "removed", status: "open" \| "review" \| "done" \| "fail", owner?, assignee?, occurrence?, actor? }` |
+| Storage | `storage/changed` | `<id> \| null` | `null` | `{ state, usedBytes, quotaBytes, percent, reclaimableBytes, workspaceId? }` |
+| Service | `service/hibernating` | `null` | `null` | `{ idleSince, nextWakeAt }` |
+| Config | `config/changed` | `<id> \| null` | `null` | `{ workspaceId, scope: "service" \| "workspace", key }` |
 | Functionality | `functionality/changed` | `<id> \| null` | `<id> \| null` | `{ workspaceId, sessionId, family }` (`personas`, `members`, `env`, `skills`, `schedule`, `mcp`) |
-| Session | `session/created` | `<id>` | `<id>` | `{ id, workspaceId, workspaceName, projectRoot, projectLabel, name, parentSessionId, origin, kind, lifecycle, persona? }` |
+| Session | `session/created` | `<id>` | `<id>` | `{ id, workspaceId, workspaceName, projectRoot, projectLabel, name, parentSessionId, origin, kind, lifecycle, persona?, visibility?, capabilityScope? }` |
 | Session | `session/archived` | `<id>` | `<id>` | `{ id, sessionIds, archivedAt }` |
-| Session | `session/deleted` | `<id>` | `<id>` | `{ id, sessionIds }` |
+| Session | `session/deleted` | `<id>` | `<id>` | `{ id, sessionIds, reclaimedBytes? }` |
 | Session | `session/titled` | `<id>` | `<id>` | `{ id, title }` |
-| Session | `session/policy` | `<id>` | `<id>` | `{ sessionId, model, childModel, persona? }` |
-| Session | `session/replied` | `<id>` | `<id>` | `{ workspaceId, sessionId, workspaceName, sessionName, loopId, loopSeq, op: "send" \| "done" \| "fail", origin?: "model" \| "_plurnk", target?, uri: "log:///<coordinate>/<op>", reply: { id, coordinate, completion, at, excerpt, continued }, hasData?, attachments?: [{ uri, name, mimeType, contentHash, target? }], repliedToActors?, repliedToMessageIds?, originMessageId? }` |
-| Loop & gates | `loop/started` | `<id>` | `<id>` | `{ sessionId, loopId, loopSeq, opening?, session? }` |
+| Session | `session/policy` | `<id>` | `<id>` | `{ sessionId, model, childModel, persona?, visibility?, capabilityScope? }` |
+| Session | `session/replied` | `<id>` | `<id>` | `{ workspaceId?, sessionId, workspaceName, sessionName, loopId, loopSeq, op: "send" \| "done" \| "fail", origin?: "model" \| "_plurnk", target?, uri: "log:///<coordinate>/<op>", reply: { id, coordinate, completion, at, excerpt, continued }, hasData?, attachments?: [{ uri, name, mimeType, contentHash, target? }], repliedToActors?, repliedToMessageIds?, originMessageId? }` |
+| Loop & gates | `loop/started` | `<id>` | `<id>` | `{ sessionId, loopId, loopSeq, opening?, session?, actor?, actors? }` |
 | Loop & gates | `loop/parked` | `<id>` | `<id>` | `{ sessionId, loopId, loopSeq, status }` |
 | Loop & gates | `loop/proposal` | `<id>` | `<id>` | `ProposalProjection` (`disposition.decision === "review"` opens a client review gate) |
 | Loop & gates | `loop/interaction` | `<id>` | `<id>` | `ClientInteractionProjection` |
-| Loop & gates | `loop/gate-settled` | `<id>` | `<id>` | `{ kind: "proposal", sessionId, loopId, logEntryId, decision, outcome } \| { kind: "interaction", sessionId, loopId, interactionId, action }` |
+| Loop & gates | `loop/gate-settled` | `<id>` | `<id>` | `{ kind: "proposal", sessionId, loopId, logEntryId, decision, outcome, resolvedBy? } \| { kind: "interaction", sessionId, loopId, interactionId, action }` |
 | Loop & gates | `loop/terminated` | `<id>` | `<id>` | `{ sessionId, loopId, loopSeq, result, hitMaxTurns, turnIds, attributions, terminatedAt, usage }` |
 | Streams | `stream/concluded` | `<id>` | `<id>` | `{ sessionId, entryId, target, subscriptionId, result, scheme, summary, wakeAction, loopSeq?, turnSeq?, sequence? }` |
 | Notices | `notice/event` | `<id>` | `<id> \| null` | `{ sessionId, loopId, notice }` |
