@@ -1,5 +1,33 @@
 # @plurnk/plurnk-parser
 
+## 14.12.0
+
+### Minor Changes
+
+- afe244a: Disambiguate model-tier `$identifier` literals from RFC 9535 JSONPath, fall
+  back cleanly on backslash-escaped metacharacters and non-expansion `{` braces
+  in unprefixed literal/glob patterns, and quote `::` / trailing-colon /
+  backslash-escaped-paren tokens in `~` FTS5 queries (#1873).
+- 80d6eb7: Normalize model-tier vacuous `@` ranges alongside `pattern`, `-1,0` EOF
+  append on `edit`, `0,N` and `*`/`all` ranges on `read`/`find`, single-integer
+  `N` (`N >= 2`) limit ranges on `find`, and targetless `skills`
+  `discover: true` / `discover: {}` (#1874).
+
+### Patch Changes
+
+- 36e616a: State the `plurnk` `read`/`find` mechanism on projected `<server>:///` catalog
+  headers (including returned `<server>:///resources/` tool links) and unwrap
+  echoed `<scheme://...>` autolinks and `<scheme://...> — <label>`
+  `resource_link` receipts in `parsePath` (#1884).
+- b9ab62b: Normalize model-tier timed `plurnk.schedule` non-URI/non-glob `on` reminder
+  strings to `prompt`, and normalize model-tier JSONPath `.{k1,k2}` /
+  `..{k1,k2}` brace projections to RFC 9535 `['k1','k2']` unions (#1880).
+- Updated dependencies
+- Updated dependencies [36e616a]
+- Updated dependencies [30a59f5]
+- Updated dependencies [b9ab62b]
+  - @plurnk/plurnk-contracts@14.12.0
+
 ## 14.11.0
 
 ### Minor Changes

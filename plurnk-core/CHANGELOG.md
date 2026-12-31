@@ -1,5 +1,88 @@
 # @plurnk/plurnk-service
 
+## 14.12.0
+
+### Minor Changes
+
+- 80d6eb7: Normalize model-tier vacuous `@` ranges alongside `pattern`, `-1,0` EOF
+  append on `edit`, `0,N` and `*`/`all` ranges on `read`/`find`, single-integer
+  `N` (`N >= 2`) limit ranges on `find`, and targetless `skills`
+  `discover: true` / `discover: {}` (#1874).
+
+### Patch Changes
+
+- 457024e: Auto-admit existing untracked, non-ignored in-root text files on scoped model
+  `edit` under `PLURNK_MEMBERS_AUTO_ADD=1` and `PLURNK_SERVICE_EFFECT_READ=accept`
+  (#1871).
+- 9d21f2e: Preserve `404 channel-not-found` on existing workspace file members, expose
+  `#readable` on projected binary file members (`#1879`), and align
+  `session.md` media projection teaching.
+- bd76e08: Skip binary and unsupported-mimetype members during multi-entry structural
+  (`xpath`, `jsonpath`) `find` globs while preserving `415 unsupported-dialect`
+  on exact single-resource targets (#1872).
+- 6068e7e: Drain idle HTTP/1.1 keep-alive connections in `HttpListener.close()` so
+  persistent clients cannot hang listener shutdown (#1878).
+- f6d8ce7: Accept raw `done.text` strings directly when settling Open Messages whose
+  `outputSchema` admits strings (including numeric-looking strings under
+  `{ type: "string" }`), reporting real schema validation issues on string
+  constraint violations (#1882).
+- 530967e: Convert `TokenCalibration` and forensic `Room` estimates by the latest settled
+  emission's exact rational `weight / reported` ratio so `wholeBudget` and wall
+  estimates scale proportionally across packet growth and `kill` curation drops
+  (#1877).
+- 4920ede: Project resident preparation outcomes (`active`, `authorization-required`,
+  `unavailable`) onto session-enabled `opt-in` `skills` and `mcp` definitions
+  (`origin: "session"`) in `session.{skills,mcp}.list` (#1881).
+- 052ea1b: Default model-session `plurnk.skills` and `plurnk.mcp` `list` and
+  `opt-in`/session-override selection verbs to `scope: "session"` so session
+  inspection and opt-in activation stay isolated from sibling sessions, and
+  expose `scope` in `mcp:///plurnk/{env,mcp,skills}.json` (#1883).
+- d6ee6da: Implement SEP-2127 MCP Server Cards (`GET /mcp[/<workspace>[/<session>]]/server-card`)
+  and AI Catalog (`GET /.well-known/ai-catalog.json`), plus outbound Server Card
+  and AI Catalog host discovery with same-origin HTTPS `extensionsInfo` security
+  enforcement (#1785).
+- 30a59f5: Classify standard JSONC configuration files (`tsconfig.json`,
+  `tsconfig.*.json`, `jsconfig*.json`, `.vscode/*.json`, `.devcontainer/*.json`,
+  `.zed/*.json`, `biome.json`, `turbo.json`, `.eslintrc*`, `.prettierrc*`,
+  `.babelrc*`, etc.) as `application/jsonc` and derive partial or folded textual
+  `log://` excerpts under `text/plain` (#1875).
+- afe244a: Disambiguate model-tier `$identifier` literals from RFC 9535 JSONPath, fall
+  back cleanly on backslash-escaped metacharacters and non-expansion `{` braces
+  in unprefixed literal/glob patterns, and quote `::` / trailing-colon /
+  backslash-escaped-paren tokens in `~` FTS5 queries (#1873).
+- Updated dependencies
+- Updated dependencies [9d21f2e]
+- Updated dependencies [530967e]
+- Updated dependencies [dc01515]
+- Updated dependencies [36e616a]
+- Updated dependencies [d6ee6da]
+- Updated dependencies [30a59f5]
+- Updated dependencies [afe244a]
+- Updated dependencies [80d6eb7]
+- Updated dependencies [b9ab62b]
+  - @plurnk/plurnk-contracts@14.12.0
+  - @plurnk/plurnk-meta@14.12.0
+  - @plurnk/plurnk-digest@14.12.0
+  - @plurnk/plurnk-mcp@14.12.0
+  - @plurnk/plurnk-parser@14.12.0
+  - @plurnk/plurnk-mimetypes@14.12.0
+  - @plurnk/plurnk-mimetypes-application-json@14.12.0
+  - @plurnk/plurnk-acp@14.12.0
+  - @plurnk/plurnk-agent-skills@14.12.0
+  - @plurnk/plurnk-auth@14.12.0
+  - @plurnk/plurnk-client-kit@14.12.0
+  - @plurnk/plurnk-execs@14.12.0
+  - @plurnk/plurnk-mimetypes-text-diff@14.12.0
+  - @plurnk/plurnk-mimetypes-text-markdown@14.12.0
+  - @plurnk/plurnk-mimetypes-text-plain@14.12.0
+  - @plurnk/plurnk-models@14.12.0
+  - @plurnk/plurnk-modules@14.12.0
+  - @plurnk/plurnk-personas@14.12.0
+  - @plurnk/plurnk-providers@14.12.0
+  - @plurnk/plurnk-schedule@14.12.0
+  - @plurnk/plurnk-schemes@14.12.0
+  - @plurnk/plurnk-skills@14.12.0
+
 ## 14.11.0
 
 ### Minor Changes

@@ -1,5 +1,16 @@
 # @plurnk/plurnk-agent-skills
 
+## 14.12.0
+
+### Patch Changes
+
+- Updated dependencies
+- Updated dependencies [36e616a]
+- Updated dependencies [30a59f5]
+- Updated dependencies [b9ab62b]
+  - @plurnk/plurnk-contracts@14.12.0
+  - @plurnk/plurnk-schemes@14.12.0
+
 ## 14.11.0
 
 ### Patch Changes

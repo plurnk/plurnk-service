@@ -1,5 +1,28 @@
 # @plurnk/plurnk-mcp
 
+## 14.12.0
+
+### Minor Changes
+
+- d6ee6da: Implement SEP-2127 MCP Server Cards (`GET /mcp[/<workspace>[/<session>]]/server-card`)
+  and AI Catalog (`GET /.well-known/ai-catalog.json`), plus outbound Server Card
+  and AI Catalog host discovery with same-origin HTTPS `extensionsInfo` security
+  enforcement (#1785).
+
+### Patch Changes
+
+- 36e616a: State the `plurnk` `read`/`find` mechanism on projected `<server>:///` catalog
+  headers (including returned `<server>:///resources/` tool links) and unwrap
+  echoed `<scheme://...>` autolinks and `<scheme://...> — <label>`
+  `resource_link` receipts in `parsePath` (#1884).
+- Updated dependencies
+- Updated dependencies [9d21f2e]
+- Updated dependencies [36e616a]
+- Updated dependencies [30a59f5]
+- Updated dependencies [b9ab62b]
+  - @plurnk/plurnk-contracts@14.12.0
+  - @plurnk/plurnk-meta@14.12.0
+
 ## 14.11.0
 
 ### Minor Changes

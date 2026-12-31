@@ -1,5 +1,18 @@
 # @plurnk/plurnk-meta
 
+## 14.12.0
+
+### Patch Changes
+
+- 9d21f2e: Preserve `404 channel-not-found` on existing workspace file members, expose
+  `#readable` on projected binary file members (`#1879`), and align
+  `session.md` media projection teaching.
+- Updated dependencies
+- Updated dependencies [36e616a]
+- Updated dependencies [30a59f5]
+- Updated dependencies [b9ab62b]
+  - @plurnk/plurnk-contracts@14.12.0
+
 ## 14.11.0
 
 ### Patch Changes

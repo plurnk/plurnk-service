@@ -1,5 +1,29 @@
 # @plurnk/plurnk-mimetypes
 
+## 14.12.0
+
+### Minor Changes
+
+- afe244a: Disambiguate model-tier `$identifier` literals from RFC 9535 JSONPath, fall
+  back cleanly on backslash-escaped metacharacters and non-expansion `{` braces
+  in unprefixed literal/glob patterns, and quote `::` / trailing-colon /
+  backslash-escaped-paren tokens in `~` FTS5 queries (#1873).
+
+### Patch Changes
+
+- 30a59f5: Classify standard JSONC configuration files (`tsconfig.json`,
+  `tsconfig.*.json`, `jsconfig*.json`, `.vscode/*.json`, `.devcontainer/*.json`,
+  `.zed/*.json`, `biome.json`, `turbo.json`, `.eslintrc*`, `.prettierrc*`,
+  `.babelrc*`, etc.) as `application/jsonc` and derive partial or folded textual
+  `log://` excerpts under `text/plain` (#1875).
+- Updated dependencies
+- Updated dependencies [9d21f2e]
+- Updated dependencies [36e616a]
+- Updated dependencies [30a59f5]
+- Updated dependencies [b9ab62b]
+  - @plurnk/plurnk-contracts@14.12.0
+  - @plurnk/plurnk-meta@14.12.0
+
 ## 14.11.0
 
 ### Minor Changes
