@@ -1,6 +1,6 @@
 # members
 
-Membership curates the workspace's active working set (`(tracked ∪ include ∪ created) − exclude`). When `PLURNK_MEMBERS_AUTO_ADD` is enabled, `find` lists untracked files as `untracked` (respecting `.gitignore` and `!glob` exclusions on broad directory scans while traversing explicitly targeted ignored or outside-root directories), and reading an existing file on disk or matching inside one admits it as a member (`member_added` notice).
+Membership curates the workspace's active working set (`(tracked ∪ include ∪ created) − exclude`). When `PLURNK_MEMBERS_AUTO_ADD` is enabled, `find` lists untracked files as `untracked` (respecting `.gitignore` and `!glob` exclusions on broad directory scans while traversing explicitly targeted ignored or outside-root directories), and reading an existing file on disk, matching inside one, or editing an untracked non-ignored file inside the project root admits it as a member (`member_added` notice).
 
 ## What makes a file visible
 

@@ -1,10 +1,16 @@
+import { realpath, stat } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
 import { type EditStatement, type PlurnkStatement } from "@plurnk/plurnk-contracts";
 import { classifyEditRegionOverlap, InvalidOperationResultError, Slicer, type ResolvedEditStatement } from "@plurnk/plurnk-schemes";
 import type SchemeRegistry from "./SchemeRegistry.ts";
 import type LiveSubscriptions from "./LiveSubscriptions.ts";
+import FileAddress from "../sql/FileAddress.ts";
 import { schemeNameOf } from "../sql/plurnk-uri.ts";
 import type { SchemeManifest, WriterTier, PlurnkSchemeContext } from "./scheme-types.ts";
-import { assertEditBatchReceipt, EDIT_NOOP_DETAIL, EditCollision, LineAnchors, projectEditReceipt, type EditBatchReceipt, type LineAnchorCheck, type LineAnchorPrecondition } from "../content/index.ts";
+import { assertEditBatchReceipt, EDIT_NOOP_DETAIL, EditCollision, LineAnchors, MimetypeBinary, projectEditReceipt, type EditBatchReceipt, type LineAnchorCheck, type LineAnchorPrecondition } from "../content/index.ts";
+import EffectPolicy from "./EffectPolicy.ts";
+import FileMaterialization from "./file-materialization.ts";
+import GitMembership from "./git-membership.ts";
 import SchemeCtxImpl from "./caps/SchemeCtxImpl.ts";
 import Results from "../sql/results.ts";
 import type EntryAddressBinding from "./EntryAddressBinding.ts";
@@ -85,6 +91,58 @@ export default class EditMutations {
         this.#checkWritable = checkWritable;
         this.#editTargetIdentity = editTargetIdentity;
         this.#resolveDataEntryAddress = resolveDataEntryAddress;
+    }
+
+    // {§membership-auto-add} (#1871): under `PLURNK_MEMBERS_AUTO_ADD=1` and `PLURNK_SERVICE_EFFECT_READ=accept`,
+    // a scoped model `edit` (`range` or `pattern`) on an existing non-ignored, non-excluded in-root regular
+    // text file auto-admits it first with its `member_added` notice; markerless new-file `edit`s preserve
+    // `403 path-occupied-by-nonmember` ({§fs-write-surface}).
+    async #maybeAutoAdmitFileEditTarget(
+        hasExistingScope: boolean,
+        pathname: string | undefined,
+        schemeName: string,
+        ctx: PlurnkSchemeContext,
+    ): Promise<void> {
+        if (!hasExistingScope || schemeName !== "file" || ctx.ambientMembers === undefined) return;
+        if (EffectPolicy.decide("read") !== "accept") return;
+        if (typeof pathname !== "string" || pathname === "" || pathname.endsWith("/") || pathname === ".." || pathname.startsWith("../") || isAbsolute(pathname)) {
+            return;
+        }
+        const existing = await ctx.db.crud_get_member_sig.get<{ synced_sig: string | null }>({
+            workspace_id: ctx.workspaceId,
+            scheme: "file",
+            authority: "",
+            pathname,
+        });
+        if (existing !== undefined) return;
+        const root = await FileAddress.projectRoot(ctx);
+        if (root === null) return;
+        const requested = join(root, pathname);
+        let canonical: string;
+        try {
+            canonical = await realpath(requested);
+        } catch {
+            return;
+        }
+        const relBare = relative(await realpath(root), canonical);
+        if (relBare === "" || relBare.startsWith("..") || isAbsolute(relBare)) return;
+        let size: number;
+        try {
+            const st = await stat(canonical);
+            if (!st.isFile()) return;
+            size = st.size;
+        } catch {
+            return;
+        }
+        if (FileMaterialization.classify(size).disposition === "input-limit") return;
+        if (ctx.mimetypes !== undefined) {
+            const detected = await FileMaterialization.detectMimetype(canonical, ctx.mimetypes);
+            if (await MimetypeBinary.isBinaryMimetype(detected, ctx.mimetypes)) return;
+        }
+        if (!(await GitMembership.isAmbientCandidate(ctx.db, ctx.workspaceId, pathname, ctx.signal))) return;
+        if ((await GitMembership.exclusionOf(ctx.db, ctx.workspaceId, pathname)) !== null) return;
+        if ((await GitMembership.ignoreSource(ctx.db, ctx.workspaceId, pathname, ctx.signal)) !== null) return;
+        await ctx.ambientMembers.admit([pathname]);
     }
 
     // {§zero-width-column-one-insert}: mutation coordinates belong to the source,
@@ -371,6 +429,12 @@ export default class EditMutations {
         if (binding !== null && binding.address === null) {
             return MutationEffects.failure("entry-not-found", 404, "The edit target could not be resolved.");
         }
+        await this.#maybeAutoAdmitFileEditTarget(
+            statement.lineMarker !== null || statement.matcher !== null,
+            binding?.address?.pathname,
+            schemeName,
+            ctx,
+        );
         const identity = await this.#editTargetIdentity(statement, ctx.workspaceId, ctx.workspaceId);
         const resolved = await this.#resolveEditAnchors(statement, identity, schemeName, manifest, ctx, sequence);
         if ("result" in resolved) return resolved.result;
@@ -483,6 +547,12 @@ export default class EditMutations {
         if (identity === null) {
             return MutationEffects.failure("edit-target-required", 400, "edit requires a target resource.", {}, { retryable: false });
         }
+        await this.#maybeAutoAdmitFileEditTarget(
+            statements.some((stmt) => stmt.lineMarker !== null || stmt.matcher !== null),
+            binding?.address?.pathname,
+            schemeName,
+            ctx,
+        );
         const current = await this.#current(lead, ctx);
         if (current.status === 204 || current.status === 404) {
             sequence?.forget(identity);
