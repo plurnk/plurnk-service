@@ -663,9 +663,123 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                     server: "plurnk",
                     tool: "find",
                     aside: "find tokens",
-                    arguments: { path: "src/ledger.ts", range: "10", pattern: "/TOK/" },
+                    arguments: { path: "src/ledger.ts", range: "1,10", pattern: "/TOK/" },
                 },
-                expectedOps: 'plurnk.find({"path":"src/ledger.ts","range":"10","pattern":"/TOK/"}) // find tokens',
+                expectedOps: 'plurnk.find({"path":"src/ledger.ts","range":"1,10","pattern":"/TOK/"}) // find tokens',
+            },
+            {
+                label: "vacuous range: '@' with pattern elides cleanly across edit, read, and find",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "replace match",
+                        arguments: { path: "parser.go", pattern: "oldCall()", range: "@", text: "newCall()" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "replace match",
+                    arguments: { path: "parser.go", pattern: "oldCall()", text: "newCall()" },
+                },
+                expectedOps: 'plurnk.edit({"path":"parser.go","pattern":"oldCall()","text":"newCall()"}) // replace match',
+            },
+            {
+                label: "edit range: '-1,0' normalizes to canonical '-1' EOF append",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "append export",
+                        arguments: { path: "src/schema.ts", range: "-1,0", text: "export { Schema };" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "append export",
+                    arguments: { path: "src/schema.ts", range: "-1", text: "export { Schema };" },
+                },
+                expectedOps: 'plurnk.edit({"path":"src/schema.ts","range":"-1","text":"export { Schema };"}) // append export',
+            },
+            {
+                label: "0-based '0,N' range on non-mutating find/read normalizes to '1,N' and '*'/'all' normalizes to '1,-1'",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "find",
+                        aside: "list tests",
+                        arguments: { path: "tests/**", range: "0,1000" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "list tests",
+                    arguments: { path: "tests/**", range: "1,1000" },
+                },
+                expectedOps: 'plurnk.find({"path":"tests/**","range":"1,1000"}) // list tests',
+            },
+            {
+                label: "read range: 'all' normalizes to '1,-1'",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "read",
+                        aside: "read whole file",
+                        arguments: { path: "README.md", range: "all" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "read whole file",
+                    arguments: { path: "README.md", range: "1,-1" },
+                },
+                expectedOps: 'plurnk.read({"path":"README.md","range":"1,-1"}) // read whole file',
+            },
+            {
+                label: "single positive integer range: '50' on model-tier find normalizes to '1,50' limit slice",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "find",
+                        aside: "first 50 files",
+                        arguments: { path: "*/**", range: "50" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "first 50 files",
+                    arguments: { path: "*/**", range: "1,50" },
+                },
+                expectedOps: 'plurnk.find({"path":"*/**","range":"1,50"}) // first 50 files',
+            },
+            {
+                label: "targetless skills discover: true and discover: {} normalize to list {}",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "skills",
+                        aside: "list skills",
+                        arguments: { discover: {} },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "skills",
+                    aside: "list skills",
+                    arguments: {},
+                },
+                expectedOps: "plurnk.skills({}) // list skills",
             },
             {
                 label: "non-HTTP find with arbitrary dummy non-string headers ({ x: 1 }) strips residual headers while wss:// preserves headers",
@@ -826,7 +940,7 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
         });
         assert.equal(replaceOneOnly.items[0]?.kind, "error");
 
-        // 6. Statements tier keeps top-level edit([...]) and pathless edits[] strict.
+        // 6. Statements tier keeps top-level edit([...]), pathless edits[], range: "@", and 0,N / -1,0 strict.
         assert.equal(
             PlurnkParser.parseStatements('plurnk.edit([{ path: "a.ts", range: "1", text: "x" }])').items[0]?.kind,
             "error",
@@ -835,6 +949,24 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
             PlurnkParser.parseStatements('plurnk.edit({ edits: [{ path: "a.ts", range: "1", text: "x" }] })').items[0]?.kind,
             "error",
         );
+        assert.equal(
+            PlurnkParser.parseStatements('plurnk.edit({ path: "a.ts", pattern: "x", range: "@", text: "y" })').items[0]?.kind,
+            "error",
+        );
+        const strictEditZero = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: { server: "plurnk", tool: "edit", aside: "keep 0,5 on edit", arguments: { path: "a.ts", range: "0,5", text: "x" } },
+            }),
+        );
+        assert.equal(PlurnkParser.toMcpCall(strictEditZero).arguments.range, "0,5");
+        const strictReadSingleLine = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: { server: "plurnk", tool: "read", aside: "single line 50", arguments: { path: "a.ts", range: "50" } },
+            }),
+        );
+        assert.equal(PlurnkParser.toMcpCall(strictReadSingleLine).arguments.range, "50");
     });
 
     test("{§reno} {§parser-lowering}: multi-edit tool names, top-level edit([...]) arrays, Edits/changes aliases, and cross-file per-item paths lower into ordered canonical plurnk.edit statements (#680)", () => {

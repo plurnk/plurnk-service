@@ -328,6 +328,16 @@ const normalizePlurnkToolObject = (
         applyModelFunctionalityAction(toolName, out);
         if (toolName === "schedule") {
             normalizeModelScheduleObject(out);
+        } else if (
+            toolName === "skills"
+            && out.source === undefined
+            && out.alias === undefined
+            && (
+                out.discover === true
+                || (isRecord(out.discover) && Object.values(out.discover).every((v) => v === undefined))
+            )
+        ) {
+            delete out.discover;
         }
     }
     return out;
