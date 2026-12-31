@@ -516,7 +516,7 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         const projected = rows.map((row) => projectedByCoordinate.get(row.coordinate)!);
         const weigh = core.weigh ?? contentWeight;
         const settled = await Log.#settleIndexedCandidates(statement, core, rows, scope, maxLogEntryId);
-        const matches = await Log.#selectLogMatches(statement, core, settled, projected, maxLogEntryId);
+        const matches = await Log.#selectLogMatches(statement, core, settled, projected, maxLogEntryId, scope);
         if ("status" in matches) return matches;
         return Log.#projectLogFind(statement, scope, matches, { candidateRows, projectedByCoordinate, candidateByCanonicalCoord }, weigh);
     }
@@ -672,6 +672,7 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         rows: Candidate[],
         projected: LogProjection[],
         maxLogEntryId: number | null,
+        scope: ReturnType<typeof pathScope>,
     ): Promise<Match[] | FindResult> {
         const { db, sessionId, mimetypes } = core;
         let matches: Match[];
@@ -724,7 +725,9 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                 );
             }
             const r = await Matcher.matchCandidates(statement.matcher, projected, mimetypes);
-            if (r.status !== 200) {
+            if (r.status === 415 && scope.kind !== "exact") {
+                matches = [];
+            } else if (r.status !== 200) {
                 if (r.problem === undefined) {
                     throw new Error(`Log.find: matcher returned status ${r.status} without Problem Details`);
                 }
@@ -733,8 +736,9 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                     problem: r.problem,
                     ...emptyFindFields(),
                 });
+            } else {
+                matches = r.matches.map(({ key, matches: ranges }) => ({ pathname: key, matches: ranges }));
             }
-            matches = r.matches.map(({ key, matches: ranges }) => ({ pathname: key, matches: ranges }));
         }
         return matches;
     }
