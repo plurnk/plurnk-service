@@ -479,6 +479,9 @@ export default class FunctionalityManager extends BaseExecutor {
                 if (key === "scope") continue;
                 FunctionalityManager.#mergeProperty(properties, key, prop);
             }
+            if (isRecord(listProperties.scope)) {
+                FunctionalityManager.#mergeProperty(properties, "scope", listProperties.scope);
+            }
         }
         return {
             type: "object",

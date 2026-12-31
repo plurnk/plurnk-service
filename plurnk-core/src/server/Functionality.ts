@@ -413,7 +413,14 @@ export default class Functionality {
             ? { scope: { enum: [...scopes], description: `Definition scope; model calls default to ${scopes[0]}.` } }
             : {};
         const selectScopeProperties: Readonly<Record<string, JsonSchema>> = selectAndListScopes.length > 1
-            ? { scope: { enum: [...selectAndListScopes], description: `Definition scope; model calls default to ${selectAndListScopes[0]}.` } }
+            ? {
+                scope: {
+                    enum: [...selectAndListScopes],
+                    description: selectionScopes.includes("session")
+                        ? "Target scope (session or workspace)."
+                        : `Definition scope; model calls default to ${selectAndListScopes[0]}.`,
+                },
+            }
             : {};
         const withScopeProps = (schema: JsonSchema, props: Readonly<Record<string, JsonSchema>>): JsonSchema => {
             if (Object.keys(props).length === 0) return schema;
@@ -996,7 +1003,19 @@ export default class Functionality {
             verb === "list" || verb === "enable" || verb === "disable" || verb === "remove"
                 ? [...scopesOf(adapter), ...selectionScopesOf(adapter)]
                 : scopesOf(adapter);
-        const requested = input.scope ?? identity.scope ?? scopesOf(adapter)[0];
+        const defaultScope =
+            input.scope === undefined
+            && identity.scope === undefined
+            && caller === "operation"
+            && identity.sessionId !== undefined
+            && identity.writer !== "client"
+            && identity.writer !== "_plurnk"
+            && !scopesOf(adapter).includes("session")
+            && selectionScopesOf(adapter).includes("session")
+            && allowedScopes.includes("session")
+                ? await this.#resolveModelSelectionScope(adapter, verb, input, identity.workspaceId, identity.sessionId)
+                : scopesOf(adapter)[0];
+        const requested = input.scope ?? identity.scope ?? defaultScope;
         const scope = allowedScopes.find((candidate) => candidate === requested);
         if (scope === undefined || (identity.scope !== undefined && identity.scope !== scope)) {
             throw failure(family, "scope-mismatch", 400, `The ${family} operation's scope does not match its bound context.`, { retryable: false });
@@ -1415,6 +1434,33 @@ export default class Functionality {
             this.#loadSessionState(adapter, sessionId),
         ]);
         return FunctionalityState.evaluateSessionSelection(workspaceEffective, personaTokens, sessionState);
+    }
+
+    async #resolveModelSelectionScope(
+        adapter: HostFunctionalityAdapter,
+        verb: FunctionalityVerb,
+        input: Record<string, unknown>,
+        workspaceId: number,
+        sessionId: number,
+    ): Promise<"workspace" | "session"> {
+        if (verb === "list") return "session";
+        const alias = typeof input.alias === "string" ? input.alias : undefined;
+        if (alias === undefined || alias.length === 0) return "workspace";
+        const resident = this.#families.get(this.#key(workspaceId, adapter.family));
+        const workspaceState = resident?.state ?? await this.#loadState(adapter, workspaceId);
+        const [workspaceEffective, personaTokens, sessionState] = await Promise.all([
+            this.#effective(adapter, { workspaceId, scope: "workspace" }, workspaceState),
+            this.#host.readSessionPersonaTokens?.(workspaceId, sessionId, adapter.family) ?? Promise.resolve(undefined),
+            this.#loadSessionState(adapter, sessionId),
+        ]);
+        if (sessionState.definitions[alias] !== undefined) return "session";
+        if (verb === "remove") return "workspace";
+        if (personaTokens !== undefined) return "session";
+        const workspaceDef = workspaceEffective.get(alias);
+        if (workspaceDef !== undefined && !workspaceDef.enabled && workspaceDef.posture === "opt-in") {
+            return "session";
+        }
+        return "workspace";
     }
 
     async enabledSessionAliases(

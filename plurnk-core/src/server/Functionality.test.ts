@@ -7,7 +7,7 @@ import ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
 import EnvFunctionality from "../schemes/EnvFunctionality.ts";
 import FunctionalityManager, { plurnkRuntimeDecl, type FunctionalityVerb } from "../teaching/FunctionalityManager.ts";
 import { setTimeout as delay } from "node:timers/promises";
-import { type FunctionalityAdmission, type FunctionalityIdentity, type JsonSchema, type WorkspaceCapabilityGate, Problems } from "@plurnk/plurnk-contracts";
+import { isRecord, type FunctionalityAdmission, type FunctionalityIdentity, type JsonSchema, type WorkspaceCapabilityGate, Problems } from "@plurnk/plurnk-contracts";
 import { type ModuleActionContext, type ModuleActionRegistration } from "@plurnk/plurnk-modules";
 import { OperationFailureError } from "../sql/results.ts";
 import { type HostFunctionalityAdapter, type WorkspaceCapabilityProvider } from "./ModuleHost.ts";
@@ -2770,5 +2770,75 @@ test("{§functionality-coordinator} {§functionality-adapter} {§functionality-m
     assert.equal(resetRes.definition?.state, "disabled");
     assert.equal(resetRes.definition?.posture, "opt-in");
     assert.deepEqual([...(await coord.enabledSessionAliases("skills", 1, 10))], []);
+
+    // Model `plurnk.skills` invocations without explicit `scope` (#1883):
+    // 1. `mcp:///plurnk/skills.json` exposes `scope` (`["workspace", "session"]`).
+    const managerA = new FunctionalityManager({
+        coordinator: coord,
+        workspaceId: 1,
+        sessionId: 10,
+        writer: "model",
+        entries: () => coord.familyEntries(1),
+    });
+    const managerB = new FunctionalityManager({
+        coordinator: coord,
+        workspaceId: 1,
+        sessionId: 11,
+        writer: "model",
+        entries: () => coord.familyEntries(1),
+    });
+    const skillsToolSchema = managerA.toolRegistry(1).tools.find((t) => t.target === "skills")?.invocation.inputSchema;
+    const scopeProp = isRecord(skillsToolSchema?.properties) ? skillsToolSchema.properties.scope : undefined;
+    assert.deepEqual(isRecord(scopeProp) ? scopeProp.enum : undefined, ["workspace", "session"]);
+
+    // 2. Enabling `svc-optin` on Session 10 via client `session.skills.enable`, then probing `plurnk.skills({})` and
+    //    `plurnk.skills({ alias: "svc-optin" })` from Session 10 projects Session 10's `"active"` truth, while
+    //    re-emitting `plurnk.skills({ alias: "svc-optin", enabled: true })` (or opting into `host-optin`) without `scope`
+    //    stays isolated to Session 10 (`workspace_module_state` remains untouched) and resets via `remove: true`.
+    await actions.get("session.skills.enable")!.handler(
+        { alias: "svc-optin" },
+        { scope: "session", workspaceId: 1, sessionId: 10, isAdmin: true },
+    );
+    sessionPersonas.delete(11);
+    const s10Inspect = args("skills", JSON.stringify({ alias: "svc-optin" }), "plurnk");
+    assert.equal((await managerA.run(s10Inspect.args)).status, 200);
+    assert.equal(
+        (JSON.parse(s10Inspect.written.join("")) as { definition?: { state: string; origin: string } }).definition?.state,
+        "active",
+    );
+    const s11InspectBefore = args("skills", JSON.stringify({ alias: "svc-optin" }), "plurnk");
+    assert.equal((await managerB.run(s11InspectBefore.args)).status, 200);
+    assert.equal(
+        (JSON.parse(s11InspectBefore.written.join("")) as { definition?: { state: string; posture?: string } }).definition?.state,
+        "disabled",
+    );
+
+    // Model session 10 enables opt-in `host-optin` without `scope` -> lands in Session 10 only; Session 11 still sees `disabled`!
+    assert.equal(
+        (await managerA.run(args("skills", JSON.stringify({ alias: "host-optin", enabled: true }), "plurnk").args)).status,
+        200,
+    );
+    const s11ListAfterOptIn = args("skills", JSON.stringify({ query: "host-optin" }), "plurnk");
+    assert.equal((await managerB.run(s11ListAfterOptIn.args)).status, 200);
+    assert.equal(
+        (JSON.parse(s11ListAfterOptIn.written.join("")) as { definitions: Array<{ state: string }> }).definitions[0]?.state,
+        "disabled",
+    );
+    // Model session 10 removes its `host-optin` session override without `scope` -> resets Session 10 override cleanly (`200`),
+    // while ordinary workspace-active `host-active` disable/enable without `scope` still mutates workspace scope (`configuration-sources`).
+    assert.equal(
+        (await managerA.run(args("skills", JSON.stringify({ alias: "host-optin", remove: true }), "plurnk").args)).status,
+        200,
+    );
+    assert.equal(
+        (await managerB.run(args("skills", JSON.stringify({ alias: "host-active", enabled: false }), "plurnk").args)).status,
+        200,
+    );
+    const wsAfterModelDisable = (await actions.get("workspace.skills.list")!.handler(
+        {},
+        { scope: "workspace", workspaceId: 1 },
+    )) as { definitions: Array<{ alias: string; state: string; disabledBy?: string }> };
+    assert.equal(wsAfterModelDisable.definitions.find((d) => d.alias === "host-active")?.state, "disabled");
+    assert.equal(wsAfterModelDisable.definitions.find((d) => d.alias === "host-active")?.disabledBy, "model");
 });
 });
