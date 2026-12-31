@@ -717,11 +717,12 @@ test("{§find-result-projection}: a word with inner punctuation searches its tok
         for (const [path, body] of [
             ["autodoc.rst", "The :inherited-members: option documents inherited members."],
             ["other.rst", "members inherited from a base, in the other order"],
-            ["cpp.rst", "Parsers for c++ and x.y paths under a/b, plus do_event(slider) and all(items)."],
+            ["cpp.rst", "Parsers for c++ and x.y paths under a/b, plus do_event(slider), all(items), Job::run(task), and https://example.com/api."],
         ]) assert.equal((await session.edit(edit(path, body), ctx)).status, 201);
         await SearchIndex.maintain(ctx);
         for (const [query, paths] of [
             ["inherited-members", ["autodoc.rst"]],
+            [":inherited-members:", ["autodoc.rst"]],
             ["inherited-members AND option", ["autodoc.rst"]],
             ["c++", ["cpp.rst"]],
             ["x.y OR a/b", ["cpp.rst"]],
@@ -730,6 +731,10 @@ test("{§find-result-projection}: a word with inner punctuation searches its tok
             ["all(", ["cpp.rst"]],
             ["do_event(slider", ["cpp.rst"]],
             ["do_event(slider)", ["cpp.rst"]],
+            ["Job::", ["cpp.rst"]],
+            ["Job::run", ["cpp.rst"]],
+            ["run\\(", ["cpp.rst"]],
+            ["https://example.com/api", ["cpp.rst"]],
         ] as const) {
             const result = await session.find(find("*", query), ctx);
             assert.equal(result.status, 200, `${query}: ${JSON.stringify(result.problem)}`);

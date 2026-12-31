@@ -1,5 +1,4 @@
 import picomatch from "picomatch";
-import { PathSyntax } from "@plurnk/plurnk-contracts";
 import { InvalidExpressionError } from "./QueryError.ts";
 import type { QueryMatch } from "./types.ts";
 import TextCoordinates from "./TextCoordinates.ts";
@@ -18,6 +17,130 @@ function textLocations(text: string): LocateMatch {
 
 function escapeLiteralPattern(literal: string): string {
     return literal.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&").replace(/\r\n|\r|\n/gu, "\\r?\\n");
+}
+
+function unescapeCodeMetacharacters(pattern: string): string {
+    return pattern.replace(/\\([*?[\]{}()|+.$^\\])/gu, "$1");
+}
+
+function escapeCodeDelimitersInGlob(glob: string): string | null {
+    let out = "";
+    let changed = false;
+    const parenStack: boolean[] = [];
+    let inSubscriptBracket = false;
+    let inCharClass = false;
+    for (let i = 0; i < glob.length; i += 1) {
+        const ch = glob[i];
+        if (ch === "\\") {
+            out += ch + (glob[i + 1] ?? "");
+            i += 1;
+            continue;
+        }
+        if (inCharClass) {
+            out += ch;
+            if (ch === "]") inCharClass = false;
+            continue;
+        }
+        if (inSubscriptBracket) {
+            if (ch === "]") {
+                out += "\\]";
+                inSubscriptBracket = false;
+                changed = true;
+                continue;
+            }
+            out += ch;
+            continue;
+        }
+        if (ch === "[") {
+            const prev = i > 0 ? glob[i - 1] : "";
+            if (glob[i + 1] === "]" || /[A-Za-z0-9_.)\]]/u.test(prev)) {
+                out += "\\[";
+                inSubscriptBracket = true;
+                changed = true;
+            } else {
+                inCharClass = true;
+                out += ch;
+            }
+            continue;
+        }
+        if (ch === "(") {
+            const prev = i > 0 ? glob[i - 1] : "";
+            const prevEscaped = i > 1 && glob[i - 2] === "\\";
+            const isExtglob = !prevEscaped && /[*+?@!]/u.test(prev);
+            parenStack.push(isExtglob);
+            if (isExtglob) {
+                out += ch;
+            } else {
+                out += "\\(";
+                changed = true;
+            }
+            continue;
+        }
+        if (ch === ")") {
+            const isExtglob = parenStack.pop() ?? false;
+            if (isExtglob) {
+                out += ch;
+            } else {
+                out += "\\)";
+                changed = true;
+            }
+            continue;
+        }
+        out += ch;
+    }
+    return changed ? out : null;
+}
+
+function hasUnescapedGlobSyntax(pattern: string): boolean {
+    for (let i = 0; i < pattern.length; i += 1) {
+        const ch = pattern[i];
+        if (ch === "\\") {
+            i += 1;
+            continue;
+        }
+        if (ch === "*" || ch === "?") return true;
+        if ((ch === "+" || ch === "@" || ch === "!") && pattern[i + 1] === "(") return true;
+        if (ch === "[") {
+            if (pattern[i + 1] === "]") {
+                i += 1;
+                continue;
+            }
+            for (let j = i + 1; j < pattern.length; j += 1) {
+                if (pattern[j] === "\\") {
+                    j += 1;
+                    continue;
+                }
+                if (pattern[j] === "]") return true;
+            }
+            const prev = i > 0 ? pattern[i - 1] : "";
+            if (!/[A-Za-z0-9_.)\]]/u.test(prev)) return true;
+            continue;
+        }
+        if (ch === "{") {
+            let depth = 1;
+            let hasBraceOp = false;
+            let closed = false;
+            for (let j = i + 1; j < pattern.length; j += 1) {
+                if (pattern[j] === "\\") {
+                    j += 1;
+                    continue;
+                }
+                if (pattern[j] === "{") {
+                    depth += 1;
+                } else if (pattern[j] === "}") {
+                    depth -= 1;
+                    if (depth === 0) {
+                        closed = true;
+                        break;
+                    }
+                } else if (depth === 1 && (pattern[j] === "," || (pattern[j] === "." && pattern[j + 1] === "."))) {
+                    hasBraceOp = true;
+                }
+            }
+            if (closed && hasBraceOp) return true;
+        }
+    }
+    return false;
 }
 
 function execRegexMatches(text: string, regex: RegExp, unicode: boolean, locate: LocateMatch): QueryMatch[] {
@@ -104,8 +227,13 @@ export function queryGlob(text: string, pattern: string, locate: LocateMatch = t
             return queryRegex(text, escapeLiteralPattern(unescaped), "u", locate);
         }
     }
-    if (/[\r\n]/u.test(pattern) || !PathSyntax.hasGlob(pattern)) {
-        return queryRegex(text, escapeLiteralPattern(pattern), "u", locate);
+    if (/[\r\n]/u.test(pattern) || !hasUnescapedGlobSyntax(pattern)) {
+        const verbatim = queryRegex(text, escapeLiteralPattern(pattern), "u", locate);
+        if (verbatim.length > 0 || !pattern.includes("\\")) return verbatim;
+        const unescaped = unescapeCodeMetacharacters(pattern);
+        return unescaped !== pattern
+            ? queryRegex(text, escapeLiteralPattern(unescaped), "u", locate)
+            : verbatim;
     }
     if (pattern.length > 1 && text.includes(pattern)) {
         return queryRegex(text, escapeLiteralPattern(pattern), "u", locate);
@@ -117,22 +245,41 @@ export function queryGlob(text: string, pattern: string, locate: LocateMatch = t
         if (text.includes(pattern)) {
             return queryRegex(text, escapeLiteralPattern(pattern), "u", locate);
         }
+        if (pattern.includes("\\")) {
+            const unescaped = unescapeCodeMetacharacters(pattern);
+            if (unescaped !== pattern && text.includes(unescaped)) {
+                return queryRegex(text, escapeLiteralPattern(unescaped), "u", locate);
+            }
+        }
         throw err;
     }
     const coordinates = new TextCoordinates(text);
     const lines = coordinates.logicalLines();
-    const out: QueryMatch[] = [];
-    for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i];
-        const body = text.slice(line.start, line.contentEnd);
-        if (regex.test(body)) {
-            out.push({
-                matched: body,
-                // {§mimetype-query} — the matching line rides as `text`, like a regex match,
-                // so a FIND row can show it without a READ.
-                text: body,
-                ...locate(line.start, line.contentEnd),
-            });
+    const matchLines = (compiled: RegExp): QueryMatch[] => {
+        const matches: QueryMatch[] = [];
+        for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i];
+            const body = text.slice(line.start, line.contentEnd);
+            if (compiled.test(body)) {
+                matches.push({
+                    matched: body,
+                    // {§mimetype-query} — the matching line rides as `text`, like a regex match,
+                    // so a FIND row can show it without a READ.
+                    text: body,
+                    ...locate(line.start, line.contentEnd),
+                });
+            }
+        }
+        return matches;
+    };
+    const out = matchLines(regex);
+    if (out.length > 0 || text.length === 0) return out;
+    const escapedCodeGlob = escapeCodeDelimitersInGlob(pattern);
+    if (escapedCodeGlob !== null) {
+        try {
+            return matchLines(globToRegex(escapedCodeGlob));
+        } catch {
+            // Retain empty match list when escaped variant is not a valid glob
         }
     }
     return out;
@@ -213,6 +360,36 @@ function repairUnbalancedCodeGlob(glob: string): string | null {
     }
     for (const open of openParens) {
         if (open.isExtglob) return null;
+        toEscape.add(open.index);
+    }
+    const openBraces: Array<{ index: number; hasBraceOp: boolean }> = [];
+    inBracket = false;
+    for (let i = 0; i < glob.length; i += 1) {
+        const ch = glob[i];
+        if (ch === "\\") {
+            i += 1;
+            continue;
+        }
+        if (ch === "[" && !toEscape.has(i) && !inBracket) {
+            inBracket = true;
+            continue;
+        }
+        if (ch === "]" && inBracket) {
+            inBracket = false;
+            continue;
+        }
+        if (inBracket) continue;
+        if (ch === "{") {
+            openBraces.push({ index: i, hasBraceOp: false });
+        } else if (ch === "}") {
+            if (openBraces.length > 0) openBraces.pop();
+            else toEscape.add(i);
+        } else if (openBraces.length > 0 && (ch === "," || (ch === "." && glob[i + 1] === "."))) {
+            openBraces[openBraces.length - 1].hasBraceOp = true;
+        }
+    }
+    for (const open of openBraces) {
+        if (open.hasBraceOp) return null;
         toEscape.add(open.index);
     }
     if (toEscape.size === 0) return null;
