@@ -8,6 +8,36 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.11.0 — 2026-12-30
+
+Features:
+
+- exterior: reconcile 25 notifications, HTTP wire hygiene, CIMD & SCIM v2 (#1869)
+- http: cache Vary:Accept default reads and serve inbound GET /llms.txt (#1868)
+- core: honor hierarchical ripgrep .ignore across Git and non-Git workspaces (#1866)
+- otel: align GenAI spans/histograms and honor OTEL_RESOURCE_ATTRIBUTES (#1864)
+- mcp: support portable .mcp.json, type:http, env-prefixed refs, and registry schemas (#1865)
+- providers: align OpenAI shape, Ollama capabilities, cache affinity, and tiered costs (#1863)
+- digest: project ATIF tool_definitions, subagent FinalMetrics, and proposal metadata (#1857)
+
+Fixes:
+
+- providers: skip /v1/models probe when custom CONTEXT_WINDOW is set (#1856)
+- parser: promote non-file scheme URIs in exec cwd to script (#1862)
+- session: inherit child proposal_policy, add /share --format, fast-path CLI (#1858)
+- parser: route exec cwd to ExecStatement.cwd and close model RENO gaps (#1862)
+- parser: elide vacuous mcp({}) stubs and promote omitted tool on verb servers (#1861)
+- core: skip initialization rows on multi-turn log curation sweeps (#1860)
+- execs: settle orphaned-pipe subprocesses and strip non-HTTP kill remote (#1859)
+- providers: drop BYO think:true, replay reasoning_content, and fix /v1/models (#1856)
+- schedule: support Vixie @ cron macros and POSIX DOM union DOW semantics (#1867)
+- client-kit: align CommandUsage templates and support --posture aliases (#1853)
+- config: classify PLURNK_PROVIDERS_HOSTS and PLURNK_PROVIDERS_HOSTS\_* as host-only (#1852)
+
+Documentation:
+
+- release: codify v14 LTS major restraint and retirement ledger (#1855)
+
 ## 14.10.0 — 2026-12-30
 
 Features:
