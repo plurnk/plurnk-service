@@ -136,11 +136,33 @@ export const httpOutboundGate = new OutboundConcurrencyGate();
 
 export type CacheVariant = "default" | "bypass";
 
+const INVARIANT_OUTBOUND_VARY_HEADERS: ReadonlySet<string> = new Set([
+    "accept",
+    "accept-encoding",
+    "user-agent",
+]);
+
+const isDefaultInvariantVary = (
+    responseHeaders: ReadonlyArray<readonly [string, string]>,
+): boolean => {
+    for (const [name, value] of responseHeaders) {
+        if (name.toLowerCase() !== "vary") continue;
+        const tokens = value
+            .split(",")
+            .map((token) => token.trim().toLowerCase())
+            .filter((token) => token.length > 0);
+        if (tokens.length === 0) return false;
+        if (!tokens.every((token) => INVARIANT_OUTBOUND_VARY_HEADERS.has(token))) {
+            return false;
+        }
+    }
+    return true;
+};
+
 export const classifyCacheVariant = (
     requestHeaders: ReadonlyArray<readonly [string, string]>,
     responseHeaders: ReadonlyArray<readonly [string, string]>,
-): CacheVariant => requestHeaders.length === 0
-    && !responseHeaders.some(([name]) => name.toLowerCase() === "vary")
+): CacheVariant => requestHeaders.length === 0 && isDefaultInvariantVary(responseHeaders)
     ? "default"
     : "bypass";
 
