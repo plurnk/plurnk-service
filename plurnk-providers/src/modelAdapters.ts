@@ -1151,7 +1151,7 @@ const modelFromAdapter = (
             const key = keyNames.length === 0 ? undefined : requireApiKey(provider, env, catalog);
             return {
                 compatible: {
-                    url: `${url}/chat/completions`,
+                    url: lookupProvider(provider) === null ? normalizeCompatibleChatUrl(url) : `${url}/chat/completions`,
                     headers: key === undefined
                         ? {}
                         : { Authorization: `Bearer ${key}` },

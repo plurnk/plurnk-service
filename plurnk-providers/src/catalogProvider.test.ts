@@ -2659,13 +2659,29 @@ test("{§model-fact-resolution} PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS tightens cata
     assert.equal(staticUncataloged?.maxOutputTokens, 131_072);
     assert.equal(staticUncataloged?.outputBudget, 131_072);
 
-    // Custom openai-compatible providers defer to compatibleProviderFromEnv even when CONTEXT_WINDOW is set (#1856).
-    assert.equal(catalogProviderFromEnv("hlb", {
+    // Custom openai-compatible providers with explicit CONTEXT_WINDOW construct synchronously without probing /v1/models,
+    // while routes without CONTEXT_WINDOW (or with LLAMA_SERVER=1) defer to compatibleProviderFromEnv (#1856).
+    const staticCustomCompat = catalogProviderFromEnv("hlb", {
         ...env,
         PLURNK_PROVIDERS_PROVIDER_HLB_ADAPTER: "openai-compatible",
         PLURNK_PROVIDERS_PROVIDER_HLB_BASE_URL: "http://127.0.0.1:8787",
         PLURNK_PROVIDERS_CONTEXT_WINDOW: "1048576",
         PLURNK_PROVIDERS_MAX_OUTPUT_TOKENS: "131072",
+    }, "zai-org/GLM-5.3-Flash:zai-org");
+    assert.equal(staticCustomCompat?.contextWindow, 1_048_576);
+    assert.equal(staticCustomCompat?.maxOutputTokens, 131_072);
+    assert.equal(staticCustomCompat?.outputBudget, 131_072);
+    assert.equal(catalogProviderFromEnv("hlb", {
+        ...env,
+        PLURNK_PROVIDERS_PROVIDER_HLB_ADAPTER: "openai-compatible",
+        PLURNK_PROVIDERS_PROVIDER_HLB_BASE_URL: "http://127.0.0.1:8787",
+    }, "zai-org/GLM-5.3-Flash:zai-org"), null);
+    assert.equal(catalogProviderFromEnv("hlb", {
+        ...env,
+        PLURNK_PROVIDERS_PROVIDER_HLB_ADAPTER: "openai-compatible",
+        PLURNK_PROVIDERS_PROVIDER_HLB_BASE_URL: "http://127.0.0.1:8787",
+        PLURNK_PROVIDERS_PROVIDER_HLB_LLAMA_SERVER: "1",
+        PLURNK_PROVIDERS_CONTEXT_WINDOW: "1048576",
     }, "zai-org/GLM-5.3-Flash:zai-org"), null);
 });
 
