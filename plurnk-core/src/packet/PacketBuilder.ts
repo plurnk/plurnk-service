@@ -33,7 +33,7 @@ import { chatMessageText, type ChatMessage, type Provider, type ProviderRequestC
 import BudgetReadout from "./BudgetReadout.ts";
 import SessionPressureReadout from "./SessionPressureReadout.ts";
 import StorageReadout from "./StorageReadout.ts";
-import TokenCalibration from "./TokenCalibration.ts";
+import TokenCalibration, { type CalibrationSample } from "./TokenCalibration.ts";
 import ToolResources from "../teaching/ToolResources.ts";
 import OperationHistory, { type EmissionProgram } from "./OperationHistory.ts";
 
@@ -59,12 +59,12 @@ export interface CurationOverflow {
 export default class PacketBuilder {
     #db: Db;
     // {§tokenomics} — admission and client gauges consume the curatable room, whole-packet allowance,
-    // non-curatable floor, and calibration offset captured before this request can change model evidence.
+    // non-curatable floor, and calibration sample captured before this request can change model evidence.
     readonly #allowances = new WeakMap<readonly StoredPacketSection[], {
         readonly curationBudget: number | null;
         readonly wholeBudget: number | null;
         readonly floorWeight: number;
-        readonly offset: number;
+        readonly calibration: CalibrationSample | undefined;
     }>();
     readonly #streamObservations = new WeakMap<readonly StoredPacketSection[], readonly { publication_id: number; bytes: number }[]>();
     readonly #noticeCursors = new WeakMap<readonly StoredPacketSection[], { readonly loopId: number; readonly maxLogId: number }>();
@@ -208,7 +208,7 @@ export default class PacketBuilder {
         readonly curationBudget: number | null;
         readonly wholeBudget: number | null;
         readonly floorWeight: number;
-        readonly offset: number;
+        readonly calibration: CalibrationSample | undefined;
     } {
         const allowance = this.#allowances.get(packet.sections);
         if (allowance === undefined) throw new Error("the packet was not built by this PacketBuilder");
@@ -277,8 +277,8 @@ export default class PacketBuilder {
         // {§tokenomics} — calibrated whole-packet allowance; curatable room subtracts the non-curatable floor
         // after section transforms establish the packet shape.
         const inputCapacity = provider.inputCapacity;
-        const offset = inputCapacity === null ? 0 : await TokenCalibration.forLoop(this.#db, provider.model, loopId);
-        const wholeBudget = TokenCalibration.capacity(inputCapacity, offset);
+        const calibration = inputCapacity === null ? undefined : await TokenCalibration.forLoop(this.#db, provider.model, loopId);
+        const wholeBudget = TokenCalibration.capacity(inputCapacity, calibration);
         const initialBudgetDraft = BudgetReadout.draft(wholeBudget);
         // The canonical default order, trust boundary, and cache-locality bias are
         // specified at {§packet-assembly}. Budget placeholders resolve only
@@ -627,7 +627,7 @@ export default class PacketBuilder {
             attachments,
             ...(retainedReplayEntries.length > 0 ? { assistantReplay: Object.fromEntries(retainedReplayEntries) } : {}),
         };
-        this.#allowances.set(packet.sections, { curationBudget, wholeBudget, floorWeight, offset });
+        this.#allowances.set(packet.sections, { curationBudget, wholeBudget, floorWeight, calibration });
         this.#streamObservations.set(packet.sections, openChannels);
         this.#noticeCursors.set(packet.sections, { loopId, maxLogId });
         this.#finalTurnNotices.set(packet.sections, finalTurnNotice);
@@ -745,12 +745,12 @@ export default class PacketBuilder {
         return this.curationOverflow(packet);
     }
 
-    // {§tokenomics} — the estimate: the packet's weight through its own calibration offset against
+    // {§tokenomics} — the estimate: the packet's weight through its own calibration sample against
     // the provider's input wall; null without a wall or a budget: an unknown window has no wall.
     windowOverflow(packet: RequestPacket, provider: { readonly inputWall: number | null }): WindowOverflow | null {
-        const { wholeBudget, offset } = this.#allowanceOf(packet);
+        const { wholeBudget, calibration } = this.#allowanceOf(packet);
         if (wholeBudget === null || provider.inputWall === null) return null;
-        const tokens = TokenCalibration.estimatedTokens(packet.weight, offset);
+        const tokens = TokenCalibration.estimatedTokens(packet.weight, calibration);
         if (tokens <= provider.inputWall) return null;
         return { tokens, budget: wholeBudget, wall: provider.inputWall, excess: tokens - provider.inputWall };
     }

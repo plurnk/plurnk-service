@@ -207,8 +207,8 @@ test("{§tokenomics} the loop's latest reported prompt count updates its ceiling
         assert.equal(ceilings[0] + floors[0], provider.inputCapacity, "before any response the curatable room plus floor equals inputCapacity");
         assert.deepEqual(
             ceilings.slice(1).map((c, index) => c + floors[index + 1]),
-            weights.slice(0, -1).map((w) => provider.inputCapacity! + w - reported),
-            "each settled response updates the additive offset for the next packet of the loop",
+            weights.slice(0, -1).map((w) => TokenCalibration.capacity(provider.inputCapacity, { weight: w, reported })!),
+            "each settled response updates the calibrated ratio for the next packet of the loop",
         );
         assert.notEqual(new Set(weights.slice(1)).size, 1, "later packets weigh differently");
     } finally { await db.close(); }
@@ -805,18 +805,18 @@ const fixture = async () => {
 };
 const exact = (provider: CountingMock, request: readonly ChatMessage[]) => provider.countPromptTokens(request).then(({ tokens }) => tokens);
 
-test("{§tokenomics}: calibrated on prose, unmeasured dense code is budgeted 1:1 above the prior offset; under the wall and over budget, the complete packet and its emission history go whole with the over-budget notice", async () => {
+test("{§tokenomics}: calibrated on prose, denser code can exceed the calibrated budget while staying under the wall; the complete packet and its emission history go whole with the over-budget notice", async () => {
     const { db, workspaceId, sessionId, loopId, engine, probe } = await fixture();
     try {
         const roomy = providerAt(ROOMY, [note(PROSE), note(PROSE), note(PROSE), note(CODE)]);
         for (let turn = 0; turn < 4; turn++) await engine.runTurn({ workspaceId, sessionId, loopId, messages, provider: roomy });
-        const offset = await TokenCalibration.forLoop(db, "mock", loopId);
-        assert.ok(offset > 0, "prose turns measured below their character weight");
+        const sample = await TokenCalibration.forLoop(db, "mock", loopId);
+        assert.ok(sample !== undefined && sample.weight > sample.reported, "prose turns measured below their character weight");
 
         const full = await probe(roomy);
-        const estimate = TokenCalibration.estimatedTokens(full.weight, offset);
+        const estimate = TokenCalibration.estimatedTokens(full.weight, sample);
         const exactTokens = await exact(roomy, PacketWire.packetToWireMessages(full));
-        const wall = exactTokens + 350;
+        const wall = Math.max(estimate, exactTokens) + 350;
 
         const tight = providerAt({ capacity: Math.floor(estimate / 2), wall }, [note("Continuing the review.")]);
         const result = await engine.runTurn({ workspaceId, sessionId, loopId, messages, provider: tight });
@@ -856,7 +856,8 @@ test("{§tokenomics}: a request the provider refuses by exact count ends the loo
         // so the exact count exceeds the wall even when the calibrated estimate sits below it.
         const roomy = providerAt(ROOMY, [note("Reading the evidence.")]);
         await engine.runTurn({ workspaceId, sessionId, loopId, messages, provider: roomy });
-        assert.ok(await TokenCalibration.forLoop(db, "mock", loopId) > 0);
+        const sample = await TokenCalibration.forLoop(db, "mock", loopId);
+        assert.ok(sample !== undefined && sample.weight > sample.reported);
         const wall = (await probe(roomy)).weight;
         const tight = providerAt({ capacity: wall, wall }, [note("Continuing the review.")], 1);
         const result = await engine.runTurn({ workspaceId, sessionId, loopId, messages, provider: tight });
@@ -1182,10 +1183,11 @@ test("{§log-wire-format} non-unit calibration preserves one ruler for READ, FIN
     await prepareLog(f);
     const uncalibrated = await f.build();
     await recordSamples(f);
-    const offset = await TokenCalibration.forLoop(f.db, "mock", f.loopId);
-    assert.ok(offset > 0);
+    const sample = await TokenCalibration.forLoop(f.db, "mock", f.loopId);
+    assert.ok(sample !== undefined && sample.weight > sample.reported);
     const uncalibratedFloor = uncalibrated.weight - uncalibrated.curationWeight!;
-    const provider = providerAt(Math.max(1, uncalibratedFloor + Math.floor(uncalibrated.curationWeight! / 0.85) - offset));
+    const targetWholeBudget = uncalibratedFloor + Math.floor(uncalibrated.curationWeight! / 0.85);
+    const provider = providerAt(Math.max(1, TokenCalibration.estimatedTokens(targetWholeBudget, sample)));
     const packet = await f.build(provider);
     const state = budgetOf(packet);
     const rows = logEntries(packet);
@@ -1194,7 +1196,7 @@ test("{§log-wire-format} non-unit calibration preserves one ruler for READ, FIN
     assert.equal(state.tokens, packet.curationWeight, "the total retains the measured curatable ruler");
     // {§packet-assembly}: each complete message is measured once.
     assert.equal(packet.weight, PacketWire.packetToWireMessages(packet).reduce((sum, message) => sum + contentWeight(message.content), 0));
-    assert.equal(state.budget + (packet.weight - packet.curationWeight!), TokenCalibration.capacity(provider.inputCapacity, offset));
+    assert.equal(state.budget + (packet.weight - packet.curationWeight!), TokenCalibration.capacity(provider.inputCapacity, sample));
     assert.deepEqual(rows, logEntries(uncalibrated), "neither receipt nor FIND item costs are rewritten by calibration");
     const find = rows.find(({ logPath: path }) => path === "log:///1/1/3/find")!;
     assert.ok(Number(find.itemsTokenTotal) > 0, "the FIND witness has real resource accounting");
@@ -1233,21 +1235,21 @@ test("{§tokenomics} new shared-model samples cannot resize the cached log or th
     assert.equal((await f.db.test_get_packet.get<{ packet: string }>({ id: turn.turnId }))!.packet, persisted, "calibration never rewrites request history");
 });
 
-test("{§tokenomics} a loop's latest sample updates its offset; zero counts and other models leave it", async (t) => {
+test("{§tokenomics} a loop's latest sample updates its ratio; zero counts and other models leave it", async (t) => {
     const f = await fixture(t);
     const { loopId, recorded } = await recordSamples(f, [100, 200, 300, 400, 500, 600, 700]);
-    const offset = StoredPacket.parse(recorded.at(-1)!.packet)!.weight - 700;
-    assert.equal(await TokenCalibration.forLoop(f.db, "mock", loopId), offset, "the loop's latest response sets its offset");
-    assert.equal(await TokenCalibration.forLoop(f.db, "mock", f.loopId), offset, "a loop without its own sample takes the model's latest offset");
+    const sample = { weight: StoredPacket.parse(recorded.at(-1)!.packet)!.weight, reported: 700 };
+    assert.deepEqual(await TokenCalibration.forLoop(f.db, "mock", loopId), sample, "the loop's latest response sets its sample");
+    assert.deepEqual(await TokenCalibration.forLoop(f.db, "mock", f.loopId), sample, "a loop without its own sample takes the model's latest sample");
     await recordSamples(f, [0, 0, 0]);
     await recordSamples(f, [10_000, 10_000, 10_000], "other-model");
-    assert.equal(await TokenCalibration.forLoop(f.db, "mock", f.loopId), offset, "zero counts and other models fix nothing for this model");
+    assert.deepEqual(await TokenCalibration.forLoop(f.db, "mock", f.loopId), sample, "zero counts and other models fix nothing for this model");
     const seeded = await f.build();
-    assert.equal(budgetOf(seeded).budget + (seeded.weight - seeded.curationWeight!), TokenCalibration.capacity(100_000, offset), "a different session consumes the same model evidence");
+    assert.equal(budgetOf(seeded).budget + (seeded.weight - seeded.curationWeight!), TokenCalibration.capacity(100_000, sample), "a different session consumes the same model evidence");
     const later = await recordSamples(f, [50, 900]);
-    const latestLater = StoredPacket.parse(later.recorded.at(-1)!.packet)!.weight - 900;
-    assert.equal(await TokenCalibration.forLoop(f.db, "mock", f.loopId), latestLater, "the latest model offset seeds a loop that has none");
-    assert.equal(await TokenCalibration.forLoop(f.db, "mock", loopId), offset, "a loop with its own sample keeps its own latest offset");
+    const latestLater = { weight: StoredPacket.parse(later.recorded.at(-1)!.packet)!.weight, reported: 900 };
+    assert.deepEqual(await TokenCalibration.forLoop(f.db, "mock", f.loopId), latestLater, "the latest model sample seeds a loop that has none");
+    assert.deepEqual(await TokenCalibration.forLoop(f.db, "mock", loopId), sample, "a loop with its own sample keeps its own latest sample");
 });
 
 test("{§tokenomics} overflow and attribution copies use the allowance captured at packet build", async (t) => {
@@ -1272,15 +1274,15 @@ test("{§tokenomics} overflow and attribution copies use the allowance captured 
 test("{§tokenomics} the response cannot retroactively change its own packet allowance or physical usage", async (t) => {
     const f = await fixture(t);
     const { recorded } = await recordSamples(f);
-    const priorOffset = await TokenCalibration.forLoop(f.db, "mock", f.loopId);
+    const priorSample = await TokenCalibration.forLoop(f.db, "mock", f.loopId);
     const provider = providerAt(50_000, [response(17_000)]);
     const result = await f.engine.runTurn({ ...f, provider, messages });
     const raw = (await f.db.test_get_packet.get<{ packet: string }>({ id: result.turnId }))!.packet;
     const packet = StoredPacket.parse(raw)!;
     const state = budgetOf(packet);
     const usage = await f.engine.loopUsage(f.loopId);
-    assert.notEqual(await TokenCalibration.forLoop(f.db, "mock", f.loopId), priorOffset, "the loop's response updates the offset for its subsequent packets");
-    assert.equal(state.budget + (packet.weight - packet.curationWeight!), TokenCalibration.capacity(provider.inputCapacity, priorOffset));
+    assert.notDeepEqual(await TokenCalibration.forLoop(f.db, "mock", f.loopId), priorSample, "the loop's response updates the sample for its subsequent packets");
+    assert.equal(state.budget + (packet.weight - packet.curationWeight!), TokenCalibration.capacity(provider.inputCapacity, priorSample));
     assert.equal(usage.curationBudget, state.budget);
     assert.equal(usage.curationWeight, state.tokens);
     assert.equal(usage.curationWeight, packet.curationWeight);
@@ -1297,7 +1299,7 @@ test("{§tokenomics} failed and rejected provider attempts retain their captured
         await t.test(scenario, async (t) => {
             const f = await fixture(t);
             await recordSamples(f);
-            const offset = await TokenCalibration.forLoop(f.db, "mock", f.loopId);
+            const sample = await TokenCalibration.forLoop(f.db, "mock", f.loopId);
             const rejected: MockResponse = {
                 assistant: { content: "### log:///1/1/1/read\nfake", reasoning: null },
                 usage: { inputTokens: 17_000, totalTokens: 17_000 },
@@ -1325,7 +1327,7 @@ test("{§tokenomics} failed and rejected provider attempts retain their captured
             assert.equal("assistant" in packet, false, "no failed or rejected request invents an accepted assistant response");
             assert.equal(usage.curationWeight, packet.curationWeight);
             assert.equal(budgetOf(packet).tokens, packet.curationWeight);
-            assert.equal(usage.curationBudget! + (packet.weight - packet.curationWeight!), TokenCalibration.capacity(provider.inputCapacity, offset));
+            assert.equal(usage.curationBudget! + (packet.weight - packet.curationWeight!), TokenCalibration.capacity(provider.inputCapacity, sample));
             assert.equal(usage.curationBudget, budgetOf(packet).budget);
         });
     }
@@ -1412,7 +1414,7 @@ test("{§tokenomics} a loop's budget follows its latest response either way, una
             assert.equal(budgetOf(initial).budget, 20_000 - initial.weight, "with no sample, curatable room is capacity minus floor");
             const turn = await f.engine.runTurn({ ...f, provider, messages });
             const weight = StoredPacket.parse((await f.db.test_get_packet.get<{ packet: string }>({ id: turn.turnId }))!.packet)!.weight;
-            const calibrated = TokenCalibration.capacity(20_000, weight - count)!;
+            const calibrated = TokenCalibration.capacity(20_000, { weight, reported: count })!;
             assert.equal(calibrated > 20_000, direction === "enlarges", `the response ${direction} the room`);
             const after = await f.build(provider);
             assert.equal(budgetOf(after).budget + (after.weight - after.curationWeight!), calibrated);

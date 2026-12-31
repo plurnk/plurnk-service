@@ -379,7 +379,7 @@ test("{§digest-forensic-fidelity}: the session summary measures the room the mo
         [2, packetAt(95_714, 91_987)],
         [3, packetAt(91_030, 86_987, 86_030)],
         [4, packetAt(95_714, 86_987, 90_714)],
-        [5, packetAt(48_000, 1_001_040)],
+        [5, packetAt(48_000, 1_572_864)],
     ]);
     const largeCapacity = assessRequestCapacity({
         contextWindow: 1_048_576, maxInputTokens: null, maxOutputTokens: null,
@@ -445,9 +445,9 @@ test("{§digest-forensic-fidelity}: the session summary measures the room the mo
     });
 
     const markdown = await readFile(join(digestDir, "digest.md"), "utf8");
-    const roomMatches = markdown.match(/^Room: {7}budget up to 124% of capacity · wall estimate -19\.8% to -17\.0% of the count {2}⚠ 1 over the wall the estimate admitted$/gmu);
+    const roomMatches = markdown.match(/^Room: {7}budget up to 124% of capacity · wall estimate -19\.4% to -18\.6% of the count {2}⚠ 1 over the wall the estimate admitted$/gmu);
     assert.equal(roomMatches?.length, 2, "both pre-021 and floor-subtracted packets reconstruct identical whole-packet Room accounting");
-    assert.match(markdown, /^Room: {7}budget up to 64% of capacity · wall estimate \+0\.0% to \+0\.0% of the count$/mu, "1M-window additive offset (+18,000) reconstructs exact +0.0% wall estimate (#1876)");
+    assert.match(markdown, /^Room: {7}budget up to 100% of capacity · wall estimate \+0\.0% to \+0\.0% of the count$/mu, "1M-window proportional ratio (1.6x) unlocks 100% capacity and reconstructs exact +0.0% wall estimate (#1877)");
     assert.match(markdown, /^Room: {7}\(no measured requests\)$/mu, "a session without measured requests says so");
 });
 
