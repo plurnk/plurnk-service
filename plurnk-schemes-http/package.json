@@ -74,6 +74,6 @@
     "dependencies": {
         "@plurnk/plurnk-contracts": "^14.10.0",
         "@plurnk/plurnk-meta": "^14.10.0",
-        "eventsource-parser": "^4.1.4"
+        "eventsource-parser": "^4.1.5"
     }
 }

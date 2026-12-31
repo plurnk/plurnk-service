@@ -70,10 +70,10 @@
         "prepack": "npm run build"
     },
     "dependencies": {
-        "@cfworker/json-schema": "^4.2.0",
+        "@cfworker/json-schema": "^4.5.0",
         "jsonc-parser": "^3.3.1"
     },
     "devDependencies": {
-        "json-schema-to-typescript": "^18.2.0"
+        "json-schema-to-typescript": "^18.3.0"
     }
 }
