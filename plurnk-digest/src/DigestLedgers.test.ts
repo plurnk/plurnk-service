@@ -379,7 +379,13 @@ test("{§digest-forensic-fidelity}: the session summary measures the room the mo
         [2, packetAt(95_714, 91_987)],
         [3, packetAt(91_030, 86_987, 86_030)],
         [4, packetAt(95_714, 86_987, 90_714)],
+        [5, packetAt(48_000, 1_001_040)],
     ]);
+    const largeCapacity = assessRequestCapacity({
+        contextWindow: 1_048_576, maxInputTokens: null, maxOutputTokens: null,
+        outputBudget: 65_536, outputFloor: 8_192, reasoningBudget: null,
+        measurement: { kind: "exact", tokens: 30_000, source: "provider-usage" },
+    });
     const accounting: ProviderRequestAccounting = {
         provider: "provider:fixture", model: "qwen", outcome: "response",
         usage: { inputTokens: 75_448, outputTokens: 1, totalTokens: 75_449 },
@@ -395,45 +401,53 @@ test("{§digest-forensic-fidelity}: the session summary measures the room the mo
                 { id: 1, workspace_id: 1, name: "bench", provider_identity: "mock-1", owner: "_plurnk" },
                 { id: 2, workspace_id: 1, name: "quiet", provider_identity: "mock-2", owner: "_plurnk" },
                 { id: 3, workspace_id: 1, name: "floor-subtracted", provider_identity: "mock-3", owner: "_plurnk" },
+                { id: 4, workspace_id: 1, name: "large-window-calibrated", provider_identity: "mock-4", owner: "_plurnk" },
             ],
             loops: [
                 { id: 1, session_id: 1, sequence: 1, status: 200, prompt: "go", terminated_by: "model", terminal_result: null, claimed_at: null, terminated_at: null },
                 { id: 2, session_id: 2, sequence: 1, status: 200, prompt: "go", terminated_by: "model", terminal_result: null, claimed_at: null, terminated_at: null },
                 { id: 3, session_id: 3, sequence: 1, status: 200, prompt: "go", terminated_by: "model", terminal_result: null, claimed_at: null, terminated_at: null },
+                { id: 4, session_id: 4, sequence: 1, status: 200, prompt: "go", terminated_by: "model", terminal_result: null, claimed_at: null, terminated_at: null },
             ],
             turns: [
                 { id: 1, loop_id: 1, sequence: 20, producer: "model", kind: "inference", status: 102, timestamp: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", has_packet: 1, has_reasoning: 0, finish_reason: "stop", model: "qwen", meta: "{}", program: "ok", packetEchoes: 0 },
                 { id: 2, loop_id: 1, sequence: 21, producer: "model", kind: "inference", status: 413, timestamp: "2026-10-12T00:00:02Z", completed_at: "2026-10-12T00:00:03Z", has_packet: 1, has_reasoning: 0, finish_reason: null, model: "qwen", meta: "{}", program: "ok", packetEchoes: 0 },
                 { id: 3, loop_id: 3, sequence: 20, producer: "model", kind: "inference", status: 102, timestamp: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", has_packet: 1, has_reasoning: 0, finish_reason: "stop", model: "qwen", meta: "{}", program: "ok", packetEchoes: 0 },
                 { id: 4, loop_id: 3, sequence: 21, producer: "model", kind: "inference", status: 413, timestamp: "2026-10-12T00:00:02Z", completed_at: "2026-10-12T00:00:03Z", has_packet: 1, has_reasoning: 0, finish_reason: null, model: "qwen", meta: "{}", program: "ok", packetEchoes: 0 },
+                { id: 5, loop_id: 4, sequence: 2, producer: "model", kind: "inference", status: 102, timestamp: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", has_packet: 1, has_reasoning: 0, finish_reason: "stop", model: "deepseek", meta: "{}", program: "ok", packetEchoes: 0 },
             ],
             modelCalls: [
                 { id: 1, workspace_id: 1, turn_id: 1, sequence: 1, kind: "emission", state: "response", failure: null, capacity: JSON.stringify(capacityOf(75_448)), attributions: "[]", finish_reason: "stop", model: "qwen", request_model: "qwen", response_model: "qwen", timestamp: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", turn_attempt_id: 1, accepted: 1, parse_errors: "[]", log_entry_id: null },
                 { id: 2, workspace_id: 1, turn_id: 2, sequence: 1, kind: "emission", state: "error", failure: JSON.stringify({ providerKind: "capacity_exceeded", providerStatus: 413 }), capacity: JSON.stringify(capacityOf(78_492)), attributions: "[]", finish_reason: null, model: "qwen", request_model: "qwen", response_model: null, timestamp: "2026-10-12T00:00:02Z", completed_at: "2026-10-12T00:00:03Z", turn_attempt_id: 2, accepted: null, parse_errors: "[]", log_entry_id: null },
                 { id: 3, workspace_id: 1, turn_id: 3, sequence: 1, kind: "emission", state: "response", failure: null, capacity: JSON.stringify(capacityOf(75_448)), attributions: "[]", finish_reason: "stop", model: "qwen", request_model: "qwen", response_model: "qwen", timestamp: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", turn_attempt_id: 3, accepted: 1, parse_errors: "[]", log_entry_id: null },
                 { id: 4, workspace_id: 1, turn_id: 4, sequence: 1, kind: "emission", state: "error", failure: JSON.stringify({ providerKind: "capacity_exceeded", providerStatus: 413 }), capacity: JSON.stringify(capacityOf(78_492)), attributions: "[]", finish_reason: null, model: "qwen", request_model: "qwen", response_model: null, timestamp: "2026-10-12T00:00:02Z", completed_at: "2026-10-12T00:00:03Z", turn_attempt_id: 4, accepted: null, parse_errors: "[]", log_entry_id: null },
+                { id: 5, workspace_id: 1, turn_id: 5, sequence: 1, kind: "emission", state: "response", failure: null, capacity: JSON.stringify(largeCapacity), attributions: "[]", finish_reason: "stop", model: "deepseek", request_model: "deepseek", response_model: "deepseek", timestamp: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", turn_attempt_id: 5, accepted: 1, parse_errors: "[]", log_entry_id: null },
             ],
             turnAttempts: [
                 { id: 1, model_call_id: 1, turn_id: 1, sequence: 1, kind: "emission", state: "response", accepted: 1, failure: null, parse_errors: "[]", attributions: "[]", finish_reason: "stop", model: "qwen", timestamp: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", request_model: "qwen", response_model: "qwen" },
                 { id: 2, model_call_id: 2, turn_id: 2, sequence: 1, kind: "emission", state: "error", accepted: null, failure: JSON.stringify({ providerKind: "capacity_exceeded", providerStatus: 413 }), parse_errors: "[]", attributions: "[]", finish_reason: null, model: "qwen", timestamp: "2026-10-12T00:00:02Z", completed_at: "2026-10-12T00:00:03Z", request_model: "qwen", response_model: null },
                 { id: 3, model_call_id: 3, turn_id: 3, sequence: 1, kind: "emission", state: "response", accepted: 1, failure: null, parse_errors: "[]", attributions: "[]", finish_reason: "stop", model: "qwen", timestamp: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", request_model: "qwen", response_model: "qwen" },
                 { id: 4, model_call_id: 4, turn_id: 4, sequence: 1, kind: "emission", state: "error", accepted: null, failure: JSON.stringify({ providerKind: "capacity_exceeded", providerStatus: 413 }), parse_errors: "[]", attributions: "[]", finish_reason: null, model: "qwen", timestamp: "2026-10-12T00:00:02Z", completed_at: "2026-10-12T00:00:03Z", request_model: "qwen", response_model: null },
+                { id: 5, model_call_id: 5, turn_id: 5, sequence: 1, kind: "emission", state: "response", accepted: 1, failure: null, parse_errors: "[]", attributions: "[]", finish_reason: "stop", model: "deepseek", timestamp: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", request_model: "deepseek", response_model: "deepseek" },
             ],
             providerRequests: [
                 { id: 1, inference_call_id: 1, turn_attempt_id: 1, kind: "emission", turn_id: 1, loop_id: 1, session_id: 1, workspace_id: 1, sequence: 1, provider: "provider:fixture", model: "qwen", state: "settled", outcome: "response", status: 200, usage_input: 75_448, usage_output: 1, usage_total: 75_449, usage_input_no_cache: null, usage_input_cache_read: null, usage_input_cache_write: null, usage_output_text: 1, usage_output_reasoning: 0, cost_kind: "unknown", cost_amount: null, cost_currency: null, cost_usd_equivalent: null, cost_source: null, cost_reason: "fixture", started_at: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", accounting },
                 { id: 2, inference_call_id: 3, turn_attempt_id: 3, kind: "emission", turn_id: 3, loop_id: 3, session_id: 3, workspace_id: 1, sequence: 1, provider: "provider:fixture", model: "qwen", state: "settled", outcome: "response", status: 200, usage_input: 75_448, usage_output: 1, usage_total: 75_449, usage_input_no_cache: null, usage_input_cache_read: null, usage_input_cache_write: null, usage_output_text: 1, usage_output_reasoning: 0, cost_kind: "unknown", cost_amount: null, cost_currency: null, cost_usd_equivalent: null, cost_source: null, cost_reason: "fixture", started_at: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", accounting },
+                { id: 3, inference_call_id: 5, turn_attempt_id: 5, kind: "emission", turn_id: 5, loop_id: 4, session_id: 4, workspace_id: 1, sequence: 1, provider: "provider:fixture", model: "deepseek", state: "settled", outcome: "response", status: 200, usage_input: 30_000, usage_output: 1, usage_total: 30_001, usage_input_no_cache: null, usage_input_cache_read: null, usage_input_cache_write: null, usage_output_text: 1, usage_output_reasoning: 0, cost_kind: "unknown", cost_amount: null, cost_currency: null, cost_usd_equivalent: null, cost_source: null, cost_reason: "fixture", started_at: "2026-10-12T00:00:00Z", completed_at: "2026-10-12T00:00:01Z", accounting },
             ],
             sessionRollupRows: [
                 { session_id: 1, loops: 1, turns: 2, last_status: 413 },
                 { session_id: 2, loops: 1, turns: 0, last_status: null },
                 { session_id: 3, loops: 1, turns: 2, last_status: 413 },
+                { session_id: 4, loops: 1, turns: 1, last_status: 200 },
             ],
         }, packets),
     });
 
     const markdown = await readFile(join(digestDir, "digest.md"), "utf8");
-    const roomMatches = markdown.match(/^Room: {7}budget up to 124% of capacity · wall estimate -19\.4% to -18\.6% of the count {2}⚠ 1 over the wall the estimate admitted$/gmu);
+    const roomMatches = markdown.match(/^Room: {7}budget up to 124% of capacity · wall estimate -19\.8% to -17\.0% of the count {2}⚠ 1 over the wall the estimate admitted$/gmu);
     assert.equal(roomMatches?.length, 2, "both pre-021 and floor-subtracted packets reconstruct identical whole-packet Room accounting");
+    assert.match(markdown, /^Room: {7}budget up to 64% of capacity · wall estimate \+0\.0% to \+0\.0% of the count$/mu, "1M-window additive offset (+18,000) reconstructs exact +0.0% wall estimate (#1876)");
     assert.match(markdown, /^Room: {7}\(no measured requests\)$/mu, "a session without measured requests says so");
 });
 
