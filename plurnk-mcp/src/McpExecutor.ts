@@ -175,7 +175,7 @@ export const runtimeDetails = (name: string, catalog: ServerCatalog | undefined)
     }
     const parts: string[] = [];
     if (surfaces.length > 0) {
-        parts.push(`Server catalog: \`${name}:///\` (${surfaces.join(", ")}).`);
+        parts.push(`Server catalog (via \`plurnk\` \`read\`/\`find\`, including tool \`${name}:///resources/\` links): \`${name}:///\` (${surfaces.join(", ")}).`);
     }
     if (catalog.instructions !== undefined && catalog.instructions.trim() !== "") {
         parts.push(catalog.instructions.trim());

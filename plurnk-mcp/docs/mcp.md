@@ -1,6 +1,6 @@
 # mcp
 
-An enabled MCP server is callable under its `server` name and exposes its catalog at `mcp:///<server>.md` (tool index), `mcp:///<server>/<tool>.json` (per-tool schema), `mcp:///<server>.json` (`{"tools":[...]}`), and its server definition at `mcp:///servers/<server>`. Inspect a single tool definition from `mcp:///<server>.json` via `read` with JSONPath (for example `{"path": "mcp:///files.json", "pattern": "$.tools[?(@.name==\"list_directory\")]"}`).
+An enabled MCP server is callable under its `server` name and exposes its catalog at `mcp:///<server>.md` (tool index), `mcp:///<server>/<tool>.json` (per-tool schema), `mcp:///<server>.json` (`{"tools":[...]}`), its server definition at `mcp:///servers/<server>`, and its resources, prompts, skills, and returned `<server>:///resources/` tool links at `<server>:///` via `plurnk` `read` and `find`. Inspect a single tool definition from `mcp:///<server>.json` via `read` with JSONPath (for example `{"path": "mcp:///files.json", "pattern": "$.tools[?(@.name==\"list_directory\")]"}`).
 
 ## discover, then add
 

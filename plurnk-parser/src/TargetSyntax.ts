@@ -88,13 +88,15 @@ const queryFrom = (url: URL): string | null => {
 export const parsePath = (raw: string, pos: Position = { line: 0, column: 0 }): ParsedPath | null => {
     if (raw.length === 0) return null;
     const rawUnescaped = PathSyntax.unescapeTarget(raw);
-    const bracedUriMatch = /^\{([^{}]+)\}$/u.exec(rawUnescaped.trim());
+    const autolinkMatch = /^<([a-z][a-z0-9+._-]*:\/\/[^\s<>]+)>(?:\s+—\s+[^\r\n]+)?$/iu.exec(rawUnescaped.trim());
+    const unwrappedRaw = autolinkMatch !== null ? (autolinkMatch[1] ?? rawUnescaped) : rawUnescaped;
+    const bracedUriMatch = /^\{([^{}]+)\}$/u.exec(unwrappedRaw.trim());
     const unescaped = (() => {
-        if (bracedUriMatch === null) return rawUnescaped;
+        if (bracedUriMatch === null) return unwrappedRaw;
         const innerMembers = splitTopLevel(bracedUriMatch[1] ?? "");
         return innerMembers.length >= 2 && innerMembers.every((member) => EXPLICIT_URI.test(member))
             ? innerMembers.join(",")
-            : rawUnescaped;
+            : unwrappedRaw;
     })();
     const normalizedScheme = /^(workspace|mcp|plurnk|log):\/\/(?=\*)/iu.test(unescaped)
         ? unescaped.replace(/^(workspace|mcp|plurnk|log):\/\//iu, "$1:///")
