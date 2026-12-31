@@ -2718,16 +2718,31 @@ test("{§functionality-coordinator} {§functionality-adapter} {§functionality-m
         ],
     );
 
-    // Session 10 explicitly enables svc-optin and disables host-active -> origin stays defining tier, remove resets override cleanly
-    await actions.get("session.skills.enable")!.handler(
+    // Session 10 explicitly enables svc-optin and disables host-active -> session override projects resident "active" outcome while keeping origin="session", and remove resets override cleanly (#1881)
+    const enableSvcRes = (await actions.get("session.skills.enable")!.handler(
         { alias: "svc-optin" },
         { scope: "session", workspaceId: 1, sessionId: 10, isAdmin: true },
-    );
+    )) as { definition?: { origin: string; state: string } };
+    assert.equal(enableSvcRes.definition?.origin, "session");
+    assert.equal(enableSvcRes.definition?.state, "active");
     await actions.get("session.skills.disable")!.handler(
         { alias: "host-active" },
         { scope: "session", workspaceId: 1, sessionId: 10, isAdmin: true },
     );
     assert.deepEqual([...(await coord.enabledSessionAliases("skills", 1, 10))], ["svc-optin"]);
+    const s10ListAfterOverride = (await actions.get("session.skills.list")!.handler(
+        {},
+        { scope: "session", workspaceId: 1, sessionId: 10, isAdmin: true },
+    )) as { definitions: Array<{ alias: string; state: string; posture?: string; origin: string }> };
+    assert.deepEqual(
+        s10ListAfterOverride.definitions.map((d) => `${d.alias}:${d.origin}:${d.state}:${d.posture ?? "-"}`),
+        [
+            "host-active:session:disabled:-",
+            "host-disabled:host:disabled:-",
+            "host-optin:host:disabled:opt-in",
+            "svc-optin:session:active:-",
+        ],
+    );
 
     // Host-disabled remains non-selectable at session scope (`403 alias-disabled`)
     await assert.rejects(
