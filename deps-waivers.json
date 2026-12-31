@@ -212,11 +212,17 @@
                 "track": "branch",
                 "ref": "main",
                 "pinned": "28db12c9b4a379489d46e49bf1bd4a991f05c9b7",
-                "disposition": "implementing",
+                "disposition": "adopted",
                 "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1785",
-                "verifiedAt": "2026-12-25",
+                "specTags": [
+                    "mcp-server-card",
+                    "mcp-http-server",
+                    "mcp-module"
+                ],
+                "testWitness": "plurnk-mcp/src/serverCard.test.ts",
+                "verifiedAt": "2026-12-31",
                 "budgetDays": 14,
-                "notes": "Experimental draft — open debate issue pending Beta stabilization"
+                "notes": "Symmetrical SEP-2127 Server Cards (GET /mcp[/<workspace>[/<session>]]/server-card) & AI Catalog (/.well-known/ai-catalog.json) inbound publishing and outbound host discovery with same-origin HTTPS extensionsInfo enforcement (#1785)"
             },
             {
                 "id": "ext-apps",

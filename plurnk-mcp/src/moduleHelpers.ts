@@ -45,6 +45,12 @@ import {
     type RegistrySearchPage,
 } from "./registry.ts";
 import { actionError, assertActionKeys, isDeterministicMcpFailure, requiredString } from "./attachment.ts";
+import {
+    discoverMcpServerCards,
+    isBareDomainQuery,
+    isHttpDiscoveryUrl,
+    tryDiscoverBareDomainCards,
+} from "./serverCard.ts";
 import type { WagAuthProvider } from "./wag.ts";
 
 export interface Registry {
@@ -110,6 +116,18 @@ export const discoverRegistryCandidates = async (
     const { url, limit } = registry;
     const term = query.query?.trim();
     const effectiveLimit = query.limit !== undefined ? Math.min(Math.max(1, query.limit), 100) : limit;
+    if (term !== undefined && term.length > 0 && query.cursor === undefined) {
+        if (isHttpDiscoveryUrl(term)) {
+            const direct = await discoverMcpServerCards(env, term);
+            return { candidates: direct.slice(0, effectiveLimit) };
+        }
+        if (isBareDomainQuery(term)) {
+            const domainCards = await tryDiscoverBareDomainCards(env, term);
+            if (domainCards !== null) {
+                return { candidates: domainCards.slice(0, effectiveLimit) };
+            }
+        }
+    }
     const resolveAuthorization = buildRegistryAuthResolver(env, registry);
     let page: RegistrySearchPage;
     try {

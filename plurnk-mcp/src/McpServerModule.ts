@@ -9,7 +9,7 @@ import type {
     McpServer,
     RegisteredTool,
 } from "@modelcontextprotocol/server";
-import { Problems, admitBrowserOrigin, isRecord, parseHttpRequestTarget, projectAdmissionSubject } from "@plurnk/plurnk-contracts";
+import { Problems, admitBrowserOrigin, isRecord, parseHttpRequestTarget, projectAdmissionSubject, resolvePublicOrigin } from "@plurnk/plurnk-contracts";
 import { InFlightTracker, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { DaemonModule, ModuleQuiescence } from "@plurnk/plurnk-modules";
 import {
@@ -36,9 +36,11 @@ import {
 import {
     admitRequest,
     applyCorsHeaders,
+    applyDiscoveryCorsHeaders,
     evaluateMcpBearerCapabilities,
     insufficientMcpScopeRefusal,
     isInitializePayload,
+    mcpHttpProblem,
     parseRouteSegments,
     readRequestBody,
     serveHttpExchange,
@@ -48,10 +50,24 @@ import {
 } from "./server/HttpExchange.ts";
 import type { LegacyMcpSession } from "./server/ResourceSurface.ts";
 import { resolveMcpRouteTarget } from "./server/RouteTarget.ts";
+import { resolveMcpServerIdentity } from "./server/ServerIdentity.ts";
 import type * as ServerRuntimeModule from "./server/ServerRuntime.ts";
 import type { CatalogSkillCache } from "./server/SkillCatalog.ts";
 import type { CatalogToolCache } from "./server/ToolCatalog.ts";
 import { DelegationCoordinator, executeMcpSend } from "./server/ToolDispatch.ts";
+import {
+    AI_CATALOG_MEDIA_TYPE,
+    AI_CATALOG_WELL_KNOWN_PATH,
+    MCP_SERVER_CARD_MEDIA_TYPE,
+    PRIVATE_DISCOVERY_CACHE_CONTROL,
+    PUBLIC_DISCOVERY_CACHE_CONTROL,
+    buildPlurnkAiCatalog,
+    buildPlurnkServerCard,
+    computeEntityTag,
+    isValidMetaKey,
+    matchesIfNoneMatch,
+    type ServerCardExtensionsInfo,
+} from "./serverCard.ts";
 
 interface LoadedServerRuntime {
     readonly module: typeof ServerRuntimeModule;
@@ -64,11 +80,22 @@ interface LoadedServerRuntime {
 export interface McpServerModuleOptions {
     readonly allowOrigin?: string;
     readonly env?: NodeJS.ProcessEnv;
+    readonly extensionsInfo?: ServerCardExtensionsInfo;
     readonly webhookFetch?: WebhookFetchFn;
     readonly webhookMinTtlMs?: number;
     readonly webhookRotationGraceMs?: number;
     readonly webhookRetryBaseMs?: number;
 }
+
+type ServerCardPathMatch =
+    | { readonly matched: false }
+    | { readonly matched: true; readonly ok: false; readonly problem: ReturnType<typeof mcpHttpProblem> }
+    | {
+          readonly matched: true;
+          readonly ok: true;
+          readonly workspaceSegment?: string;
+          readonly sessionSegment?: string;
+      };
 
 const EVENT_ROUTED_METHODS: ReadonlySet<string> = new Set([
     "events/poll",
@@ -95,9 +122,10 @@ const routeTargetsMatch = (a: McpRouteTarget, b: McpRouteTarget): boolean => {
 };
 
 export default class McpServerModule implements DaemonModule<never> {
-    readonly mounts: readonly string[] = Object.freeze(["/mcp"]);
+    readonly mounts: readonly string[] = Object.freeze(["/mcp", AI_CATALOG_WELL_KNOWN_PATH]);
     readonly #allowOrigin: string;
     readonly #env: NodeJS.ProcessEnv | undefined;
+    readonly #extensionsInfo: ServerCardExtensionsInfo | undefined;
     readonly #webhookFetch: WebhookFetchFn | undefined;
     readonly #webhookMinTtlMs: number | undefined;
     readonly #webhookRotationGraceMs: number | undefined;
@@ -105,6 +133,7 @@ export default class McpServerModule implements DaemonModule<never> {
     #seam!: ApplicationPort;
     #runtime: LoadedServerRuntime | null = null;
     #runtimePromise: Promise<LoadedServerRuntime> | null = null;
+    #packageVersion: string | null = null;
     readonly #requestContext = new AsyncLocalStorage<McpRequestContext>();
     readonly #eventBus = new RouteScopedEventBus(this.#requestContext);
     readonly #legacySessions = new Map<string, LegacyMcpSession>();
@@ -117,7 +146,15 @@ export default class McpServerModule implements DaemonModule<never> {
     #stopped = false;
 
     private constructor(opts: McpServerModuleOptions) {
+        if (opts.extensionsInfo !== undefined) {
+            for (const [key, val] of Object.entries(opts.extensionsInfo)) {
+                if (!isValidMetaKey(key, true) || !isRecord(val)) {
+                    throw new TypeError(`Invalid McpServerModule extensionsInfo entry '${key}'.`);
+                }
+            }
+        }
         this.#env = opts.env;
+        this.#extensionsInfo = opts.extensionsInfo;
         this.#webhookFetch = opts.webhookFetch;
         this.#webhookMinTtlMs = opts.webhookMinTtlMs;
         this.#webhookRotationGraceMs = opts.webhookRotationGraceMs;
@@ -187,6 +224,9 @@ export default class McpServerModule implements DaemonModule<never> {
                 }
             }) ?? null;
         seam.registerHttpRoute("/mcp", (req, res) => this.#inFlight.track(this.#route(req, res)));
+        seam.registerHttpRoute(AI_CATALOG_WELL_KNOWN_PATH, (req, res) =>
+            this.#inFlight.track(this.#routeAiCatalog(req, res)),
+        );
         this.#activated = true;
     }
 
@@ -448,9 +488,318 @@ export default class McpServerModule implements DaemonModule<never> {
         }
     }
 
-    async #route(req: IncomingMessage, res: ServerResponse): Promise<void> {
-        applyCorsHeaders(res, this.#allowOrigin, req);
+    #readPackageVersion(): string {
+        if (this.#packageVersion !== null) return this.#packageVersion;
+        const mcpPkg: unknown = createRequire(import.meta.url)("../package.json");
+        const version =
+            isRecord(mcpPkg) && typeof mcpPkg.version === "string" && mcpPkg.version.length > 0
+                ? mcpPkg.version
+                : "4.0.0";
+        this.#packageVersion = version;
+        return version;
+    }
+
+    #resolveDiscoveryOrigin(req: IncomingMessage): string {
+        const publicOrigin = resolvePublicOrigin(req, this.#seam.httpAddress(), this.#seam.credentials);
+        if (publicOrigin.length > 0) return publicOrigin;
+        const hostHeader =
+            typeof req.headers.host === "string" && req.headers.host.trim().length > 0
+                ? req.headers.host.trim()
+                : "127.0.0.1";
+        return `http://${hostHeader}`;
+    }
+
+    #writeDiscoveryDocument(
+        req: IncomingMessage,
+        res: ServerResponse,
+        method: string,
+        mediaType: string,
+        document: unknown,
+        cacheControl: string,
+        varyAuth = false,
+    ): void {
+        const body = `${JSON.stringify(document, null, 2)}\n`;
+        const etag = computeEntityTag(body);
+        const headers: Record<string, string | number> = {
+            "cache-control": cacheControl,
+            etag,
+            ...(varyAuth ? { vary: "Authorization" } : {}),
+        };
+        if (matchesIfNoneMatch(req.headers["if-none-match"], etag)) {
+            res.writeHead(304, headers);
+            res.end();
+            return;
+        }
+        headers["content-type"] = `${mediaType}; charset=utf-8`;
+        headers["content-length"] = Buffer.byteLength(body);
+        res.writeHead(200, headers);
+        res.end(method === "HEAD" ? undefined : body);
+    }
+
+    async #routeAiCatalog(req: IncomingMessage, res: ServerResponse): Promise<void> {
+        applyDiscoveryCorsHeaders(res, this.#allowOrigin);
         const method = (req.method ?? "GET").toUpperCase();
+        if (method === "OPTIONS") {
+            res.writeHead(204);
+            res.end();
+            return;
+        }
+        if (this.#stopped) {
+            writeHttpProblem(res, serviceStoppingProblem());
+            return;
+        }
+        const browserOrigin = admitBrowserOrigin(req, {
+            allowOrigin: this.#allowOrigin,
+            listener: this.#seam.httpAddress(),
+            domain: "mcp:http",
+            codePrefix: "mcp/http",
+        });
+        if (!browserOrigin.ok) {
+            writeHttpProblem(res, browserOrigin.problem);
+            return;
+        }
+        const hostHeader =
+            typeof req.headers.host === "string" && req.headers.host.trim().length > 0
+                ? req.headers.host.trim()
+                : "127.0.0.1";
+        const targetResult = parseHttpRequestTarget(
+            req.url,
+            AI_CATALOG_WELL_KNOWN_PATH,
+            `http://${hostHeader}`,
+            "mcp:http",
+        );
+        if (!targetResult.ok) {
+            writeHttpProblem(res, targetResult.problem);
+            return;
+        }
+        if (targetResult.url.pathname !== AI_CATALOG_WELL_KNOWN_PATH) {
+            writeHttpProblem(
+                res,
+                mcpHttpProblem("route-not-found", 404, "The requested AI Catalog route does not exist.", {
+                    path: targetResult.url.pathname,
+                    stage: "routing",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+        if (method !== "GET" && method !== "HEAD") {
+            writeHttpProblem(
+                res,
+                mcpHttpProblem("method-not-allowed", 405, "Method not allowed.", {
+                    stage: "routing",
+                    retryable: false,
+                }),
+                { allow: "GET, HEAD, OPTIONS" },
+            );
+            return;
+        }
+        const origin = this.#resolveDiscoveryOrigin(req);
+        this.#writeDiscoveryDocument(
+            req,
+            res,
+            method,
+            AI_CATALOG_MEDIA_TYPE,
+            buildPlurnkAiCatalog(origin),
+            PUBLIC_DISCOVERY_CACHE_CONTROL,
+        );
+    }
+
+    #matchServerCardPathname(pathname: string): ServerCardPathMatch {
+        if (!pathname.startsWith("/mcp/")) return { matched: false };
+        const trimmed = pathname.endsWith("/") ? pathname.slice("/mcp/".length, -1) : pathname.slice("/mcp/".length);
+        if (trimmed.length === 0) return { matched: false };
+        const rawParts = trimmed.split("/");
+        if (rawParts.at(-1) !== "server-card") return { matched: false };
+        if (rawParts.length > 3 || rawParts.some((part) => part.length === 0)) {
+            return {
+                matched: true,
+                ok: false,
+                problem: mcpHttpProblem("route-not-found", 404, "The requested MCP route does not exist.", {
+                    path: pathname,
+                    stage: "routing",
+                    retryable: false,
+                }),
+            };
+        }
+        try {
+            const scopeParts = rawParts.slice(0, -1).map((part) => decodeURIComponent(part));
+            return {
+                matched: true,
+                ok: true,
+                ...(scopeParts[0] !== undefined ? { workspaceSegment: scopeParts[0] } : {}),
+                ...(scopeParts[1] !== undefined ? { sessionSegment: scopeParts[1] } : {}),
+            };
+        } catch {
+            return {
+                matched: true,
+                ok: false,
+                problem: mcpHttpProblem(
+                    "request-target-invalid",
+                    400,
+                    "The MCP route contains malformed percent-encoding.",
+                    {
+                        path: pathname,
+                        stage: "routing",
+                        retryable: false,
+                    },
+                ),
+            };
+        }
+    }
+
+    async #routeServerCard(
+        req: IncomingMessage,
+        res: ServerResponse,
+        method: string,
+        cardMatch: Extract<ServerCardPathMatch, { readonly matched: true }>,
+    ): Promise<void> {
+        applyDiscoveryCorsHeaders(res, this.#allowOrigin);
+        if (method === "OPTIONS") {
+            res.writeHead(204);
+            res.end();
+            return;
+        }
+        if (this.#stopped) {
+            writeHttpProblem(res, serviceStoppingProblem());
+            return;
+        }
+        const browserOrigin = admitBrowserOrigin(req, {
+            allowOrigin: this.#allowOrigin,
+            listener: this.#seam.httpAddress(),
+            domain: "mcp:http",
+            codePrefix: "mcp/http",
+        });
+        if (!browserOrigin.ok) {
+            writeHttpProblem(res, browserOrigin.problem);
+            return;
+        }
+        if (!cardMatch.ok) {
+            writeHttpProblem(res, cardMatch.problem);
+            return;
+        }
+        if (method !== "GET" && method !== "HEAD") {
+            writeHttpProblem(
+                res,
+                mcpHttpProblem("method-not-allowed", 405, "Method not allowed.", {
+                    stage: "routing",
+                    retryable: false,
+                }),
+                { allow: "GET, HEAD, OPTIONS" },
+            );
+            return;
+        }
+
+        const origin = this.#resolveDiscoveryOrigin(req);
+        const version = this.#readPackageVersion();
+        const { workspaceSegment, sessionSegment } = cardMatch;
+        const isScoped = workspaceSegment !== undefined || sessionSegment !== undefined;
+        const authEnabled = this.#seam.credentials.face() !== null;
+        const hasAuthHeader =
+            typeof req.headers.authorization === "string" && req.headers.authorization.trim().length > 0;
+        const hasAssumeScope =
+            typeof req.headers["plurnk-assume-scope"] === "string"
+            && req.headers["plurnk-assume-scope"].trim().length > 0;
+
+        // Pre-connection public discovery on root `/mcp/server-card`: when authentication is active and
+        // the caller presents no credentials, advertise the static daemon-level endpoint without reading
+        // private workspace, persona, or session state.
+        if (authEnabled && !isScoped && !hasAuthHeader && !hasAssumeScope) {
+            const card = buildPlurnkServerCard({
+                remoteUrl: `${origin}/mcp`,
+                version,
+                title: "Plurnk",
+                ...(this.#extensionsInfo !== undefined ? { extensionsInfo: this.#extensionsInfo } : {}),
+            });
+            this.#writeDiscoveryDocument(
+                req,
+                res,
+                method,
+                MCP_SERVER_CARD_MEDIA_TYPE,
+                card,
+                PUBLIC_DISCOVERY_CACHE_CONTROL,
+                true,
+            );
+            return;
+        }
+
+        const admission = await admitRequest(this.#seam.credentials, req);
+        if (!admission.ok) {
+            writeHttpProblem(res, admission.problem, { "www-authenticate": admission.challenge });
+            return;
+        }
+        const capabilities = evaluateMcpBearerCapabilities(this.#seam.credentials, admission.scopes);
+        const buildInsufficientScope = (requiredScopes: readonly string[], detail?: string) =>
+            insufficientMcpScopeRefusal(this.#seam.credentials, req, requiredScopes, detail);
+
+        let target: McpRouteTarget;
+        try {
+            target = await resolveMcpRouteTarget(
+                this.#seam,
+                workspaceSegment,
+                sessionSegment,
+                {
+                    capabilities,
+                    activateWorkspace: false,
+                    buildInsufficientScope,
+                },
+            );
+        } catch (cause) {
+            const problem = Problems.fromError(cause);
+            if (problem !== null) {
+                const challenge: Readonly<Record<string, string>> | undefined =
+                    isRecord(cause) && typeof cause.challenge === "string"
+                        ? { "www-authenticate": cause.challenge }
+                        : undefined;
+                writeHttpProblem(res, problem, challenge);
+                return;
+            }
+            throw cause;
+        }
+
+        const identity = await resolveMcpServerIdentity(this.#seam, target, version);
+        const remotePath =
+            workspaceSegment === undefined
+                ? "/mcp"
+                : sessionSegment === undefined
+                  ? `/mcp/${encodeURIComponent(workspaceSegment)}`
+                  : `/mcp/${encodeURIComponent(workspaceSegment)}/${encodeURIComponent(sessionSegment)}`;
+        const card = buildPlurnkServerCard({
+            remoteUrl: `${origin}${remotePath}`,
+            version,
+            title: identity.serverInfo.title,
+            ...(identity.serverInfo.description !== undefined
+                ? { description: identity.serverInfo.description }
+                : {}),
+            ...(this.#extensionsInfo !== undefined ? { extensionsInfo: this.#extensionsInfo } : {}),
+        });
+        this.#writeDiscoveryDocument(
+            req,
+            res,
+            method,
+            MCP_SERVER_CARD_MEDIA_TYPE,
+            card,
+            authEnabled ? PRIVATE_DISCOVERY_CACHE_CONTROL : PUBLIC_DISCOVERY_CACHE_CONTROL,
+            authEnabled,
+        );
+    }
+
+    async #route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+        const method = (req.method ?? "GET").toUpperCase();
+        const hostHeader =
+            typeof req.headers.host === "string" && req.headers.host.trim().length > 0
+                ? req.headers.host.trim()
+                : "127.0.0.1";
+        const targetResult = parseHttpRequestTarget(req.url, "/mcp", `http://${hostHeader}`, "mcp:http");
+        if (targetResult.ok) {
+            const cardMatch = this.#matchServerCardPathname(targetResult.url.pathname);
+            if (cardMatch.matched) {
+                await this.#routeServerCard(req, res, method, cardMatch);
+                return;
+            }
+        }
+
+        applyCorsHeaders(res, this.#allowOrigin, req);
         if (method === "OPTIONS") {
             res.writeHead(204);
             res.end();
@@ -479,11 +828,6 @@ export default class McpServerModule implements DaemonModule<never> {
         const buildInsufficientScope = (requiredScopes: readonly string[], detail?: string) =>
             insufficientMcpScopeRefusal(this.#seam.credentials, req, requiredScopes, detail);
 
-        const hostHeader =
-            typeof req.headers.host === "string" && req.headers.host.trim().length > 0
-                ? req.headers.host.trim()
-                : "127.0.0.1";
-        const targetResult = parseHttpRequestTarget(req.url, "/mcp", `http://${hostHeader}`, "mcp:http");
         if (!targetResult.ok) {
             writeHttpProblem(res, targetResult.problem);
             return;
@@ -837,11 +1181,7 @@ export default class McpServerModule implements DaemonModule<never> {
                     ? reqCtx.capabilityScope
                     : currentTarget.capabilityScope,
         };
-        const mcpPkg: unknown = createRequire(import.meta.url)("../package.json");
-        const version =
-            isRecord(mcpPkg) && typeof mcpPkg.version === "string" && mcpPkg.version.length > 0
-                ? mcpPkg.version
-                : "4.0.0";
+        const version = this.#readPackageVersion();
         const identity = await runtime.module.resolveMcpServerIdentity(
             this.#seam,
             currentTarget,
