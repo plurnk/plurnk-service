@@ -745,6 +745,51 @@ test("{§log-wire-format} a picture-only route receives the PDF as text alone", 
     assert.doesNotMatch(userText(last), /tokensAttachment/);
 });
 
+test("{§channel-selection} {§membership-auto-add} {§binary-parity} file PDF #readable returns concise facts without auto-add churn, and unknown channels on existing members preserve 404 channel-not-found (#1879)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-pdf-readable-"));
+    await writeFile(join(root, "contract.pdf"), PDF);
+    await writeFile(join(root, "notes.txt"), "hello world\n");
+    const mock = new Mock({
+        contextWindow: viableWindow(),
+        inputModalities: ["pdf"],
+        responses: [
+            mockTurn([
+                "await plurnk.read({\"path\":\"contract.pdf#readable\",\"range\":\"1,-1\"});",
+                "await plurnk.read({\"path\":\"notes.txt#nonexistent\"});",
+                "await plurnk.note({\"text\":\"checked channels\"});",
+            ].join("\n\n")),
+            mockTurn("await plurnk.done({\"text\":\"verified\"});"),
+        ],
+    });
+    try {
+        await withDaemon(mock, async (db, _daemon, addr) => {
+            const ws = await connect(addr);
+            try {
+                await rpcCall(ws, 1, "workspace.create", { name: "pdf-readable-parity", projectRoot: root });
+                const run = await rpcCall(ws, 2, "loop.run", { prompt: "inspect contract.pdf#readable and notes.txt#nonexistent" });
+                const loopId = (run.result as { loopId: number }).loopId;
+                await waitForDb(
+                    () => db.engine_loop_status.get<{ status: number }>({ loop_id: loopId }),
+                    (r) => r?.status === 200,
+                    { timeoutMs: 30000 },
+                );
+            } finally {
+                ws.close();
+            }
+        });
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+    const second = mock.received.at(-1)!;
+    const text = userText(second);
+    assert.match(text, /PDF document, 1 page, \d+ bytes/u, "file PDF #readable projects concise markdown facts");
+    assert.match(text, /Channel #nonexistent does not exist at notes\.txt\./u, "unknown channel on an existing member preserves 404 channel-not-found");
+    assert.doesNotMatch(text, /is not a member of this workspace/u, "channel-not-found never degrades to entry-not-member");
+    assert.doesNotMatch(text, /is now a member of this workspace/u, "existing members never emit duplicate member_added notices");
+    const files = second.flatMap((m) => Array.isArray(m.content) ? m.content.filter((p) => p.type === "file") : []);
+    assert.equal(files.length, 1, "file PDF #readable retains native PDF delivery on document routes");
+});
+
 // The specimen exercises results after server admission, not interactive approval.
 process.env.PLURNK_SERVICE_PROPOSALS = "accept";
 });

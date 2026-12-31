@@ -14,8 +14,8 @@ Coordinate sessions (`work`, `fork`, `send`, `wait`, `kill`, `done`, `fail`), re
 | `persona://examplePersona/PERSONA.md` | Discovered persona role | `read`/`find` inspect; bind via `persona` on `work`/`fork` (or `copy` to `session://<name>/AGENTS.md`). |
 | `workspace:///example.md` | Model's internal cross-session Extended Storage | Read, edit, or kill from any session in the workspace. Private to the model; deliver to users via plain relative project paths or `attachments`. |
 
-- **Channels & projections**: entries with a readable projection (HTML, notebooks, PDFs, media) expose `#readable` (`text/markdown`) alongside the default source channel (`body`); `#readable` updates automatically on source writes.
-- **Media retention**: an unscoped `read` of an image, PDF, or audio resource attaches the native media (captioned with its `log:///` coordinate) on supporting model routes until you `kill` that `read` log row; a line-scoped `read` (such as `range: "1,-1"` or `#readable`) projects concise text metadata without attaching raw media bytes.
+- **Channels & projections**: HTML and notebooks expose a derived `#readable` (`text/markdown`) channel alongside `body`; binary media (images, PDFs, audio) project a one-line header summary (`PDF document, 1 page, 1629 bytes`—never extracted PDF/OCR body text).
+- **Media retention**: `read` on an image, PDF, or audio resource (`body`, `#readable`, or `#bytes`) attaches the native media (captioned with its `log:///` coordinate) on multimodal routes until you `kill` that `read` log row; text-only routes receive only the header summary or `#bytes` hex view.
 
 ## Delegation
 

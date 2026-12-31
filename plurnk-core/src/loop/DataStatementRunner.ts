@@ -380,7 +380,13 @@ export default class DataStatementRunner {
                 ? undefined
                 : handler.byteSource?.(resolved, schemeCtx),
         ));
-        if (projected.status !== 404 || statement.target === null) return projected;
+        if (
+            projected.status !== 404
+            || statement.target === null
+            || projected.problem?.type.endsWith("/entry-not-found") !== true
+        ) {
+            return projected;
+        }
         // {§membership-auto-add} — a READ that reached an untracked file proposes its admission; the accepted
         // proposal admits it and runs this READ again.
         if (resolved !== null && storageScheme === "file" && ctx.ambientMembers !== undefined) {

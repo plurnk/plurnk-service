@@ -286,7 +286,14 @@ export default class ReadProjector {
                 failure,
             )), defaultRepresentation);
         }
-        let selectedRepresentation = Object.hasOwn(representation.channels, selected) ? representation.channels[selected] : undefined;
+        let selectedRepresentation = Object.hasOwn(representation.channels, selected)
+            ? representation.channels[selected]
+            : selected === "readable"
+                && Object.hasOwn(manifest.channels, "readable")
+                && isRecord(attributes?.sourceProjection)
+                && attributes.sourceProjection.disposition === "projected"
+                ? defaultRepresentation
+                : undefined;
         if ((selected !== manifest.defaultChannel && !Object.hasOwn(manifest.channels, selected)) || selectedRepresentation === undefined) {
             // {§channel-selection} (#502) — a representation that names the stream its
             // item produced (a log execution item) points the miss at `<stream>#<channel>`, the way a
