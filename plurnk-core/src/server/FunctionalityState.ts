@@ -348,6 +348,7 @@ export default class FunctionalityState {
         workspaceEffective: ReadonlyMap<string, EffectiveDefinition>,
         personaTokens: readonly string[] | undefined,
         sessionState: FamilyState,
+        family?: string,
     ): Map<string, EffectiveDefinition> {
         const exclusions = personaTokens === undefined
             ? null
@@ -377,7 +378,8 @@ export default class FunctionalityState {
             let baseEnabled = base.enabled;
             let basePosture: "opt-in" | undefined = !base.enabled && base.posture === "opt-in" ? "opt-in" : undefined;
             let baseDisabledBy: FunctionalityDisabledBy | undefined;
-            if (exclusions !== null && positives !== null) {
+            const retainBuiltinPlurnk = family === "skills" && alias === "plurnk" && base.enabled;
+            if (exclusions !== null && positives !== null && !retainBuiltinPlurnk) {
                 if (exclusions.has(alias)) {
                     baseEnabled = false;
                     basePosture = undefined;

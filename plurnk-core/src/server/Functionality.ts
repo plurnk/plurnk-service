@@ -1433,7 +1433,7 @@ export default class Functionality {
             this.#host.readSessionPersonaTokens?.(workspaceId, sessionId, adapter.family) ?? Promise.resolve(undefined),
             this.#loadSessionState(adapter, sessionId),
         ]);
-        return FunctionalityState.evaluateSessionSelection(workspaceEffective, personaTokens, sessionState);
+        return FunctionalityState.evaluateSessionSelection(workspaceEffective, personaTokens, sessionState, adapter.family);
     }
 
     async #resolveModelSelectionScope(
@@ -1524,7 +1524,12 @@ export default class Functionality {
                     this.#host.readSessionPersonaTokens?.(identity.workspaceId, sessionId, adapter.family) ?? Promise.resolve(undefined),
                     this.#loadSessionState(adapter, sessionId),
                 ]);
-                const effective = FunctionalityState.evaluateSessionSelection(workspaceEffective, personaTokens, sessionState);
+                const effective = FunctionalityState.evaluateSessionSelection(
+                    workspaceEffective,
+                    personaTokens,
+                    sessionState,
+                    adapter.family,
+                );
                 const alias = FunctionalityState.selected(adapter, input);
                 const current = effective.get(alias);
                 const workspaceDef = workspaceEffective.get(alias);

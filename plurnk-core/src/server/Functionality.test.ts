@@ -2841,4 +2841,130 @@ test("{§functionality-coordinator} {§functionality-adapter} {§functionality-m
     assert.equal(wsAfterModelDisable.definitions.find((d) => d.alias === "host-active")?.state, "disabled");
     assert.equal(wsAfterModelDisable.definitions.find((d) => d.alias === "host-active")?.disabledBy, "model");
 });
+
+test("{§functionality-coordinator} {§persona-discovery} positive persona skills allowlists retain built-in plurnk skill unless disabled by workspace or session override (#1888)", async () => {
+    const actions = new Map<string, { readonly name: string; readonly handler: (input: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<unknown> }>();
+    let provider!: WorkspaceCapabilityProvider;
+    const workspaceStates = new Map<number, unknown>();
+    const sessionStates = new Map<number, unknown>();
+    const sessionPersonas = new Map<number, readonly string[]>();
+    const knownSessions = [20];
+
+    const coord = new Functionality({
+        signal: new AbortController().signal,
+        registerModuleAction: (reg) => { actions.set(reg.name, reg as never); },
+        registerWorkspaceCapabilityProvider: (_owner, p) => { provider = p; },
+        readServiceModuleState: async () => null,
+        replaceServiceModuleState: async () => {},
+        readWorkspaceModuleState: async (ws) => workspaceStates.get(ws) ?? null,
+        replaceWorkspaceCapabilities: async (rep, opts) => {
+            workspaceStates.set(rep.workspaceId, structuredClone(rep.state));
+            opts?.publish?.();
+        },
+        readSessionModuleState: async (sessionId) => sessionStates.get(sessionId) ?? null,
+        replaceSessionModuleState: async (sessionId, _owner, state) => {
+            if (state === null) sessionStates.delete(sessionId);
+            else sessionStates.set(sessionId, structuredClone(state));
+        },
+        resolveSessionAuthority: async (_workspaceId, sessionId) => ({
+            sessionName: `s${sessionId}`,
+            isAdmin: true,
+        }),
+        readSessionPersonaTokens: async (_workspaceId, sessionId, family) =>
+            family === "skills" ? sessionPersonas.get(sessionId) : undefined,
+        listWorkspaceDemandedOptInAliases: async (workspaceId, family) => {
+            const demanded = new Set<string>();
+            for (const sid of knownSessions) {
+                for (const alias of await coord.enabledSessionAliases(family, workspaceId, sid)) {
+                    demanded.add(alias);
+                }
+            }
+            return demanded;
+        },
+        withWorkspaceGate: async (_ws, _owner, _gate, run) => run(),
+        atWorkspaceBoundary: async (_ws, run) => run(),
+        retainWorkspace: () => () => {},
+        preparationChanged: () => {},
+    });
+
+    coord.register({
+        family: "skills",
+        namespaceOwner: "test:builtin-plurnk-skills",
+        scopes: ["workspace"],
+        selectionScopes: ["session"],
+        summary: "Built-in plurnk persona retention.",
+        definitionSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: { source: { type: "string" } },
+        },
+        available: async () => [
+            { alias: "plurnk", origin: "host" as const, enabled: true, definition: { source: "builtin:plurnk" } },
+            { alias: "scouts", origin: "host" as const, enabled: false, posture: "opt-in" as const, definition: { source: "/host/scouts" } },
+            { alias: "play", origin: "host" as const, enabled: true, definition: { source: "/host/play" } },
+            { alias: "unselected", origin: "host" as const, enabled: true, definition: { source: "/host/unselected" } },
+        ],
+        admit: async (input) => {
+            const rec = input as { alias: string; source?: string };
+            return { alias: rec.alias, definition: { source: rec.source ?? `/custom/${rec.alias}` } };
+        },
+        prepare: async ({ enabled }) => ({
+            documents: [],
+            outcomes: new Map([...enabled.keys()].map((alias) => [alias, { state: "active" as const }])),
+            snapshot: [...enabled.keys()],
+            publish: () => undefined,
+            commit: async () => {},
+            abort: async () => {},
+        }),
+        teardown: async () => {},
+    });
+
+    await provider.activate({ workspaceId: 1, retain: () => () => {} });
+
+    // Session 20 binds a persona declaring `skills: ["scouts", "play"]` (omitting "*" and "plurnk"):
+    // built-in `plurnk` remains active alongside `scouts` and `play`, while `unselected` is disabled by persona!
+    sessionPersonas.set(20, ["scouts", "play"]);
+    await coord.refresh("skills", { workspaceId: 1 });
+    assert.deepEqual(
+        [...(await coord.enabledSessionAliases("skills", 1, 20))].toSorted(),
+        ["play", "plurnk", "scouts"],
+    );
+    const s20List = (await actions.get("session.skills.list")!.handler(
+        {},
+        { scope: "session", workspaceId: 1, sessionId: 20, isAdmin: true },
+    )) as { definitions: Array<{ alias: string; state: string; disabledBy?: string }> };
+    assert.deepEqual(
+        s20List.definitions.map((d) => `${d.alias}:${d.state}:${d.disabledBy ?? "-"}`),
+        [
+            "play:active:-",
+            "plurnk:active:-",
+            "scouts:active:-",
+            "unselected:disabled:persona",
+        ],
+    );
+
+    // Explicit session override (`session.skills.disable`) still disables `plurnk` for that session only.
+    await actions.get("session.skills.disable")!.handler(
+        { alias: "plurnk" },
+        { scope: "session", workspaceId: 1, sessionId: 20, isAdmin: true },
+    );
+    assert.deepEqual(
+        [...(await coord.enabledSessionAliases("skills", 1, 20))].toSorted(),
+        ["play", "scouts"],
+    );
+
+    // Removing the session override restores `plurnk` under the positive persona allowlist;
+    // disabling `plurnk` at workspace scope propagates down as `disabledBy: "workspace"`.
+    await actions.get("session.skills.remove")!.handler(
+        { alias: "plurnk" },
+        { scope: "session", workspaceId: 1, sessionId: 20, isAdmin: true },
+    );
+    assert.equal((await coord.enabledSessionAliases("skills", 1, 20)).has("plurnk"), true);
+
+    await actions.get("workspace.skills.disable")!.handler(
+        { alias: "plurnk" },
+        { scope: "workspace", workspaceId: 1, isAdmin: true },
+    );
+    assert.equal((await coord.enabledSessionAliases("skills", 1, 20)).has("plurnk"), false);
+});
 });
