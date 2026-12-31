@@ -40,11 +40,44 @@ const EMPTY_BODY: ResolvedLogBody = Object.freeze({
 // Storage envelopes and tx/rx placement
 // are persistence details and must not change what the row means.
 export default class LogBody {
-    static readable(row: LogBodyRow, trimmed: LogFoldRanges): ResolvedLogBody & { lineOrdinals: readonly number[]; totalLines: number } {
+    static readable(row: LogBodyRow, trimmed: LogFoldRanges): ResolvedLogBody & { lineOrdinals: readonly number[]; totalLines: number; partial: boolean } {
         const body = LogBody.resolve(row);
         const totalLines = TextCoordinates.lineCount(body.content);
         const ordinals = LogVisibility.visibleLineOrdinals(trimmed, totalLines);
-        return { ...body, content: LineSelection.retain(body.content, ordinals).content, lineOrdinals: ordinals, totalLines };
+        const partial = ordinals.length < totalLines || (row.op === "read" && LogBody.#isPartialRead(
+            LogBody.#decode(row.rx, row.mimetypeRx),
+            LogBody.#decode(row.tx, row.mimetypeTx),
+        ));
+        return { ...body, content: LineSelection.retain(body.content, ordinals).content, lineOrdinals: ordinals, totalLines, partial };
+    }
+
+    static #isPartialRead(rx: unknown, tx: unknown): boolean {
+        if (isRecord(tx) && tx.matcher !== null && tx.matcher !== undefined) return true;
+        if (!isRecord(rx) || typeof rx.content !== "string") return false;
+        if (typeof rx.startLine === "number" && rx.startLine > 1) return true;
+        if (isRecord(rx.region)) return true;
+        if (Array.isArray(rx.matches)) return true;
+        if (Array.isArray(rx.lineOrdinals)) {
+            const lineCount = TextCoordinates.lineCount(rx.content);
+            if (rx.lineOrdinals.length !== lineCount) return true;
+            if (rx.lineOrdinals.some((ord, idx) => ord !== idx + 1)) return true;
+        }
+        if (isRecord(rx.range)) {
+            if (rx.range.truncated === true) return true;
+            const total = typeof rx.range.total === "number" ? rx.range.total : null;
+            if (total !== null && total > 0) {
+                if (Array.isArray(rx.range.returned) && rx.range.returned.length >= 2) {
+                    if (rx.range.returned[0] !== 1 || Number(rx.range.returned[1]) < total) return true;
+                } else if (Array.isArray(rx.range.requested) && rx.range.requested.length >= 2) {
+                    if (rx.range.requested[0] !== 1 || (Number(rx.range.requested[1]) >= 0 && Number(rx.range.requested[1]) < total)) return true;
+                }
+                if ((rx.range.unit === undefined || rx.range.unit === "line" || rx.range.unit === "lines")
+                    && TextCoordinates.lineCount(rx.content) < total) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     static weight(row: LogBodyRow, weighContent: (text: string) => number): number {

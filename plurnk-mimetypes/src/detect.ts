@@ -1,12 +1,21 @@
 import { basename } from "node:path";
 import type { DetectInput, Registry } from "./types.ts";
 
+const WELL_KNOWN_JSONC_PATH = /(?:^|[\\/])\.(?:vscode|devcontainer|zed)[\\/][^\\/]+\.json$/iu;
+const WELL_KNOWN_JSONC_LEAF = /^(?:tsconfig|jsconfig)\..+\.json$/iu;
+
+function isWellKnownJsoncPath(filePath: string, leaf: string): boolean {
+    return WELL_KNOWN_JSONC_LEAF.test(leaf) || WELL_KNOWN_JSONC_PATH.test(filePath);
+}
+
 // Resolve a mimetype string from a path, explicit extension, or caller hint.
 //
 //   1. hint     — caller asserts a mimetype directly
 //   2. filename — path's basename matches a registered special filename
-//                 (Dockerfile, Makefile, etc.)
-//   3. extension — explicit `ext` arg, or extname() of `path`
+//                 (Dockerfile, Makefile, tsconfig.json, etc.)
+//   3. extension — explicit `ext` arg, or dotted suffixes of basename(path)
+//                  longest-first (including leading-dot dotfiles and well-known
+//                  JSONC configuration paths when `.jsonc` is registered)
 //
 // Returns the matched mimetype or null when no rule fires.
 export function detect(input: DetectInput, registry: Registry): string | null {
@@ -25,21 +34,14 @@ export function detect(input: DetectInput, registry: Registry): string | null {
         if (match !== undefined) return match;
     } else if (input.path !== undefined && input.path !== "") {
         const leaf = basename(input.path);
-        for (let dot = leaf.indexOf(".", 1); dot > 0; dot = leaf.indexOf(".", dot + 1)) {
-            const match = registry.byExtension.get(leaf.slice(dot).toLowerCase());
-            if (match !== undefined) return match;
-        }
-    }
-
-    // Dotfile fallback. A file whose whole basename is a leading-dot name
-    // (`.env`, `.bashrc`, `.editorconfig`) has no extname() to match, and
-    // discover() files `.`-prefixed declarations under byExtension — so match
-    // the full basename there. Runs after extname so `foo.env` still resolves
-    // by its `.env` extension first.
-    if (input.path !== undefined && input.path !== "") {
-        const name = basename(input.path).toLowerCase();
-        if (name.startsWith(".")) {
-            const match = registry.byExtension.get(name);
+        const firstDot = leaf.startsWith(".") ? 0 : leaf.indexOf(".", 1);
+        for (let dot = firstDot; dot >= 0; dot = leaf.indexOf(".", dot + 1)) {
+            const ext = leaf.slice(dot).toLowerCase();
+            if (ext === ".json" && isWellKnownJsoncPath(input.path, leaf)) {
+                const jsonc = registry.byExtension.get(".jsonc");
+                if (jsonc !== undefined) return jsonc;
+            }
+            const match = registry.byExtension.get(ext);
             if (match !== undefined) return match;
         }
     }

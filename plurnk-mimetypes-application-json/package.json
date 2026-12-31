@@ -31,7 +31,27 @@
                 "revision": "2",
                 "glyph": "📋",
                 "extensions": [
-                    ".jsonc"
+                    ".jsonc",
+                    ".code-workspace",
+                    ".code-snippets",
+                    ".babelrc",
+                    ".babelrc.json",
+                    ".eslintrc",
+                    ".eslintrc.json",
+                    ".prettierrc",
+                    ".prettierrc.json",
+                    ".stylelintrc",
+                    ".stylelintrc.json",
+                    ".swcrc",
+                    ".hintrc",
+                    ".devcontainer.json",
+                    "tsconfig.json",
+                    "jsconfig.json",
+                    "devcontainer.json",
+                    "biome.json",
+                    "turbo.json",
+                    "rush.json",
+                    "api-extractor.json"
                 ]
             }
         ]

@@ -2,7 +2,7 @@
 
 ## §json-strictness JSON and JSONC validation, keys, and value spans
 
-One handler serves two names through `jsonc-parser`: `application/json` is strict, while `application/jsonc` also accepts comments and trailing commas.
+One handler serves two names through `jsonc-parser`: `application/json` is strict (`.json`), while `application/jsonc` also accepts comments and trailing commas across `.jsonc` and standard JSONC configuration files (`tsconfig.json`, `tsconfig.*.json`, `jsconfig.json`, `jsconfig.*.json`, `.vscode/*.json`, `.devcontainer/*.json`, `.zed/*.json`, `devcontainer.json`, `.devcontainer.json`, `biome.json`, `turbo.json`, `rush.json`, `api-extractor.json`, `.code-workspace`, `.code-snippets`, `.babelrc*`, `.eslintrc*`, `.prettierrc*`, `.stylelintrc*`, `.swcrc`, `.hintrc`, {§treesitter-runtime-gate}).
 
 | Surface | Contract |
 |---|---|

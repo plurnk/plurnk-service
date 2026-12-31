@@ -34,17 +34,20 @@ test("{§mcp-server-definition} {§contract-representations} buildMcpResourceUri
 
     assert.equal(stripMimetypeParameters("Application/JSON; charset=utf-8"), "application/json");
     assert.deepEqual(classifyMimetype("application/json; charset=utf-8"), { binary: false, source: "heuristic" });
+    assert.deepEqual(classifyMimetype("application/jsonc"), { binary: false, source: "heuristic" });
     assert.deepEqual(classifyMimetype("image/svg+xml; charset=utf-8"), { binary: false, source: "heuristic" });
     assert.deepEqual(classifyMimetype("image/png"), { binary: true, source: "heuristic" });
     assert.deepEqual(classifyWithHandler("application/octet-stream", { binary: false }), { binary: false, source: "handler" });
     assert.equal(isBinaryMimetype("audio/ogg; codecs=opus"), true);
 
+    assert.equal(extensionForMimetype("application/jsonc"), ".jsonc");
     assert.equal(extensionForMimetype("image/jpeg; quality=90"), ".jpg");
     assert.equal(extensionForMimetype("image/svg+xml"), ".svg");
     assert.equal(extensionForMimetype("audio/mpeg"), ".mp3");
     assert.equal(extensionForMimetype("application/pdf"), ".pdf");
     assert.equal(extensionForMimetype("image/x-webp"), ".webp");
 
+    assert.equal(mimetypeForExtension(".jsonc"), "application/jsonc");
     assert.equal(mimetypeForExtension(".jpg"), "image/jpeg");
     assert.equal(mimetypeForExtension("notes/photo.PNG"), "image/png");
     assert.equal(mimetypeForExtension("voice.opus"), "audio/opus");

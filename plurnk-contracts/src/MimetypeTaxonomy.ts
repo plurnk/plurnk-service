@@ -8,6 +8,7 @@ export interface MimeClassification {
 
 const TEXT_APPLICATION = new Set([
     "application/json",
+    "application/jsonc",
     "application/yaml",
     "application/x-yaml",
     "application/toml",
@@ -35,6 +36,7 @@ const MIME_TO_EXT: Readonly<Record<string, string>> = Object.freeze({
     "text/yaml": ".yaml",
     "text/javascript": ".js",
     "application/json": ".json",
+    "application/jsonc": ".jsonc",
     "application/sarif+json": ".sarif",
     "application/jsonl": ".jsonl",
     "application/x-ndjson": ".ndjson",
@@ -91,6 +93,7 @@ const EXT_TO_MIME: Readonly<Record<string, string>> = Object.freeze({
     ".csv": "text/csv",
     ".tsv": "text/tab-separated-values",
     ".json": "application/json",
+    ".jsonc": "application/jsonc",
     ".sarif": "application/sarif+json",
     ".sarif.json": "application/sarif+json",
     ".jsonl": "application/jsonl",

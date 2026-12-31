@@ -316,3 +316,40 @@ test("{§edit-result-receipt-projection} a pattern batch's first and last contex
         "a last boundary whose context equals the first's is shown once",
     );
 });
+
+test("{§derivation-dedup-parallel} LogBody.readable marks sliced, previewed, pattern-matched, and folded read rows partial while keeping full reads and paged finds whole (#1875)", () => {
+    const fullRead = LogBody.readable({
+        op: "read",
+        tx: { op: "read" },
+        rx: { content: "{\"ok\":true}\n", mimetype: "application/json", startLine: 1, range: { unit: "line", total: 1, requested: [1, 1], returned: [1, 1] } },
+    }, []);
+    assert.equal(fullRead.partial, false);
+
+    const previewRead = LogBody.readable({
+        op: "read",
+        tx: { op: "read" },
+        rx: { content: "{\n  \"a\": 1\n", mimetype: "application/json", startLine: 1, range: { unit: "line", total: 50, requested: [1, 2], returned: [1, 2] } },
+    }, []);
+    assert.equal(previewRead.partial, true);
+
+    const offsetRead = LogBody.readable({
+        op: "read",
+        tx: { op: "read" },
+        rx: { content: "  \"b\": 2\n}", mimetype: "application/json", startLine: 10 },
+    }, []);
+    assert.equal(offsetRead.partial, true);
+
+    const foldedRead = LogBody.readable({
+        op: "read",
+        tx: { op: "read" },
+        rx: { content: "{\n  \"a\": 1,\n  \"b\": 2\n}", mimetype: "application/json", startLine: 1 },
+    }, [[2, 3]]);
+    assert.equal(foldedRead.partial, true);
+
+    const pagedFind = LogBody.readable({
+        op: "find",
+        tx: { op: "find" },
+        rx: { content: "[{\"path\":\"a.ts\"}]", mimetype: "application/json", startLine: 1, range: { unit: "item", total: 10, requested: [1, 1], returned: [1, 1] } },
+    }, []);
+    assert.equal(pagedFind.partial, false, "paged find bodies remain complete JSON arrays unless folded");
+});

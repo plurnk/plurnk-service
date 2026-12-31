@@ -1501,4 +1501,71 @@ test("{§derivation-dedup-parallel} SearchIndex.maintain acquires zero historica
         await db.close();
     }
 });
+
+test("{§derivation-dedup-parallel} {§treesitter-runtime-gate} commented JSONC config files and partial or folded JSON log:// read slices derive cleanly with zero warn notices and remain FTS-searchable (#1875)", async () => {
+    const mimetypes = new Mimetypes();
+    await mimetypes.ready();
+    const db = await openMigrated();
+    try {
+        const workspaceId = await insertWorkspace(db, `jsonc-partial-log-${crypto.randomUUID()}`);
+        const sessionId = await insertSession(db, workspaceId);
+        const loopId = await insertLoop(db, sessionId, 1, "go");
+        const openTurn = await db.test_open_inference_turn.get<{ id: number }>({ loop_id: loopId, sequence: 1 });
+        assert.ok(openTurn !== undefined);
+        const notices: Notice[] = [];
+        const ctx = makeSchemeCtx({ db, workspaceId, sessionId, mimetypes, pushNotice: (n) => notices.push(n) });
+
+        // 1. Commented + trailing-comma JSONC config entries (`tsconfig.app.json`, `.vscode/settings.json`)
+        for (const [pathname, content] of [
+            ["tsconfig.app.json", "{\n  // App compiler options\n  \"compilerOptions\": {\n    \"strict\": true,\n    \"target\": \"ES2024\",\n  },\n}\n"],
+            [".vscode/settings.json", "{\n  /* Workspace editor settings */\n  \"editor.tabSize\": 4,\n}\n"],
+        ] as const) {
+            const detected = await mimetypes.detect({ path: pathname });
+            assert.equal(detected, "application/jsonc", pathname);
+            await EntryCrud.writeEntry({ authority: "", pathname }, {
+                channels: { body: { content, mimetype: detected } },
+            }, ctx, "file");
+        }
+
+        // 2. Partial Turn-1 preview slice of `done.json` (`log:///1/1/1/read`) — truncated mid-JSON
+        const truncatedJsonRx = JSON.stringify({
+            status: 200,
+            content: "{\n  \"deliverable\": \"paretofrontier\",\n  \"items\": [\n    \"unterminated\"",
+            mimetype: "application/json",
+            startLine: 1,
+            range: { unit: "line", total: 120, requested: [1, 4], returned: [1, 4] },
+        });
+        await db.engine_insert_log_entry.get({
+            signal: null,
+            session_id: sessionId, loop_id: loopId, turn_id: openTurn.id, sequence: 1,
+            origin: "_plurnk", source: null, model_call_id: null, op: "read",
+            scheme: "file", username: null, password: null, hostname: null, port: null,
+            pathname: "done.json", query: null, fragment: null, lineMarker: null,
+            tx: "{}", mimetype_tx: "application/json", rx: truncatedJsonRx,
+            mimetype_rx: "application/json", status_rx: 200, weight: 20,
+            state: "resolved", outcome: null, attrs: "{}", initial_folded: "[]",
+        });
+
+        await SearchIndex.maintain(ctx);
+        const warnNotices = notices.filter((n) => n.level === "warn");
+        assert.deepEqual(warnNotices, [], `expected zero derivation warnings, got ${JSON.stringify(warnNotices)}`);
+
+        const tsconfigEntry = await db.test_get_entry_by_pathname_scheme.get<{ id: number }>({ scheme: "file", pathname: "tsconfig.app.json" });
+        const vscodeEntry = await db.test_get_entry_by_pathname_scheme.get<{ id: number }>({ scheme: "file", pathname: ".vscode/settings.json" });
+        const tsconfigDisp = await db.test_derivation_disposition.get<{ disposition: string }>({ entry_id: tsconfigEntry?.id ?? -1 });
+        const vscodeDisp = await db.test_derivation_disposition.get<{ disposition: string }>({ entry_id: vscodeEntry?.id ?? -1 });
+        assert.equal(tsconfigDisp?.disposition, "indexed");
+        assert.equal(vscodeDisp?.disposition, "indexed");
+
+        // Verify partial JSON log row is indexed for FTS (`paretofrontier` matches in derivation_fts)
+        const ftsLog = await db.log_find_candidates.all<{ coordinate: string; deep_hash: string | null }>({
+            session_id: sessionId, scope_prefix: null, max_id: null,
+        });
+        assert.equal(ftsLog.length, 1);
+        assert.ok(typeof ftsLog[0]?.deep_hash === "string" && ftsLog[0].deep_hash.length > 0);
+    } finally {
+        await mimetypes.dispose();
+        await db.close();
+    }
+});
 });
