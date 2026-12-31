@@ -1163,8 +1163,18 @@ export default class Functionality {
         );
         const residentOutcomes = new Map<string, FunctionalityOutcome>();
         let needsColdOutcomes = false;
+        const hasSessionSelection = selectionScopesOf(adapter).includes("session");
         for (const definition of visible) {
-            const outcome = isDeepStrictEqual(family?.enabled.get(definition.alias), FunctionalityState.binding(definition))
+            const preparedBinding = family?.enabled.get(definition.alias);
+            const currentBinding = FunctionalityState.binding(definition);
+            const matchesPrepared =
+                preparedBinding !== undefined
+                && (isDeepStrictEqual(preparedBinding, currentBinding)
+                    || (hasSessionSelection
+                        && definition.origin === "session"
+                        && isDeepStrictEqual(preparedBinding.definition, currentBinding.definition)
+                        && isDeepStrictEqual(preparedBinding.context, currentBinding.context)));
+            const outcome = matchesPrepared
                 ? outcomes?.get(definition.alias)
                 : undefined;
             if (outcome !== undefined) {
