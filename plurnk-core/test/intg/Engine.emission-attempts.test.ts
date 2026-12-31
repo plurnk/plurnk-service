@@ -974,10 +974,10 @@ test("{§slot-order}: a malformed continuation statement preserves siblings with
     }
 });
 
-test("{§operation-results} {§matcher-prefix-claims} a syntactically legal $fC matcher failure is the operation's own refusal, admitted once, and made model-visible (#12/#16)", async () => {
+test("{§operation-results} {§matcher-prefix-claims} a syntactically legal $.[unclosed matcher failure is the operation's own refusal, admitted once, and made model-visible (#12/#16)", async () => {
     const { db, workspaceId, sessionId, loopId, engine } = await setup();
     try {
-        const malformed = "await plurnk.find({\"path\":\"workspace:///x\",\"pattern\":\"$fC\"});\n\nawait plurnk.note({\"text\":\"inspect the results next\"});";
+        const malformed = "await plurnk.find({\"path\":\"workspace:///x\",\"pattern\":\"$.[unclosed\"});\n\nawait plurnk.note({\"text\":\"inspect the results next\"});";
         const provider = new AttemptWitness({
             contextWindow: 100_000,
             responses: [

@@ -321,7 +321,13 @@ test("{§derivation-dedup-parallel} LogBody.readable marks sliced, previewed, pa
     const fullRead = LogBody.readable({
         op: "read",
         tx: { op: "read" },
-        rx: { content: "{\"ok\":true}\n", mimetype: "application/json", startLine: 1, range: { unit: "line", total: 1, requested: [1, 1], returned: [1, 1] } },
+        rx: {
+            content: "{\"ok\":true}\n",
+            mimetype: "application/json",
+            startLine: 1,
+            region: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 12 },
+            range: { unit: "line", total: 1, requested: [1, 200], returned: [1, 1] },
+        },
     }, []);
     assert.equal(fullRead.partial, false);
 

@@ -55,7 +55,6 @@ export default class LogBody {
         if (isRecord(tx) && tx.matcher !== null && tx.matcher !== undefined) return true;
         if (!isRecord(rx) || typeof rx.content !== "string") return false;
         if (typeof rx.startLine === "number" && rx.startLine > 1) return true;
-        if (isRecord(rx.region)) return true;
         if (Array.isArray(rx.matches)) return true;
         if (Array.isArray(rx.lineOrdinals)) {
             const lineCount = TextCoordinates.lineCount(rx.content);
