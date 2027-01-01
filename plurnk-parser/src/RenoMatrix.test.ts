@@ -384,7 +384,7 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                     arguments: {
                         server: "simple_note",
                         tool: "simple_note__create_note",
-                        asid: "create note via typo aside",
+                        aside: "create note",
                         arguments: { content: "hello" },
                     },
                 },
@@ -392,10 +392,10 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                 expectedCall: {
                     server: "simplenote",
                     tool: "create_note",
-                    aside: "create note via typo aside",
+                    aside: "create note",
                     arguments: { content: "hello" },
                 },
-                expectedOps: 'simplenote.create_note({"content":"hello"}) // create note via typo aside',
+                expectedOps: 'simplenote.create_note({"content":"hello"}) // create note',
             },
 
             // 4. URI, glob, matcher, commentary, and benign option normalization
@@ -463,7 +463,7 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                     arguments: {
                         server: "plurnk",
                         tool: "kill",
-                        asice: "drop log row",
+                        comment: "drop log row",
                         arguments: { path: "log:///1/1/1/read", remote: false },
                     },
                 },
@@ -763,7 +763,7 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                 expectedOps: 'plurnk.find({"path":"*/**","range":"1,50"}) // first 50 files',
             },
             {
-                label: "targetless skills discover: true and discover: {} normalize to list {}",
+                label: "targetless skills discover: {} normalizes to list {}",
                 call: {
                     name: "mcp",
                     arguments: {
@@ -780,6 +780,63 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                     arguments: {},
                 },
                 expectedOps: "plurnk.skills({}) // list skills",
+            },
+            {
+                label: "targetless members discover: true normalizes uniformly to list {} (#1901)",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "members",
+                        aside: "list members",
+                        arguments: { discover: true },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "members",
+                    aside: "list members",
+                    arguments: {},
+                },
+                expectedOps: "plurnk.members({}) // list members",
+            },
+            {
+                label: "targetless env discover: true normalizes uniformly to list {} (#1901)",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "env",
+                        aside: "list env",
+                        arguments: { discover: true },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "env",
+                    aside: "list env",
+                    arguments: {},
+                },
+                expectedOps: "plurnk.env({}) // list env",
+            },
+            {
+                label: "schedule discover: true stays intact because schedule supports boolean discover (#1901)",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "schedule",
+                        aside: "check time",
+                        arguments: { discover: true },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "schedule",
+                    aside: "check time",
+                    arguments: { discover: true },
+                },
+                expectedOps: 'plurnk.schedule({"discover":true}) // check time',
             },
             {
                 label: "model-tier $identifier literal pattern lowers to canonical escaped regex instead of failing RFC 9535 JSONPath",
@@ -1802,30 +1859,30 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
         );
         assert.equal(explicitAsidePreserved.aside, "explicit aside");
 
-        const asstrEnvelope = singleStatement(
+        const reasonEnvelope = singleStatement(
             PlurnkParser.lowerMcpCall({
                 name: "mcp",
                 arguments: {
                     server: "plurnk",
                     tool: "read",
-                    asstr: "outer asstr aside",
+                    reason: "outer commentary aside",
                     arguments: { path: "src/index.ts" },
                 },
             }),
         );
-        assert.equal(asstrEnvelope.aside, "outer asstr aside");
+        assert.equal(reasonEnvelope.aside, "outer commentary aside");
 
-        const asstrInner = singleStatement(
+        const explanationInner = singleStatement(
             PlurnkParser.lowerMcpCall({
                 name: "mcp",
                 arguments: {
                     server: "plurnk",
                     tool: "read",
-                    arguments: { path: "src/index.ts", asstr: "inner asstr aside" },
+                    arguments: { path: "src/index.ts", explanation: "inner commentary aside" },
                 },
             }),
         );
-        assert.equal(asstrInner.aside, "inner asstr aside");
+        assert.equal(explanationInner.aside, "inner commentary aside");
 
         // 3. `pattern_mods` and unambiguous `[ims]+` `flags` fold onto `find`/`read` regex matchers; trailing space, mixed `/a/|/b` & `/a/|b`, and `//...` non-XPath regexes normalize
         const withPatternMods = singleStatement(
@@ -2000,37 +2057,37 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
             "statements tier strictly refuses multi-line code blocks in range",
         );
 
-        // 6. `asid*`/`aside*` 1-char typos (`asiden`, `asidet`, `asides`) and outer `{ plurnk: "plurnk" }` server-key echo (#1893) normalize on model tier while cross-verb `read({ text })` and statements tier refuse.
-        for (const typoKey of ["asiden", "asidet", "asides", "asida"] as const) {
-            const outerTypo = singleStatement(
+        // 6. Semantic commentary keys (`comment`, `reason`, `explanation`, `intent`) and outer `{ plurnk: "plurnk" }` server-key echo normalize on model tier while statements tier refuses (#1901).
+        for (const commentaryKey of ["comment", "reason", "explanation", "intent"] as const) {
+            const outerCommentary = singleStatement(
                 PlurnkParser.lowerMcpCall({
                     name: "mcp",
                     arguments: {
                         server: "plurnk",
                         tool: "find",
-                        [typoKey]: "find select query",
+                        [commentaryKey]: "find select query",
                         arguments: { path: "src/**", pattern: "~buildSelectQuery" },
                     },
                 }),
             );
-            assert.deepEqual(PlurnkParser.toMcpCall(outerTypo), {
+            assert.deepEqual(PlurnkParser.toMcpCall(outerCommentary), {
                 server: "plurnk",
                 tool: "find",
                 aside: "find select query",
                 arguments: { path: "src/**", pattern: "~buildSelectQuery" },
             });
 
-            const innerTypo = singleStatement(
+            const innerCommentary = singleStatement(
                 PlurnkParser.lowerMcpCall({
                     name: "mcp",
                     arguments: {
                         server: "plurnk",
                         tool: "sh",
-                        arguments: { [typoKey]: "check tree", text: "ls -la" },
+                        arguments: { [commentaryKey]: "check tree", text: "ls -la" },
                     },
                 }),
             );
-            assert.deepEqual(PlurnkParser.toMcpCall(innerTypo), {
+            assert.deepEqual(PlurnkParser.toMcpCall(innerCommentary), {
                 server: "plurnk",
                 tool: "sh",
                 aside: "check tree",
@@ -2040,10 +2097,10 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
             assert.equal(
                 PlurnkParser.lowerToolCall("plurnk", "find", {
                     path: "src/**",
-                    [typoKey]: "strict refusal",
+                    [commentaryKey]: "strict refusal",
                 }).items[0]?.kind,
                 "error",
-                `statements tier strictly refuses ${typoKey}`,
+                `statements tier strictly refuses ${commentaryKey}`,
             );
         }
 

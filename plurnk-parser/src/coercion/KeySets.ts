@@ -1,0 +1,390 @@
+// {§reno} {§parse-recovery} Key-set tables, runtime spelling maps, and semantic commentary-aside classification (#1901).
+import {
+    PLURNK_OPS,
+    isExecutionOp,
+    type PlurnkOp,
+    type Position,
+    type RuntimeTag,
+} from "@plurnk/plurnk-contracts";
+import { BUILTIN_STANDALONE_EXECUTORS } from "../ExpressionSerializer.ts";
+
+export interface ParseOptions {
+    readonly executors?: readonly string[];
+    readonly executorTargets?: Readonly<Record<string, readonly string[]>>;
+}
+
+export interface ParsedCall {
+    readonly chain: readonly string[];
+    readonly args: readonly unknown[];
+    readonly position: Position;
+    readonly aside?: string | null;
+}
+
+export const PLURNK_RUNTIME_TOOLS: ReadonlySet<string> = new Set([
+    "environment",
+    "env",
+    "mcp",
+    "members",
+    "personas",
+    "schedule",
+    "skills",
+    "question",
+    "storage",
+]);
+
+const JS_ALIAS_SPELLINGS: ReadonlySet<string> = new Set([
+    "ts",
+    "javascript",
+    "typescript",
+    "node",
+]);
+
+const SH_ALIAS_SPELLINGS: ReadonlySet<string> = new Set([
+    "bash",
+    "shell",
+]);
+
+const PYTHON3_ALIAS_SPELLINGS: ReadonlySet<string> = new Set([
+    "python",
+    "py",
+]);
+
+
+const COMMENTARY_ASIDE_KEYS: ReadonlySet<string> = new Set([
+    "description",
+    "explanation",
+    "comment",
+    "reason",
+    "what",
+    "why",
+    "intent",
+    "about",
+]);
+
+export const isModelAsideKey = (key: string): boolean =>
+    key.toLowerCase() === "aside";
+
+export const isCommentaryAsideKey = (key: string): boolean =>
+    COMMENTARY_ASIDE_KEYS.has(key);
+
+export const findCommentaryAside = (obj: Readonly<Record<string, unknown>>): string | null => {
+    for (const key of COMMENTARY_ASIDE_KEYS) {
+        const val = obj[key];
+        if (typeof val === "string" && val.trim().length > 0) {
+            return val.trim();
+        }
+    }
+    return null;
+};
+
+export const MODEL_PLURNK_INTROSPECTION_TOOLS: ReadonlySet<string> = new Set([
+    "describe",
+    "help",
+    "tools",
+]);
+
+export const MODEL_PLURNK_SEARCH_TOOLS: ReadonlySet<string> = new Set([
+    "glob",
+    "ls",
+    "list_dir",
+    "grep",
+    "search",
+    "list",
+]);
+
+export const MODEL_PLURNK_WRITE_TOOLS: ReadonlySet<string> = new Set([
+    "write",
+    "write_file",
+    "create_file",
+]);
+
+export const MODEL_PLURNK_EDIT_TOOLS: ReadonlySet<string> = new Set([
+    "multi_edit",
+    "multiedit",
+    "edit_file",
+    "edit_files",
+    "replace",
+    "str_replace",
+    "str_replace_editor",
+    "apply_edits",
+]);
+
+export const resolveModelExternalExecutor = (
+    rawServer: string,
+    executors?: readonly string[],
+): string | null => {
+    if (executors === undefined || executors.length === 0) return null;
+    const compact = rawServer.trim().toLowerCase().replaceAll(/[-_]/gu, "");
+    if (compact.length === 0) return null;
+    const matches = new Set<string>();
+    for (const exec of executors) {
+        const lower = exec.toLowerCase();
+        if (lower === "plurnk" || BUILTIN_STANDALONE_EXECUTORS.has(lower) || !isExecutionOp(lower)) continue;
+        if (lower.replaceAll(/[-_]/gu, "") === compact) {
+            matches.add(lower);
+        }
+    }
+    return matches.size === 1 ? ([...matches][0] ?? null) : null;
+};
+
+export const CORE_OP_MAP: ReadonlyMap<string, PlurnkOp> = new Map(
+    PLURNK_OPS.map((op) => [op.toLowerCase(), op]),
+);
+
+export const buildExecutorSpellings = (executors?: readonly string[]): Map<string, RuntimeTag> => {
+    const map = new Map<string, RuntimeTag>();
+    for (const builtin of BUILTIN_STANDALONE_EXECUTORS) {
+        if (isExecutionOp(builtin)) {
+            map.set(builtin, builtin);
+        }
+    }
+    map.set("plurnk", "plurnk");
+    for (const name of executors ?? []) {
+        const lower = name.toLowerCase();
+        if (isExecutionOp(lower)) {
+            map.set(lower, lower);
+        }
+    }
+    if (map.has("js")) {
+        for (const alias of JS_ALIAS_SPELLINGS) {
+            if (!map.has(alias)) {
+                map.set(alias, "js");
+            }
+        }
+    }
+    if (map.has("sh")) {
+        for (const alias of SH_ALIAS_SPELLINGS) {
+            if (!map.has(alias)) {
+                map.set(alias, "sh");
+            }
+        }
+    }
+    if (map.has("python3")) {
+        for (const alias of PYTHON3_ALIAS_SPELLINGS) {
+            if (!map.has(alias)) {
+                map.set(alias, "python3");
+            }
+        }
+    }
+    return map;
+};
+
+export const IGNORED_OPTION_KEYS: ReadonlySet<string> = new Set([
+    "id",
+    "call_id",
+    "tool_call_id",
+    "timeout",
+    "server",
+    "dependency_graph",
+    "change",
+    "effect",
+    "extent",
+    "tokens",
+    "details",
+    "mode",
+    "patternMode",
+]);
+
+export const MODEL_IGNORED_OPTION_KEYS: ReadonlySet<string> = new Set([
+    "tool",
+    "function",
+    "tags",
+    "keep",
+    "kind",
+    "status",
+    "budget",
+    "maxLines",
+    "max_lines",
+    "timeoutMs",
+    "timeout_ms",
+    "yieldTimeMs",
+    "yield_time_ms",
+]);
+
+
+export const READ_FIND_KEYS: ReadonlySet<string> = new Set([
+    "path", "paths", "target", "targets", "uri", "resource", "resources", "file_path", "filePath", "filepath", "file",
+    "range", "lines", "line", "scope", "region", "limit", "pattern", "matcher", "query",
+    "headers", "note", "aside",
+]);
+
+export const EDIT_KEYS: ReadonlySet<string> = new Set([
+    "path", "target", "uri", "resource", "file_path", "filePath", "filepath", "file",
+    "range", "lines", "line", "scope", "pattern", "matcher",
+    "oldText", "old_string", "old_text", "old_str", "oldStr", "old", "find", "original",
+    "newText", "new_string", "new_text", "new_str", "newStr", "file_text", "fileText", "new", "replace", "replacement", "content", "body", "text",
+    "edits", "headers", "aside",
+]);
+
+export const EDIT_ITEM_KEYS: ReadonlySet<string> = new Set([
+    "range", "lines", "line", "scope", "pattern", "matcher",
+    "oldText", "old_string", "old_text", "old_str", "oldStr", "old", "find", "original",
+    "newText", "new_string", "new_text", "new_str", "newStr", "file_text", "fileText", "new", "replace", "replacement", "content", "body", "text",
+]);
+
+export const MODEL_EDIT_ITEM_KEYS: ReadonlySet<string> = new Set([
+    ...EDIT_ITEM_KEYS,
+    "path", "target", "uri", "resource", "file_path", "filePath", "filepath", "file",
+    "headers", "aside",
+]);
+
+export const TRANSFER_KEYS: ReadonlySet<string> = new Set([
+    "from", "source", "src", "to", "destination", "dest",
+    "range", "lines", "line", "scope", "sourceRange", "fromRange",
+    "pattern", "matcher", "sourcePattern", "fromPattern",
+    "headers", "sourceHeaders", "fromHeaders",
+    "toRange", "destinationRange", "destRange",
+    "toPattern", "destinationPattern",
+    "toHeaders", "destinationHeaders",
+    "note", "aside",
+]);
+
+export const SELECTION_KEYS: ReadonlySet<string> = new Set([
+    "path", "target", "uri", "resource", "range", "lines", "line", "scope", "pattern", "matcher", "query", "headers",
+]);
+
+export const KILL_KEYS: ReadonlySet<string> = new Set([
+    "path", "paths", "target", "targets", "uri", "resource", "resources", "ids",
+    "session", "sessionId", "session_id", "stream", "streamId", "stream_id", "streams", "process", "processId", "process_id",
+    "file_path", "filePath", "filepath", "file",
+    "range", "lines", "line", "scope", "pattern", "matcher",
+    "remote", "headers", "aside",
+]);
+
+export const NOTE_STRUCTURED_KEYS = [
+    "title",
+    "discovery",
+    "discoveries",
+    "derivation",
+    "derivations",
+    "fact",
+    "facts",
+    "idea",
+    "ideas",
+    "plan",
+    "plans",
+    "decision",
+    "decisions",
+    "hypothesis",
+    "hypotheses",
+    "observation",
+    "observations",
+    "finding",
+    "findings",
+    "summary",
+] as const;
+
+export const NOTE_KEYS: ReadonlySet<string> = new Set([
+    "text", "content", "body", "note", "message",
+    ...NOTE_STRUCTURED_KEYS,
+    "path", "target", "uri", "resource", "range", "lines", "line", "scope", "aside",
+]);
+
+export const NOTE_COLLISION_KEYS: ReadonlySet<string> = new Set([
+    "command", "cmd", "script", "code", "cwd", "workdir", "working_directory", "workingDirectory", "args", "env",
+    "edits", "Edits", "changes", "replacements", "hunks", "operations",
+    "oldText", "old_string", "old_text", "old_str", "oldStr", "old",
+    "newText", "new_string", "new_text", "new_str", "newStr", "file_text", "fileText", "replace", "replacement", "pattern", "matcher",
+    "from", "source", "src", "to", "destination", "dest",
+    "recipient", "recipients", "attachments", "headers", "actor", "reply", "wake", "outputSchema", "prompt", "persona", "model", "effort", "scopes",
+    "seconds", "duration", "timeoutMs", "timeout_ms", "ms", "remote",
+]);
+
+const DELEGATION_KEYS: ReadonlySet<string> = new Set([
+    "target", "path", "uri", "resource", "session", "prompt", "body", "content", "text", "message", "aside",
+]);
+
+export const BARE_KEYS: ReadonlySet<string> = new Set([
+    ...DELEGATION_KEYS, "schema", "outputSchema",
+]);
+
+export const SPAWN_DELEGATION_KEYS: ReadonlySet<string> = new Set([
+    ...DELEGATION_KEYS, "persona", "model", "effort", "scopes", "outputSchema", "schema",
+]);
+
+export const FORK_DELEGATION_KEYS: ReadonlySet<string> = new Set([
+    ...SPAWN_DELEGATION_KEYS, "from",
+]);
+
+export const SEND_KEYS: ReadonlySet<string> = new Set([
+    "target", "targets", "to", "recipient", "recipients", "path", "paths", "uri", "uris", "resource", "resources", "session",
+    "actor", "reply", "wake", "outputSchema", "headers", "attachments", "text", "content", "body", "message", "json", "aside",
+]);
+
+export const CONCLUSION_KEYS: ReadonlySet<string> = new Set([
+    "target", "targets", "to", "recipient", "recipients", "path", "paths", "uri", "uris", "resource", "resources", "attachments",
+    "text", "content", "body", "message", "reason", "summary", "note", "json", "aside",
+]);
+
+export const DONE_KEYS: ReadonlySet<string> = new Set([
+    ...CONCLUSION_KEYS, "data",
+]);
+
+const CALLER_TARGET_ALIASES: ReadonlySet<string> = new Set([
+    "user",
+    "client",
+    "human",
+    "operator",
+    "caller",
+    "session://user",
+    "session://client",
+    "session://human",
+    "session://operator",
+    "session://caller",
+]);
+
+const CONCLUSION_SELF_TARGET_ALIASES: ReadonlySet<string> = new Set([
+    "done",
+    "fail",
+    "reply",
+    "response",
+    "self",
+    "current",
+    "default",
+    "open",
+]);
+
+export const isCallerTargetAlias = (raw: string): boolean =>
+    CALLER_TARGET_ALIASES.has(raw.trim().toLowerCase());
+
+export const isConclusionCallerAlias = (raw: string): boolean => {
+    const normalized = raw.trim().toLowerCase();
+    return (
+        CALLER_TARGET_ALIASES.has(normalized)
+        || CONCLUSION_SELF_TARGET_ALIASES.has(normalized)
+        || /^session:\/\/[^/]+\/?$/iu.test(raw.trim())
+    );
+};
+
+export const isBareScriptFilename = (runtime: string, value: unknown): value is string => {
+    if (typeof value !== "string") return false;
+    if (runtime === "js") {
+        return /^(?:\.{0,2}\/)?[A-Za-z0-9_./-]+\.(?:m?js|cjs|m?ts|cts)$/u.test(value);
+    }
+    if (runtime === "python3") {
+        return /^(?:\.{0,2}\/)?[A-Za-z0-9_./-]+\.py$/u.test(value);
+    }
+    return false;
+};
+
+export const WAIT_KEYS: ReadonlySet<string> = new Set([
+    "target", "for", "path", "uri", "resource", "session", "sessionId", "session_id", "stream", "streamId", "stream_id",
+    "seconds", "duration", "timeoutMs", "timeout_ms", "ms",
+    "text", "body", "content", "message", "reason", "note", "aside",
+]);
+
+export const BUILTIN_EXEC_KEYS: ReadonlySet<string> = new Set([
+    "text", "code", "command", "cmd", "body", "source", "prompt",
+    "cwd", "script", "target", "path", "file", "args", "env",
+    "range", "lines", "line", "scope", "aside",
+]);
+
+export const CALL_OPTIONS_KEYS: ReadonlySet<string> = new Set([
+    "range", "lines", "line", "scope", "aside",
+]);
+
+export const isMultilineSlashRegexText = (text: string): boolean =>
+    /[\r\n]/u.test(text)
+    && text.startsWith("/")
+    && !text.startsWith("//")
+    && /(?<!\\)\/[dgimsuvy]*$/u.test(text);
