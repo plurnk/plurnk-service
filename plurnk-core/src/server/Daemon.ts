@@ -494,6 +494,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                         optInDefinitions,
                         personaTokens,
                         { version: 1, definitions: parsedDefinitions },
+                        family,
                     );
                     for (const [alias, def] of evaluated) {
                         if (def.enabled) demanded.add(alias);
