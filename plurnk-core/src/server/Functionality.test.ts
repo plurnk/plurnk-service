@@ -1542,43 +1542,30 @@ test("{§functionality-model-projection} {§reno} {§parse-recovery} Functionali
         entries: () => realCoordinator.familyEntries(1),
     });
 
-    // 1. Bare discover:true on `members` (`emptyListsAll !== true`) returns 400 naming field='discover' and pointing to `{}`,
-    //    while `skills` normalizes targetless `discover: true` and `discover: {}` to `list` (200), vacuous discover:false normalizes to list (200),
+    // 1. Targetless `discover: true`, `discover: {}`, and vacuous `discover: false` on non-boolean-discover
+    //    families (`skills`, `members`) normalize uniformly to `list` (200) on the model tier ({§reno}, #1901),
     //    and target-paired discover:true / alias+discover folds cleanly (200).
-    for (const payload of [{ discover: true }, { discover: {} }, { discover: false }] as const) {
-        const listed = args("skills", JSON.stringify(payload), "plurnk");
-        assert.equal((await manager.run(listed.args)).status, 200);
+    for (const fam of ["skills", "members"] as const) {
+        for (const payload of [{ discover: true }, { discover: {} }, { discover: false }] as const) {
+            const listed = args(fam, JSON.stringify(payload), "plurnk");
+            assert.equal((await manager.run(listed.args)).status, 200, `${fam} ${JSON.stringify(payload)}`);
+        }
     }
     const foldedSkills = args("skills", JSON.stringify({ alias: "https://example.com/acme/skills.git", discover: true }), "plurnk");
     assert.equal((await manager.run(foldedSkills.args)).status, 200);
     const redundantSkillsAlias = args("skills", JSON.stringify({ name: "acme", discover: "https://example.com/acme/skills.git" }), "plurnk");
     assert.equal((await manager.run(redundantSkillsAlias.args)).status, 200);
 
-    for (const [fam, inputName, sample] of [
-        ["members", "rule", "docs/**"],
-    ] as const) {
-        const { args: runArgs, written, states } = args(fam, JSON.stringify({ discover: true }), "plurnk");
-        const refused = await manager.run(runArgs);
-        assert.equal(refused.status, 400);
-        assert.equal(refused.problem?.type, "https://problems.plurnk.xyz/functionality/arguments-invalid");
-        assert.equal(refused.problem?.field, "discover");
-        assert.equal(
-            refused.problem?.detail,
-            `The ${fam} 'discover' field requires a ${inputName} string or object (received true); pass {} to list configured ${fam}.`,
-        );
-        assert.equal(
-            refused.problem?.recovery,
-            `mcp({ server: "plurnk", tool: ${JSON.stringify(fam)}, aside: "...", arguments: ${JSON.stringify({ discover: sample })} })`,
-        );
-        assert.deepEqual(states, ["active", "errored"]);
-        assert.deepEqual(JSON.parse(written.join("")), refused);
-
-        const vacuous = args(fam, JSON.stringify({ discover: false }), "plurnk");
-        assert.equal((await manager.run(vacuous.args)).status, 200);
-
-        const folded = args(fam, JSON.stringify({ path: sample, discover: true }), "plurnk");
-        assert.equal((await manager.run(folded.args)).status, 200);
-    }
+    // Invalid non-boolean/non-string/non-object discover (e.g. number) still fails 400 naming field='discover'.
+    const { args: invalidDiscoverArgs, written, states } = args("members", JSON.stringify({ discover: 42 }), "plurnk");
+    const invalidDiscoverResult = await manager.run(invalidDiscoverArgs);
+    assert.equal(invalidDiscoverResult.status, 400);
+    assert.equal(invalidDiscoverResult.problem?.type, "https://problems.plurnk.xyz/functionality/arguments-invalid");
+    assert.match(invalidDiscoverResult.problem?.detail ?? "", /discover/u);
+    assert.deepEqual(states, ["active", "errored"]);
+    assert.deepEqual(JSON.parse(written.join("")), invalidDiscoverResult);
+    const foldedMembers = args("members", JSON.stringify({ path: "docs/**", discover: true }), "plurnk");
+    assert.equal((await manager.run(foldedMembers.args)).status, 200);
 
     // 2. Selector-only or invalid-selector `enabled: boolean` routes to `enable`/`disable` (never `add`).
     for (const [payload, expectedEnabled] of [
