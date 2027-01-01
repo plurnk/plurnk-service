@@ -627,6 +627,87 @@ test("{§file-snapshot-revision}: deletion of an unversioned projection preserve
     assert.equal(divergence?.after, "");
     assert.deepEqual((await fx.file.readEntry("doc.md", fx.ctx)).entry?.channels, {});
     assert.equal(await MembershipMaterialization.materializeMember("doc.md", fx.root, fx.ctx, new Map()), null);
+    const missingRead = await clientRead(fx.engine, fx.db, {
+        workspaceId: fx.ids.workspaceId,
+        sessionId: fx.ids.sessionId,
+        statement: readStmt(localPath("doc.md")),
+    });
+    assert.equal(missingRead.status, 404);
+    assert.match(missingRead.problem?.type ?? "", /\/entry-not-found$/u, "deleted tracked member READ returns entry-not-found rather than channel-not-found (#1892)");
+    assert.match(missingRead.problem?.detail ?? "", /No file exists at 'doc\.md'\./u);
+});
+
+test("{§file-snapshot-revision} {§read}: actively appended member files materialize an unsettled prefix for READ while preserving 409 edit-collision until quiescent (#1892)", async (t) => {
+    const fx = await fixture(t);
+    const logRel = "tmp/qemu-build.log";
+    const logAbs = join(fx.root, logRel);
+    await fs.mkdir(join(fx.root, "tmp"), { recursive: true });
+    await fs.writeFile(logAbs, "[1/10] Compiling a.c\n[2/10] Compiling b.c\n");
+    await fx.db.crud_register_workspace_member.get({
+        workspace_id: fx.ids.workspaceId,
+        scheme: "file",
+        authority: "",
+        pathname: logRel,
+        membership_origin: "constraint",
+    });
+
+    const realAcquire = FileSnapshot.acquire.bind(FileSnapshot);
+    let appendCount = 0;
+    let activeWriter = true;
+    t.mock.method(FileSnapshot, "acquire", async (targetPath: string, maxBytes: number | null) => {
+        if (activeWriter && targetPath === logAbs) {
+            appendCount += 1;
+            await fs.appendFile(logAbs, `[${2 + appendCount}/10] Compiling unit_${appendCount}.c\n`);
+            return null;
+        }
+        return realAcquire(targetPath, maxBytes);
+    });
+
+    // First pass while actively appending: publishes unsettled prefix (`synced_sig = NULL`) and serves READ (`-2,-1`) without 404 channel-not-found.
+    assert.equal(await MembershipMaterialization.materializeMember(logRel, fx.root, fx.ctx, new Map()), null);
+    const snap1 = await fx.db.crud_get_member_sig.get<{ synced_sig: string | null; mimetype: string | null }>({
+        workspace_id: fx.ids.workspaceId,
+        scheme: "file",
+        authority: "",
+        pathname: logRel,
+    });
+    assert.equal(snap1?.synced_sig, null, "moving snapshot keeps synced_sig NULL");
+    assert.equal(snap1?.mimetype, "text/markdown");
+
+    const tailMarks: [number, number] = [-2, -1];
+    const tailRead = await clientRead(fx.engine, fx.db, {
+        workspaceId: fx.ids.workspaceId,
+        sessionId: fx.ids.sessionId,
+        statement: { ...readStmt(localPath(logRel)), lineMarker: { marks: tailMarks } },
+    });
+    assert.equal(tailRead.status, 200, JSON.stringify(tailRead));
+    assert.match(String((tailRead as { content?: unknown }).content), /Compiling unit_1\.c/u);
+
+    // Unsettled moving baseline rejects EDIT and KILL with 409 edit-collision.
+    const editAttempt = await fx.file.edit(editStmt(localPath(logRel), "clobber\n", fullReplace), fx.ctx);
+    assert.equal(editAttempt.status, 409);
+    assert.match(editAttempt.problem?.type ?? "", /edit-collision$/u);
+    const killAttempt = await fx.file.deleteEntry(logRel, fx.ctx);
+    assert.equal(killAttempt.status, 409);
+    assert.match(killAttempt.problem?.type ?? "", /edit-collision$/u);
+
+    // Second pass while still actively appending updates `#body` and emits divergence evidence.
+    const movingDivergence = await MembershipMaterialization.materializeMember(logRel, fx.root, fx.ctx, new Map());
+    assert.notEqual(movingDivergence, null);
+    assert.match(movingDivergence?.after ?? "", /Compiling unit_2\.c/u);
+
+    // Once external writer stops, the next pass stamps a verified FileRevision so EDIT proposals succeed.
+    activeWriter = false;
+    await MembershipMaterialization.materializeMember(logRel, fx.root, fx.ctx, new Map());
+    const snapSettled = await fx.db.crud_get_member_sig.get<{ synced_sig: string | null }>({
+        workspace_id: fx.ids.workspaceId,
+        scheme: "file",
+        authority: "",
+        pathname: logRel,
+    });
+    assert.notEqual(snapSettled?.synced_sig, null, "quiescent pass stamps verified synced_sig");
+    const editSettled = await fx.file.edit(editStmt(localPath(logRel), "settled replacement\n", fullReplace), fx.ctx);
+    assert.equal(editSettled.status, 202);
 });
 
 for (const mutation of ["edit", "kill"] as const) {
