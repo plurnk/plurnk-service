@@ -195,7 +195,26 @@ export interface ApplicationPort extends HttpHost {
     /** {§provider-request-accounting} {§application-session-observation} Daemon or workspace token usage, spend, daily window series, and per-route model breakdown. */
     usageStatus?(args?: { readonly workspaceId?: number; readonly days?: number; readonly timeZone?: string }): Promise<ServiceUsageStatus>;
     registerSessionOwner(workspaceId: number, owner: SessionOwner): Promise<void>;
-    claimSessionOwner(args: { readonly workspaceId: number; readonly sessionId: number; readonly owner: string }): Promise<SessionOwner>;
+    claimSessionOwner(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly owner: string;
+        readonly posture?: { readonly interactive: boolean; readonly tools: readonly string[] };
+    }): Promise<SessionOwner>;
+    readSessionOwner?(args: { readonly workspaceId: number; readonly sessionId: number }): Promise<SessionOwner>;
+    acquireSessionControl?(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly controllerId: string;
+        readonly owner: string;
+        readonly interactive: boolean;
+        readonly tools: readonly string[];
+    }): Promise<SessionOwner>;
+    releaseSessionControl?(args: {
+        readonly controllerId: string;
+        readonly workspaceId?: number;
+        readonly sessionId?: number;
+    }): Promise<void>;
     configurationNotices(workspaceId?: number): readonly Notice[];
     listClientDisplayCapabilities(): Promise<ClientDisplayCapabilities>;
     listModuleActions(): ApplicationActionDescriptor[];

@@ -1,6 +1,7 @@
 // {§acp-session-owner} {§acp-proposal-resolve} {§acp-topology-scope}
 // Per-connection ACP v2 AgentApp factory and JSON-RPC request/notification coordinator.
 
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { McpOverAcpHttpBridge } from "@agentclientprotocol/sdk/experimental/mcp-http";
 import {
@@ -112,6 +113,7 @@ export const createConnectionAgent = (
     };
 
     const peer: AcpPeer = {
+        controllerId: `acp:${randomUUID()}`,
         subject: connInfo.subject ?? null,
         ...(connInfo.handle !== undefined ? { handle: connInfo.handle } : {}),
         ...(connInfo.name !== undefined ? { name: connInfo.name } : {}),
@@ -273,6 +275,7 @@ export const createConnectionAgent = (
                     bound.translator.clear();
                 }
                 peer.sessions.clear();
+                void seam.releaseSessionControl?.({ controllerId: peer.controllerId }).catch(() => undefined);
             })
             .catch(() => undefined);
     });

@@ -1005,8 +1005,36 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#places.registerSessionOwner(workspaceId, owner);
     }
 
-    claimSessionOwner(args: { workspaceId: number; sessionId: number; owner: string }): Promise<SessionOwner> {
+    readSessionOwner(args: { readonly workspaceId: number; readonly sessionId: number }): Promise<SessionOwner> {
+        return this.#places.readSessionOwner(args);
+    }
+
+    claimSessionOwner(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly owner: string;
+        readonly posture?: { readonly interactive: boolean; readonly tools: readonly string[] };
+    }): Promise<SessionOwner> {
         return this.#places.claimSessionOwner(args);
+    }
+
+    acquireSessionControl(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly controllerId: string;
+        readonly owner: string;
+        readonly interactive: boolean;
+        readonly tools: readonly string[];
+    }): Promise<SessionOwner> {
+        return this.#places.acquireSessionControl(args);
+    }
+
+    releaseSessionControl(args: {
+        readonly controllerId: string;
+        readonly workspaceId?: number;
+        readonly sessionId?: number;
+    }): Promise<void> {
+        return this.#places.releaseSessionControl(args);
     }
 
     pendingProposals(workspaceId: number): Promise<ProposalProjection[]> {
@@ -2238,6 +2266,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#started = false;
         this.#sessionPrincipals.clear();
         this.#sessionCausalActors.clear();
+        this.#places.clearControlLeases();
         await this.#workspaceFileRooms.closeAll();
         await stopDaemon({
             db: this.#db,

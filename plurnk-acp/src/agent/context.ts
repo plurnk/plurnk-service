@@ -10,7 +10,7 @@ import type { ActorDirectory } from "../actors.ts";
 import type { ResolvedModuleOptions } from "../config.ts";
 import type { OptionSyncTracker } from "../events.ts";
 import type { GateTracker } from "../gates.ts";
-import { OWNER_ADDRESS, isAcpOwnerAddress, type AcpPeer, type BoundSession } from "../sessions.ts";
+import { OWNER_ADDRESS, type AcpPeer, type BoundSession } from "../sessions.ts";
 
 export interface PromptIdempotencyEntry {
     readonly promptHash: string;
@@ -175,7 +175,7 @@ export const cancelSubtreeWork = async (
     ]);
     for (const p of proposals) {
         if (subtreeIds.has(p.sessionId) && p.disposition.decision === "review") {
-            const ownerAddress = isAcpOwnerAddress(p.owner) ? p.owner : OWNER_ADDRESS;
+            const ownerAddress = OWNER_ADDRESS;
             await seam
                 .resolveProposal(p.logEntryId, { decision: "cancel" }, { workspaceId, address: ownerAddress })
                 .catch(() => undefined);
@@ -183,7 +183,7 @@ export const cancelSubtreeWork = async (
     }
     for (const i of interactions) {
         if (subtreeIds.has(i.sessionId)) {
-            const ownerAddress = isAcpOwnerAddress(i.recipient) ? i.recipient : OWNER_ADDRESS;
+            const ownerAddress = OWNER_ADDRESS;
             await seam
                 .resolveClientInteraction(
                     i.interactionId,

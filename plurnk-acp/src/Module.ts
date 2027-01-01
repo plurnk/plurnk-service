@@ -361,6 +361,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 bound.translator.clear();
             }
             peer.sessions.clear();
+            void this.#seam.releaseSessionControl?.({ controllerId: peer.controllerId }).catch(() => undefined);
         }
         await this.#acpServer.close();
         for (const res of [...this.#sseResponses]) {

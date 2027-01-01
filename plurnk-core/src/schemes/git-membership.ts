@@ -534,15 +534,19 @@ export default class GitMembership {
             }
         }
         const effectiveRows = await effectiveMembersOverlayRows(db, workspaceId, root);
-        const includedByExplicitDefinition = effectiveRows.some(
+        const explicitMembersRules = effectiveRows.filter(
             (r) =>
                 r.effect === "include"
                 && r.source === "members"
-                && !isGitRule(r.glob)
+                && r.glob !== "git:**"
                 && r.glob !== "**/AGENTS.md"
-                && r.glob !== "**/AGENTS.local.md"
-                && PathGlob.matches(key, r.glob),
+                && r.glob !== "**/AGENTS.local.md",
         );
+        const matchingPathRules = explicitMembersRules.filter((r) => !isGitRule(r.glob) && PathGlob.matches(key, r.glob));
+        const matchingGitRules = explicitMembersRules.filter(
+            (r) => isGitRule(r.glob) && PathGlob.matches(key, gitInnerPattern(r.glob), { dot: true }),
+        );
+        const includedByExplicitDefinition = matchingPathRules.length > 0 || matchingGitRules.length > 0;
         const isLocalAgentsPath = !outsideRoot && (key === "AGENTS.local.md" || key.endsWith("/AGENTS.local.md"));
         const coveredByAgentsLocalRule = isLocalAgentsPath
             && effectiveRows.some((r) => r.effect === "include" && r.glob === "**/AGENTS.local.md");
@@ -577,11 +581,22 @@ export default class GitMembership {
             };
         }
 
+        const repository = await GitMembership.#governingRepository(db, workspaceId, root, key, signal);
         if (includedByExplicitDefinition) {
-            return { ok: true, incorporation: "definition" };
+            // {§membership} (#1897): Scoped `git:<dir>/**` and repo-root `<dir>/**` resolve via `git ls-files`,
+            // so a newly created untracked file needs a `creation` record to remain visible until tracked.
+            const rootRepo = await GitMembership.#activeAutomaticRepository(db, workspaceId, root, signal);
+            const pathRuleScansViaDisk = matchingPathRules.some((r) => {
+                if (repository === null || (r.glob !== "**" && !r.glob.endsWith("/**"))) return true;
+                const dirKey = r.glob === "**" ? "." : r.glob.slice(0, -3);
+                if (PathSyntax.hasGlob(dirKey)) return true;
+                const absDir = resolve(root, dirKey);
+                const scansAsGitRepoRoot = absDir === repository && (r.glob === "**" || r.glob.startsWith("../") || repository !== rootRepo);
+                return !scansAsGitRepoRoot;
+            });
+            return { ok: true, incorporation: pathRuleScansViaDisk ? "definition" : "creation" };
         }
 
-        const repository = await GitMembership.#governingRepository(db, workspaceId, root, key, signal);
         if (coveredByAgentsLocalRule) {
             const rootRepo = await GitMembership.#activeAutomaticRepository(db, workspaceId, root, signal);
             const inSameBoundary = repository === rootRepo && !key.split("/").some((seg) => seg === "node_modules" || seg.startsWith("."));
@@ -1278,6 +1293,89 @@ export default class GitMembership {
     }
 
     // The files one include pattern names on disk — the members family's preview of an `add`.
+    // {§membership} (#1897) Determine whether `key` is tracked by a separate Git repository
+    // (sibling or nested repo distinct from the workspace root repository).
+    static async externalTrackedRepository(
+        db: Db,
+        workspaceId: number,
+        key: string,
+        signal: AbortSignal | undefined,
+    ): Promise<{ readonly repoRoot: string; readonly repoRel: string } | null> {
+        const root = await GitMembership.#loadWorkspaceRoot(db, workspaceId);
+        if (root === null) return null;
+        const policy = GitMembership.#policyFailClosed();
+        if (policy.mode === "none") return null;
+        if (policy.mode === "confined") {
+            if (!(await ProjectRootPolicy.isWithinDirectory(policy.base, root))) return null;
+            if (GitMembership.#isOutsidePattern(key) || !(await ProjectRootPolicy.isWithinDirectory(root, resolve(root, key)))) {
+                return null;
+            }
+        }
+        const rootRepository = await GitMembership.#activeAutomaticRepository(db, workspaceId, root, signal);
+        const keyRepository = await GitMembership.#governingRepository(db, workspaceId, root, key, signal);
+        if (keyRepository === null || keyRepository === rootRepository) return null;
+        const tracked = await GitMembership.#projectMembers(root, keyRepository, signal);
+        if (!tracked.includes(key)) return null;
+        const rawRel = relative(root, keyRepository).replaceAll("\\", "/");
+        const repoRel = Namespace.canonicalize(rawRel, root) ?? rawRel;
+        return { repoRoot: keyRepository, repoRel };
+    }
+
+    static async #gitRuleRepository(
+        root: string,
+        pattern: string,
+        gitAllowed: boolean,
+        rootRepository: string | null,
+        policy: ParsedProjectRootPolicy,
+        signal: AbortSignal | undefined,
+    ): Promise<string | null> {
+        if (!gitAllowed) return null;
+        if (isGitRule(pattern)) {
+            const inner = gitInnerPattern(pattern);
+            const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(inner);
+            if (policy.mode === "confined") {
+                if (GitMembership.#isOutsidePattern(inner)) return null;
+                if (staticPrefix.length > 0 && !(await ProjectRootPolicy.isWithinDirectory(root, resolve(root, staticPrefix)))) {
+                    return null;
+                }
+            }
+            const absTarget = staticPrefix.length === 0 ? root : resolve(root, staticPrefix);
+            const targetStat = await stat(absTarget).catch(() => null);
+            const lookupDir = targetStat?.isDirectory() === true
+                ? absTarget
+                : targetStat?.isFile() === true
+                    ? dirname(absTarget)
+                    : null;
+            if (lookupDir === null) return null;
+            const { repository } = await GitMembership.#automaticRepository(lookupDir, signal, root);
+            if (repository === null) return null;
+            if (
+                inner !== "**"
+                && staticPrefix.length > 0
+                && lookupDir !== repository
+                && !(await ProjectRootPolicy.isWithinDirectory(repository, lookupDir))
+            ) {
+                return null;
+            }
+            return repository;
+        }
+        if (pattern === "**" || pattern.endsWith("/**")) {
+            const dirKey = pattern === "**" ? "." : pattern.slice(0, -3);
+            if (dirKey.length > 0 && !PathSyntax.hasGlob(dirKey)) {
+                const absDir = resolve(root, dirKey);
+                if ((await stat(absDir).catch(() => null))?.isDirectory() === true) {
+                    const { repository } = await GitMembership.#automaticRepository(absDir, signal, root);
+                    if (repository !== null && absDir === repository) {
+                        if (pattern === "**" || pattern.startsWith("../") || repository !== rootRepository) {
+                            return repository;
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     static async scanPattern(
         db: Db,
         workspaceId: number,
@@ -1285,13 +1383,33 @@ export default class GitMembership {
         pattern: string,
         signal: AbortSignal | undefined,
     ): Promise<string[]> {
+        return (await GitMembership.previewPattern(db, workspaceId, root, pattern, signal)).files;
+    }
+
+    // {§membership} (#1897) Preview one include pattern alongside its single-authority resolution strategy
+    // (`git` via `git ls-files` + repo path vs. filesystem `glob`).
+    static async previewPattern(
+        db: Db,
+        workspaceId: number,
+        root: string,
+        pattern: string,
+        signal: AbortSignal | undefined,
+    ): Promise<{ readonly files: string[]; readonly resolution: "git" | "glob"; readonly repository: string | null }> {
         const wsEnv = await WorkspaceConfig.resolve(db, workspaceId);
         const gitAllowed = wsEnv.PLURNK_SERVICE_GIT_ALLOWED === "1";
-        const repository = gitAllowed
+        const policy = GitMembership.#policyFailClosed();
+        const rootRepository = gitAllowed
             ? (await GitMembership.#automaticRepository(root, signal)).repository
             : null;
-        const isUnrootedHome = repository === null && resolve(root) === new HostPaths().home;
-        return GitMembership.#scanIncluded(root, [pattern], signal, gitAllowed, repository, isUnrootedHome);
+        const isUnrootedHome = rootRepository === null && resolve(root) === new HostPaths().home;
+        const files = await GitMembership.#scanIncluded(root, [pattern], signal, gitAllowed, rootRepository, isUnrootedHome);
+        const gitRepo = await GitMembership.#gitRuleRepository(root, pattern, gitAllowed, rootRepository, policy, signal);
+        if (gitRepo !== null) {
+            const rawRel = relative(root, gitRepo).replaceAll("\\", "/");
+            const repoRel = rawRel.length === 0 ? "." : (Namespace.canonicalize(rawRel, root) ?? rawRel);
+            return { files, resolution: "git", repository: repoRel };
+        }
+        return { files, resolution: "glob", repository: null };
     }
 
     // Which of `paths` the active workspace ignore stack (`.ignore` > `.gitignore`) ignores, in at most
@@ -1398,24 +1516,11 @@ export default class GitMembership {
                 continue;
             }
             if (isGitRule(pattern)) {
-                if (!gitAllowed) continue;
-                const inner = gitInnerPattern(pattern);
-                const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(inner);
-                if (policy.mode === "confined") {
-                    if (GitMembership.#isOutsidePattern(inner)) continue;
-                    if (staticPrefix.length > 0 && !(await ProjectRootPolicy.isWithinDirectory(root, resolve(root, staticPrefix)))) {
-                        continue;
-                    }
-                }
-                const absDir = staticPrefix.length === 0 ? root : resolve(root, staticPrefix);
-                if ((await stat(absDir).catch(() => null))?.isDirectory() !== true) continue;
-                const { repository } = await GitMembership.#automaticRepository(absDir, signal, root);
+                const repository = await GitMembership.#gitRuleRepository(root, pattern, gitAllowed, null, policy, signal);
                 if (repository === null) continue;
-                if (inner !== "**" && staticPrefix.length > 0 && absDir !== repository && !(await ProjectRootPolicy.isWithinDirectory(repository, absDir))) {
-                    continue;
-                }
+                const inner = gitInnerPattern(pattern);
                 for (const tracked of await GitMembership.#projectMembers(root, repository, signal)) {
-                    if (inner === "**" || PathGlob.matches(tracked, inner)) {
+                    if (inner === "**" || PathGlob.matches(tracked, inner, { dot: true })) {
                         matches.add(tracked);
                     }
                 }

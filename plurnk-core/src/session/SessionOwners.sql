@@ -14,7 +14,10 @@ CREATE TRIGGER session_owner_inherit
 AFTER INSERT ON sessions
 WHEN EXISTS (SELECT 1 FROM sessions WHERE id = NEW.parent_session_id)
 BEGIN
-    UPDATE sessions SET owner = (SELECT owner FROM sessions WHERE id = NEW.parent_session_id)
+    UPDATE sessions
+    SET owner = (SELECT owner FROM sessions WHERE id = NEW.parent_session_id),
+        owner_interactive = (SELECT owner_interactive FROM sessions WHERE id = NEW.parent_session_id),
+        owner_tools = (SELECT owner_tools FROM sessions WHERE id = NEW.parent_session_id)
     WHERE id = NEW.id;
 END;
 
@@ -34,12 +37,18 @@ ON CONFLICT (workspace_id, address) DO NOTHING;
 SELECT address, tools, interactive FROM session_owners WHERE workspace_id = $workspace_id AND address = $address;
 
 -- PREP: session_owner_read
-SELECT o.address, o.tools, o.interactive
+SELECT
+    o.address,
+    COALESCE(w.owner_tools, o.tools) AS tools,
+    COALESCE(w.owner_interactive, o.interactive) AS interactive
 FROM sessions w JOIN session_owners o ON o.workspace_id = w.workspace_id AND o.address = w.owner
 WHERE w.id = $session_id;
 
 -- PREP: session_owner_for_loop
-SELECT o.address, o.tools, o.interactive
+SELECT
+    o.address,
+    COALESCE(w.owner_tools, o.tools) AS tools,
+    COALESCE(w.owner_interactive, o.interactive) AS interactive
 FROM loops l JOIN sessions w ON w.id = l.session_id
 JOIN session_owners o ON o.workspace_id = w.workspace_id AND o.address = w.owner
 WHERE l.id = $loop_id;
@@ -58,7 +67,10 @@ WITH RECURSIVE tree(id) AS (
     SELECT w.id FROM sessions w JOIN tree ON w.parent_session_id = tree.id
     WHERE w.origin != '_plurnk'
 )
-UPDATE sessions SET owner = $owner
+UPDATE sessions
+SET owner = $owner,
+    owner_interactive = CASE WHEN $has_posture = 1 THEN $owner_interactive ELSE NULL END,
+    owner_tools = CASE WHEN $has_posture = 1 THEN $owner_tools ELSE NULL END
 WHERE id IN (SELECT id FROM tree);
 
 -- PREP: session_owner_claim_interactions

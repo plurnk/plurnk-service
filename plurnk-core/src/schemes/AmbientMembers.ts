@@ -64,7 +64,11 @@ export default class AmbientMembers {
                 const candidates = await eligible(keys);
                 const admitted = [...await args.admit(candidates)];
                 for (const key of admitted) {
-                    args.notice({ source: "scheme:file", kind: "member_added", level: "info", message: `'${key}' is now a member of this workspace.` });
+                    const externalRepo = await GitMembership.externalTrackedRepository(db, workspaceId, key, signal);
+                    const message = externalRepo !== null
+                        ? `'${key}' is now a member of this workspace (tracked by git repository '${externalRepo.repoRel}'; attach '${externalRepo.repoRel}' via members to include the repository).`
+                        : `'${key}' is now a member of this workspace.`;
+                    args.notice({ source: "scheme:file", kind: "member_added", level: "info", message });
                 }
                 return admitted;
             },

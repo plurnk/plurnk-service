@@ -77,8 +77,8 @@ const readIgnoreFileAt = async (
 };
 
 export default class PathGlob {
-    static matches(pathname: string, pattern: string): boolean {
-        return minimatch(pathname, pattern, options);
+    static matches(pathname: string, pattern: string, opts?: { readonly dot?: boolean }): boolean {
+        return minimatch(pathname, pattern, opts?.dot === true ? ignoreMatchOptions : options);
     }
 
     // {§membership} Parse one `.ignore` / `.gitignore` file under gitignore(5) / ripgrep syntax.

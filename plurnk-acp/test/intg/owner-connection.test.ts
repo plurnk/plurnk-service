@@ -806,7 +806,12 @@ test(
             });
             const inlineRow = await daemon.readSession({ workspaceId: workspace.id, identity: { name: "inline" } });
             assert.ok(inlineRow);
-            assert.equal(inlineRow.owner, "acp://operator/noninteractive");
+            assert.equal(inlineRow.owner, "acp://operator");
+            assert.deepEqual(await daemon.readSessionOwner({ workspaceId: workspace.id, sessionId: inlineRow.id }), {
+                address: "acp://operator",
+                interactive: false,
+                tools: [],
+            });
             await waitForDb(
                 () => daemon.listSessionLoops({ workspaceId: workspace.id, sessionId: inlineRow.id }),
                 (loops: Array<{ terminalResult: { status: number } | null }>) =>
@@ -829,7 +834,12 @@ test(
             });
             const roomRow = await daemon.readSession({ workspaceId: workspace.id, identity: { name: "room" } });
             assert.ok(roomRow);
-            assert.equal(roomRow.owner, "acp://operator/noninteractive?tools=request_approval");
+            assert.equal(roomRow.owner, "acp://operator");
+            assert.deepEqual(await daemon.readSessionOwner({ workspaceId: workspace.id, sessionId: roomRow.id }), {
+                address: "acp://operator",
+                interactive: false,
+                tools: ["request_approval"],
+            });
             await waitForDb(
                 () => daemon.listSessionLoops({ workspaceId: workspace.id, sessionId: roomRow.id }),
                 (loops: Array<{ terminalResult: { status: number } | null }>) =>
@@ -896,6 +906,21 @@ test(
                     loops.length >= 2 && loops.every(({ terminalResult }) => terminalResult?.status === 200),
             );
             assert.equal(roomPermissions, 2, "#room still received session/request_permission after auto-reconnect");
+
+            // Step 5: Disconnecting the interactive peer (`dmClient`) while `auxClient` (`interactive: false`)
+            //         remains bound recomputes `#dm`'s effective posture in Core to `interactive: false` (#1896),
+            //         and disconnecting the last controller preserves the durable posture in SQLite.
+            dmClient.close();
+            await waitForDb(
+                () => daemon.readSessionOwner({ workspaceId: workspace.id, sessionId: dmRow.id }),
+                (owner: { interactive: boolean; tools: readonly string[] }) => !owner.interactive && owner.tools.length === 0,
+            );
+            auxClient.close();
+            assert.deepEqual(await daemon.readSessionOwner({ workspaceId: workspace.id, sessionId: dmRow.id }), {
+                address: "acp://operator",
+                interactive: false,
+                tools: [],
+            });
         } finally {
             auxClient.close();
             roomClient.close();
