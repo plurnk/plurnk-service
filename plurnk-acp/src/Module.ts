@@ -251,7 +251,13 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         this.#seam = seam;
         this.#wss = new WebSocketServer({
             noServer: true,
-            handleProtocols: (protocols) => (protocols.has("acp") ? "acp" : protocols.values().next().value ?? false),
+            handleProtocols: (protocols) => {
+                if (protocols.has("acp")) return "acp";
+                for (const proto of protocols) {
+                    if (!proto.toLowerCase().startsWith("bearer.")) return proto;
+                }
+                return false;
+            },
         });
         this.#acpServer = new AcpServer({
             createAgent: () => {
