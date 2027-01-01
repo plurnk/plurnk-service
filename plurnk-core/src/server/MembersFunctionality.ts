@@ -55,7 +55,7 @@ type MembersResolution = {
     readonly ignored: number;
 };
 
-const GLOB_DESCRIPTION = "A shell-path glob relative to the project root (`docs/**`, `*.md`, `../shared/*.json`) or `git:**` / `git:<dir>/**` for tracked Git files. A leading `!` excludes matching members; an exclusion wins over every inclusion.";
+const GLOB_DESCRIPTION = "A path, directory, or shell-path glob relative to the project root (`docs/**`, `*.md`, `../shared`) or `git:**` / `git:<dir>/**` for tracked Git files (attaching a Git repository directory resolves via `git ls-files`). A leading `!` excludes matching members; an exclusion wins over every inclusion.";
 
 // {§functionality-replacement} — what `add` takes: the globs, each one definition.
 const ADD: JsonSchema = Object.freeze({
@@ -235,9 +235,12 @@ const canonicalizeDirectoryGlob = async (rawGlob: string, root: string | null): 
 };
 
 const subtreePrefixOfGlob = (glob: string, root: string | null): string | null => {
-    if (isExclusion(glob) || isGitRule(patternOf(glob))) return null;
-    const canonical = keyPattern(patternOf(glob), root);
-    if (canonical === "**") return "";
+    if (isExclusion(glob)) return null;
+    const raw = patternOf(glob);
+    const git = isGitRule(raw);
+    const unwrapped = git ? gitInnerPattern(raw) : raw;
+    const canonical = keyPattern(unwrapped, root);
+    if (canonical === "**") return git ? null : "";
     if (canonical.endsWith("/**")) {
         const prefix = canonical.slice(0, -3);
         if (!PathSyntax.hasGlob(prefix)) return prefix;
@@ -428,19 +431,26 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                 },
             };
         }
-        const matched = (await GitMembership.scanPattern(this.#db, workspaceId, overlay.root, pattern, undefined)).toSorted();
+        const preview = await GitMembership.previewPattern(this.#db, workspaceId, overlay.root, pattern, undefined);
+        const matched = preview.files.toSorted();
         const members = new Set(overlay.members);
         const fresh = matched.filter((path) => !members.has(path));
-        const ignored = isGitRule(pattern)
+        const ignored = preview.resolution === "git"
             ? new Set<string>()
             : await GitMembership.ignoredSubset(this.#db, workspaceId, fresh, undefined);
+        const repoLabel = preview.repository !== null ? ` of '${preview.repository}'` : "";
+        const summary = preview.resolution === "git"
+            ? `would include ${count(fresh.length, "file")} via git ls-files${repoLabel} (${matched.length - fresh.length} already members; .gitignore respected)${sample(fresh, previewLimit)}`
+            : `would include ${count(fresh.length, "file")} (${matched.length - fresh.length} already members, ${ignored.size} gitignored)${sample(fresh, previewLimit)}`;
         return {
             ...candidate,
-            summary: `would include ${count(fresh.length, "file")} (${matched.length - fresh.length} already members, ${ignored.size} gitignored)${sample(fresh, previewLimit)}`,
+            summary,
             detail: {
                 kind: "preview",
                 effect: "include",
                 pattern,
+                resolution: preview.resolution,
+                ...(preview.repository !== null ? { repository: preview.repository } : {}),
                 matched: matched.length,
                 fresh: fresh.length,
                 alreadyMembers: matched.length - fresh.length,
@@ -494,6 +504,28 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                 // {§membership}
                 summary: `not a member — git ignores it (\`${ignoredBy.file}\` line ${ignoredBy.line}); add this definition to include it`,
                 detail: { kind: "verdict", verdict: "ignored", path: key, matched: 1, fresh: 1, alreadyMembers: 0, ignored: 1, files: [key] },
+            };
+        }
+        const externalRepo = await GitMembership.externalTrackedRepository(this.#db, workspaceId, key, undefined);
+        if (externalRepo !== null) {
+            const repoGlob = `${externalRepo.repoRel}/**`;
+            return {
+                alias: repoGlob,
+                definition: { glob: repoGlob },
+                provenance: { kind: "candidate", source: key },
+                summary: `not a member — tracked by git repository '${externalRepo.repoRel}'; add '${repoGlob}' to attach the repository, or '${key}' for this file alone`,
+                detail: {
+                    kind: "verdict",
+                    verdict: "candidate",
+                    path: key,
+                    repository: externalRepo.repoRel,
+                    trackedByRepository: true,
+                    matched: 1,
+                    fresh: 1,
+                    alreadyMembers: 0,
+                    ignored: 0,
+                    files: [key],
+                },
             };
         }
         return {
@@ -592,7 +624,10 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         const root = await GitMembership.workspaceRoot(this.#db, identity.workspaceId);
         const dirGlobs = admittedAliases
             .filter((alias) => subtreePrefixOfGlob(alias, root) !== null)
-            .map((alias) => keyPattern(patternOf(alias), root));
+            .map((alias) => {
+                const raw = patternOf(alias);
+                return keyPattern(isGitRule(raw) ? gitInnerPattern(raw) : raw, root);
+            });
         const admittedSet = new Set(admittedAliases);
         const retired: string[] = [];
         if (dirGlobs.length > 0) {

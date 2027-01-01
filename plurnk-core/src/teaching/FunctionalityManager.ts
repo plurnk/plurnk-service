@@ -408,7 +408,7 @@ export default class FunctionalityManager extends BaseExecutor {
                     { type: "string", minLength: 1 },
                     { type: "array", minItems: 1, items: { type: "string", minLength: 1 } },
                 ],
-                description: "A shell-path glob or array of globs relative to the project root (leading ! excludes).",
+                description: "A file path, directory (including sibling/nested Git repositories like ../repo, resolved via git ls-files), shell-path glob, or array of globs relative to the project root (leading ! excludes; optional git:<dir>/**).",
             };
             for (const [key, prop] of Object.entries(rawProperties)) {
                 if (key === "files" || key === "file" || key === "scope") continue;

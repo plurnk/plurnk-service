@@ -343,6 +343,7 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
                 kind: "preview",
                 effect: "include",
                 pattern: "*.md",
+                resolution: "glob",
                 matched: 3,
                 fresh: 2,
                 alreadyMembers: 1,
@@ -856,11 +857,13 @@ test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: 
             const createdInRepo = await operate("await plurnk.edit({\"path\":\"ptl/repo/created.md\",\"content\":\"new\"});") as { status: number };
             assert.equal(createdInRepo.status, 200);
             assert.equal(await memberOf(db, homeWs, "ptl/repo/created.md"), true);
+            await daemon.settleFunctionality(homeWs);
+            assert.equal(await memberOf(db, homeWs, "ptl/repo/created.md"), true, "untracked created file inside git-ls-files repo stays a member across reconcile via creation constraint (#1897)");
 
             // `ptl` now contains active members, so rootNonMembers.dirs drops from 2 to 1 (only Downloads remains empty of members).
             assert.deepEqual(await membersSectionOf(homeWs, homeSession, homeLoop), {
                 members: 4, // .gitignore, a.md, b.md, created.md
-                rules: 5,   // 3 default host rules + !ptl/repo/secret.md + ptl/repo/**
+                rules: 6,   // 3 default host rules + !ptl/repo/secret.md + ptl/repo/** + creation constraint ptl/repo/created.md
                 autoAdd: true,
                 rootNonMembers: { files: 2, dirs: 1 },
                 git: null,
@@ -1163,6 +1166,147 @@ test("{§membership} {§membership-auto-add}: hierarchical ripgrep .ignore compo
         } finally {
             await daemon.stop();
             await db.close();
+        }
+    });
+});
+
+test("{§membership} {§membership-auto-add} canonical sister-repo parity matrix: dotfiles, exact git:<file>, coalescing, create-scope, discover attribution, and autoAdd notices (#1897)", { timeout: 30_000 }, async (t) => {
+    serverProposals(t, "accept");
+    const parentDir = await mkdtemp(join(tmpdir(), "plurnk-sister-1897-"));
+    const primaryRoot = join(parentDir, "primary");
+    const sisterRoot = join(parentDir, "sister");
+    await mkdir(primaryRoot, { recursive: true });
+    await mkdir(sisterRoot, { recursive: true });
+    const git = (cwd: string, args: string[]) => execFileP("git", args, { cwd, env: hermeticGitEnv() });
+    await git(primaryRoot, ["init", "-q"]);
+    await writeFile(join(primaryRoot, "README.md"), "# primary\n");
+    await git(primaryRoot, ["add", "README.md"]);
+    await git(primaryRoot, ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "-m", "chore: primary"]);
+
+    await git(sisterRoot, ["init", "-q"]);
+    await writeFile(join(sisterRoot, ".gitignore"), "node_modules/\ndist/\n");
+    await writeFile(join(sisterRoot, ".env.defaults"), "PORT=1066\n");
+    await writeFile(join(sisterRoot, ".npmrc"), "save-exact=true\n");
+    await writeFile(join(sisterRoot, "AGENTS.md"), "# sister agents\n");
+    await writeFile(join(sisterRoot, "README.md"), "# sister\n");
+    await mkdir(join(sisterRoot, "node_modules", "pkg"), { recursive: true });
+    await writeFile(join(sisterRoot, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
+    await mkdir(join(sisterRoot, "dist"), { recursive: true });
+    await writeFile(join(sisterRoot, "dist", "out.js"), "export {};\n");
+    await git(sisterRoot, ["add", ".gitignore", ".env.defaults", ".npmrc", "AGENTS.md", "README.md"]);
+    await git(sisterRoot, ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "-m", "chore: sister"]);
+
+    await withEnv({ PLURNK_SERVICE_PROJECT_ROOT_BASE: "", PLURNK_SERVICE_FILE_CREATE_SCOPE: "root", PLURNK_MEMBERS_AUTO_ADD: "1", PLURNK_SERVICE_EFFECT_READ: "accept" }, async () => {
+        const db = await openMigrated();
+        const notices: Array<{ kind: string; message: string }> = [];
+        const provider = new Mock({
+            contextWindow: 1_000_000,
+            responses: [
+                mcpMockTurn([
+                    'await plurnk.read({"path":"../sister/AGENTS.md"});',
+                    'await plurnk.note({"text":"Read sister AGENTS.md via autoAdd."});',
+                ].join("\n\n")),
+                makeMockResponse('await plurnk.done({"text":"Done."});'),
+            ],
+        });
+        const daemon = new Daemon({ db, provider });
+        try {
+            const wsId = await insertWorkspace(db, "sister-matrix-1897");
+            await rootWorkspace(db, wsId, primaryRoot);
+            const sessionId = await insertSession(db, wsId, null, "main", "model");
+            daemon.subscribeToEvents((_ws, method, params) => {
+                if (method === "xyz.plurnk.notice.event") {
+                    const n = (params as { notice?: { kind?: string; message?: string } }).notice;
+                    if (typeof n?.kind === "string" && typeof n?.message === "string") {
+                        notices.push({ kind: n.kind, message: n.message });
+                    }
+                }
+            });
+            await daemon.start();
+
+            // 1. Exact-path discover on sister repo file surfaces factual git repository attribution (not "untracked").
+            const fileDiscover = await daemon.invokeModuleAction(
+                "workspace.members.discover",
+                { query: "../sister/AGENTS.md" },
+                workspaceContext(wsId),
+            ) as { candidates: Candidate[] };
+            assert.equal(fileDiscover.candidates.length, 1);
+            assert.equal(fileDiscover.candidates[0]?.alias, "../sister/**");
+            assert.deepEqual(fileDiscover.candidates[0]?.definition, { glob: "../sister/**" });
+            assert.match(fileDiscover.candidates[0]?.summary ?? "", /tracked by git repository '\.\.\/sister'/u);
+            assert.equal(fileDiscover.candidates[0]?.detail?.repository, "../sister");
+            assert.equal(fileDiscover.candidates[0]?.detail?.trackedByRepository, true);
+
+            // 2. Preview parity between `../sister`, `../sister/**`, `git:../sister`, `git:../sister/**` (all 5 files including dotfiles, zero node_modules/dist).
+            const expectedSisterFiles = [
+                "../sister/.env.defaults",
+                "../sister/.gitignore",
+                "../sister/.npmrc",
+                "../sister/AGENTS.md",
+                "../sister/README.md",
+            ];
+            for (const q of ["../sister", "../sister/**", "git:../sister", "git:../sister/**"]) {
+                const preview = await daemon.invokeModuleAction(
+                    "workspace.members.discover",
+                    { query: q, limit: 20 },
+                    workspaceContext(wsId),
+                ) as { candidates: Candidate[] };
+                const cand = preview.candidates[0];
+                assert.equal(cand?.detail?.resolution, "git", `${q} resolves via git ls-files`);
+                assert.equal(cand?.detail?.repository, "../sister", `${q} identifies repository ../sister`);
+                assert.deepEqual(cand?.detail?.files, expectedSisterFiles, `${q} includes all 5 tracked files including dotfiles`);
+                assert.match(cand?.summary ?? "", /via git ls-files of '\.\.\/sister'/u, q);
+            }
+
+            // 3. Exact tracked file `git:../sister/AGENTS.md` and `git:../sister/.env.defaults` match cleanly (never silent 0).
+            for (const exactGit of ["git:../sister/AGENTS.md", "git:../sister/.env.defaults"]) {
+                const preview = await daemon.invokeModuleAction(
+                    "workspace.members.discover",
+                    { query: exactGit },
+                    workspaceContext(wsId),
+                ) as { candidates: Candidate[] };
+                assert.equal(preview.candidates[0]?.detail?.matched, 1, `${exactGit} matches exact tracked file`);
+                assert.equal(preview.candidates[0]?.detail?.resolution, "git");
+            }
+
+            // 4. autoAdd reading `../sister/AGENTS.md` admits it and emits factual sibling-repo notice.
+            const loop = await daemon.runLoop({ workspaceId: wsId, sessionId, prompt: "Read ../sister/AGENTS.md.", maxTurns: 2 });
+            const lifecycle = new LoopLifecycle(db);
+            await waitForDb(() => lifecycle.status(loop.loopId), (status) => status === 200);
+            assert.equal(await memberOf(db, wsId, "../sister/AGENTS.md"), true);
+            assert.ok(
+                notices.some((n) => n.kind === "member_added" && n.message.includes("tracked by git repository '../sister'")),
+                `expected factual sibling-repo member_added notice, got: ${JSON.stringify(notices)}`,
+            );
+
+            // 5. Coalescing parity: adding `git:../sister/**` coalesces piecemeal single-file model rules under `../sister/`.
+            await daemon.invokeModuleAction("workspace.members.add", { files: ["git:../sister/**"] }, workspaceContext(wsId));
+            await daemon.settleFunctionality(wsId);
+            const listedAfterGitAdd = await daemon.invokeModuleAction("workspace.members.list", {}, workspaceContext(wsId)) as { definitions: Definition[] };
+            assert.equal(
+                listedAfterGitAdd.definitions.some((d) => d.alias === "../sister/AGENTS.md"),
+                false,
+                "git:../sister/** coalesces piecemeal ../sister/AGENTS.md single-file rule",
+            );
+            for (const f of expectedSisterFiles) {
+                assert.equal(await memberOf(db, wsId, f), true, `${f} is a member under git:../sister/**`);
+            }
+
+            // 6. Create-scope parity: client-authored `git:../sister/**` admits creating `../sister/new.md` under scope=root
+            //    with `incorporation: "creation"` so the untracked new file stays immediately visible.
+            const planGit = await GitMembership.planCreation(db, wsId, "../sister/new-via-git.md");
+            assert.deepEqual(planGit, { ok: true, incorporation: "creation" });
+
+            // Switch to `../sister/**` and verify identical create-scope admission & incorporation!
+            await daemon.invokeModuleAction("workspace.members.remove", { file: "git:../sister/**" }, workspaceContext(wsId));
+            await daemon.invokeModuleAction("workspace.members.add", { files: ["../sister/**"] }, workspaceContext(wsId));
+            await daemon.settleFunctionality(wsId);
+            const planDir = await GitMembership.planCreation(db, wsId, "../sister/new-via-dir.md");
+            assert.deepEqual(planDir, { ok: true, incorporation: "creation" });
+        } finally {
+            await daemon.stop();
+            await db.close();
+            await rm(parentDir, { recursive: true, force: true });
         }
     });
 });
