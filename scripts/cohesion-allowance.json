@@ -24,7 +24,6 @@
         "plurnk-core/src/schemes/StorageAccounting.ts": 1337,
         "plurnk-core/src/server/ClientOperations.ts": 1555,
         "plurnk-core/src/server/ConfigService.ts": 1200,
-        "plurnk-core/src/server/Daemon.ts": 2448,
         "plurnk-core/src/server/Functionality.ts": 1861,
         "plurnk-core/src/server/NotificationsEndpoint.ts": 1229,
         "plurnk-core/src/server/SessionModels.ts": 1196,
