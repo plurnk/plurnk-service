@@ -17,7 +17,6 @@ import {
 import { workingCall } from "../ExpressionSerializer.ts";
 import {
     BARE_KEYS,
-    COMMENTARY_ASIDE_KEYS,
     CONCLUSION_KEYS,
     DONE_KEYS,
     FORK_DELEGATION_KEYS,
@@ -30,6 +29,7 @@ import {
     SPAWN_DELEGATION_KEYS,
     WAIT_KEYS,
     isCallerTargetAlias,
+    isCommentaryAsideKey,
     isConclusionCallerAlias,
     toActor,
     toAttachments,
@@ -87,7 +87,7 @@ export const buildNote = (ctx: LoweringContext, args: readonly unknown[]): NoteS
                     || NOTE_KEYS.has(k)
                     || IGNORED_OPTION_KEYS.has(k)
                     || MODEL_IGNORED_OPTION_KEYS.has(k)
-                    || (COMMENTARY_ASIDE_KEYS.has(k) && typeof v === "string")
+                    || (isCommentaryAsideKey(k) && typeof v === "string")
                 ) {
                     continue;
                 }

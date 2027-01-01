@@ -65,7 +65,9 @@ const PYTHON3_ALIAS_SPELLINGS: ReadonlySet<string> = new Set([
     "py",
 ]);
 
-export const COMMENTARY_ASIDE_KEYS: ReadonlySet<string> = new Set([
+const MODEL_ASIDE_TYPO_RE = /^(?:asid[a-z]?|aside[a-z]|asice|asstr)$/iu;
+
+const COMMENTARY_ASIDE_KEYS: ReadonlySet<string> = new Set([
     "description",
     "explanation",
     "comment",
@@ -78,6 +80,27 @@ export const COMMENTARY_ASIDE_KEYS: ReadonlySet<string> = new Set([
     "asstr",
     "about",
 ]);
+
+export const isModelAsideKey = (key: string): boolean =>
+    key.toLowerCase() === "aside" || MODEL_ASIDE_TYPO_RE.test(key);
+
+export const isCommentaryAsideKey = (key: string): boolean =>
+    COMMENTARY_ASIDE_KEYS.has(key) || (key.toLowerCase() !== "aside" && MODEL_ASIDE_TYPO_RE.test(key));
+
+export const findCommentaryAside = (obj: Readonly<Record<string, unknown>>): string | null => {
+    for (const key of COMMENTARY_ASIDE_KEYS) {
+        const val = obj[key];
+        if (typeof val === "string" && val.trim().length > 0) {
+            return val.trim();
+        }
+    }
+    for (const [key, val] of Object.entries(obj)) {
+        if (key.toLowerCase() !== "aside" && MODEL_ASIDE_TYPO_RE.test(key) && typeof val === "string" && val.trim().length > 0) {
+            return val.trim();
+        }
+    }
+    return null;
+};
 
 export const MODEL_PLURNK_INTROSPECTION_TOOLS: ReadonlySet<string> = new Set([
     "describe",
@@ -599,6 +622,17 @@ export const assertAllowedKeys = (
             obj.oldText = obj.context;
             delete obj.context;
         }
+        if (typeof explicitRep === "string" && !hasOldSelector()) {
+            const rangeKeys = (["range", "lines", "line", "scope"] as const).filter((rk) => !isBlankOption(obj[rk]));
+            const rk = rangeKeys[0];
+            if (rangeKeys.length === 1 && rk !== undefined) {
+                const candidate = obj[rk];
+                if (typeof candidate === "string" && /[\r\n]/u.test(candidate) && !isMultilineSlashRegexText(candidate)) {
+                    obj.oldText = candidate;
+                    delete obj[rk];
+                }
+            }
+        }
         if (hasOldSelector()) {
             for (const rk of ["range", "lines", "line", "scope"] as const) {
                 if (typeof obj[rk] === "string" && /^['"]?@@?['"]?$/u.test(obj[rk].trim())) {
@@ -646,7 +680,7 @@ export const assertAllowedKeys = (
             delete obj.text;
             continue;
         }
-        if (allowCommentaryKeys && COMMENTARY_ASIDE_KEYS.has(key) && (typeof value === "string" || value === null)) {
+        if (allowCommentaryKeys && isCommentaryAsideKey(key) && (typeof value === "string" || value === null)) {
             continue;
         }
         if (
@@ -1209,15 +1243,18 @@ export const toTextLineMarker = (
 const escapeRegexLiteral = (literal: string): string =>
     literal.replaceAll(/[.*+?^${}()|[\]\\/]/gu, "\\$&").replaceAll("\r", "\\r").replaceAll("\n", "\\n");
 
+const isMultilineSlashRegexText = (text: string): boolean =>
+    /[\r\n]/u.test(text)
+    && text.startsWith("/")
+    && !text.startsWith("//")
+    && /(?<!\\)\/[dgimsuvy]*$/u.test(text);
+
 export const oldTextToMatcher = (oldText: string, pos: Position): MatcherBody => {
     if (oldText.length === 0) {
         throw new PlurnkParseError(pos.line, pos.column, "visitor", "oldText cannot be empty", "error",
             'range: "@a1b2c,@d3e4f"');
     }
-    const isMultilineSlashRegexLike = /[\r\n]/u.test(oldText)
-        && oldText.startsWith("/")
-        && !oldText.startsWith("//")
-        && /(?<!\\)\/[dgimsuvy]*$/u.test(oldText);
+    const isMultilineSlashRegexLike = isMultilineSlashRegexText(oldText);
     if ((/[\r\n]/u.test(oldText) && !isMultilineSlashRegexLike) || !/^(?:\/|\$|~|&|\^)/u.test(oldText)) {
         return { dialect: "glob", raw: oldText };
     }

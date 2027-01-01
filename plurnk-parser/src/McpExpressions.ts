@@ -15,6 +15,7 @@ import {
     MODEL_PLURNK_WRITE_TOOLS,
     PLURNK_RUNTIME_TOOLS,
     buildExecutorSpellings,
+    isModelAsideKey,
     resolveModelExternalExecutor,
     trimShallowRecordKeys,
 } from "./OptionCoercion.ts";
@@ -40,10 +41,10 @@ const OUTER_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
     "args",
     "params",
     "aside",
-    "asid",
-    "asice",
-    "asstr",
 ]);
+
+const isOuterEnvelopeKey = (key: string): boolean =>
+    OUTER_ENVELOPE_KEYS.has(key) || isModelAsideKey(key);
 
 // {§parser-lowering} Shared lowering pipeline for wire mcp tool calls, /mcp calls, and statement source.
 export const lowerToolCall = (
@@ -339,7 +340,14 @@ export const lowerMcpCall = (
         };
     }
     const outer = trimShallowRecordKeys(rawOuter);
-    const rawServer = typeof outer.server === "string" ? outer.server : "";
+    const selfNamedPlurnkServer = outer.server === undefined
+        && typeof outer.plurnk === "string"
+        && outer.plurnk.trim().toLowerCase() === "plurnk";
+    const rawServer = typeof outer.server === "string"
+        ? outer.server
+        : selfNamedPlurnkServer && typeof outer.plurnk === "string"
+            ? outer.plurnk
+            : "";
     const rawToolCandidate = typeof outer.tool === "string"
         ? outer.tool
         : typeof outer.function === "string"
@@ -357,9 +365,9 @@ export const lowerMcpCall = (
                 tool = v.trim();
             } else if ((k === "arguments" || k === "args" || k === "params") && recoveredEnvelopeArgs === undefined) {
                 recoveredEnvelopeArgs = v;
-            } else if ((k === "aside" || k === "asid" || k === "asice" || k === "asstr") && typeof v === "string" && recoveredAside === null) {
+            } else if (isModelAsideKey(k) && typeof v === "string" && recoveredAside === null) {
                 recoveredAside = v;
-            } else if (!OUTER_ENVELOPE_KEYS.has(k) && v !== undefined) {
+            } else if (!isOuterEnvelopeKey(k) && v !== undefined) {
                 recoveredSiblings.push([k, v]);
             }
         }
@@ -375,15 +383,15 @@ export const lowerMcpCall = (
         tool = toolLeak.prefix;
         applyInvokeParams(toolLeak.params);
     }
-    const outerAsideValue = typeof outer.aside === "string"
-        ? outer.aside
-        : typeof outer.asid === "string"
-            ? outer.asid
-            : typeof outer.asice === "string"
-                ? outer.asice
-                : typeof outer.asstr === "string"
-                    ? outer.asstr
-                    : "";
+    let outerAsideValue = typeof outer.aside === "string" ? outer.aside : "";
+    if (outerAsideValue.length === 0) {
+        for (const [k, v] of Object.entries(outer)) {
+            if (k !== "aside" && isModelAsideKey(k) && typeof v === "string") {
+                outerAsideValue = v;
+                break;
+            }
+        }
+    }
     const rawAsideStr = outerAsideValue;
     const asideLeak = rawAsideStr.length > 0 && !XML_TAG_GARBAGE_RE.test(rawAsideStr.trim())
         ? (extractDsmlParameters(rawAsideStr, true) ?? extractXmlInvokeParameters(rawAsideStr) ?? extractAsideXmlParameters(rawAsideStr))
@@ -405,7 +413,7 @@ export const lowerMcpCall = (
         }
     }
     if (server.length === 0 || tool.length === 0) {
-        const outerKeys = Object.keys(outer).filter((k) => outer[k] !== undefined && k !== "aside" && k !== "asid" && k !== "asice" && k !== "asstr");
+        const outerKeys = Object.keys(outer).filter((k) => outer[k] !== undefined && !isModelAsideKey(k));
         if (
             server.length === 0
             && tool.length === 0
@@ -455,7 +463,7 @@ export const lowerMcpCall = (
     }
     const siblingEntries = [
         ...recoveredSiblings,
-        ...Object.entries(outer).filter(([k, v]) => !OUTER_ENVELOPE_KEYS.has(k) && v !== undefined),
+        ...Object.entries(outer).filter(([k, v]) => !isOuterEnvelopeKey(k) && !(selfNamedPlurnkServer && k === "plurnk") && v !== undefined),
     ];
     if (siblingEntries.length > 0) {
         const merged: Record<string, unknown> = isRecord(innerArgs) ? { ...innerArgs } : {};

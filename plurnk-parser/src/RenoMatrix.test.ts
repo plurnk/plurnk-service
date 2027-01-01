@@ -1935,5 +1935,148 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
             }).items[0]?.kind,
             "error",
         );
+
+        // 5. Multi-line literal code blocks in `edit.range` (#1893) normalize to exact literal `pattern` on model tier while closed multi-line regexes stay regexes and statements tier remains strict.
+        for (const [oldBlock, newBlock] of [
+            [
+                "func Parse(s *Scanner) (ast.Stmt, error) {\n\treturn Parse(s)\n}",
+                "func Parse(s *Scanner) (ast.Stmt, error) {\n\ts.preprocess()\n\treturn Parse(s)\n}",
+            ],
+            [
+                "// Parse entry\nfunc ParseSrc(src string) error {\n\treturn nil\n}",
+                "// Parse entry\nfunc ParseSrc(src string) error {\n\treturn run(src)\n}",
+            ],
+        ] as const) {
+            const multiLineEdit = singleStatement(
+                PlurnkParser.lowerMcpCall({
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "patch block",
+                        arguments: { path: "parser/lexer.go", range: oldBlock, text: newBlock },
+                    },
+                }),
+            );
+            assert.equal(multiLineEdit.op, "edit");
+            if (multiLineEdit.op === "edit") {
+                assert.equal(multiLineEdit.lineMarker, null);
+                assert.deepEqual(multiLineEdit.matcher, { dialect: "glob", raw: oldBlock });
+            }
+            const reflected = PlurnkParser.toMcpCall(multiLineEdit);
+            assert.deepEqual(reflected, {
+                server: "plurnk",
+                tool: "edit",
+                aside: "patch block",
+                arguments: { path: "parser/lexer.go", pattern: oldBlock, text: newBlock },
+            });
+            const opsText = PlurnkParser.stringify([multiLineEdit]);
+            const reparsed = singleStatement(PlurnkParser.parseStatements(opsText));
+            assert.deepEqual(PlurnkParser.toMcpCall(reparsed), reflected);
+        }
+
+        const closedMultilineRegexInRange = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "regex block",
+                    arguments: { path: "src/a.ts", range: "/foo\nbar/s", text: "baz" },
+                },
+            }),
+        );
+        assert.equal(closedMultilineRegexInRange.op, "edit");
+        if (closedMultilineRegexInRange.op === "edit") {
+            assert.equal(closedMultilineRegexInRange.matcher?.dialect, "regex");
+        }
+        assert.equal(
+            PlurnkParser.lowerToolCall("plurnk", "edit", {
+                path: "parser/lexer.go",
+                range: "func Parse() {\n\treturn\n}",
+                text: "func Parse() {}",
+            }).items[0]?.kind,
+            "error",
+            "statements tier strictly refuses multi-line code blocks in range",
+        );
+
+        // 6. `asid*`/`aside*` 1-char typos (`asiden`, `asidet`, `asides`) and outer `{ plurnk: "plurnk" }` server-key echo (#1893) normalize on model tier while cross-verb `read({ text })` and statements tier refuse.
+        for (const typoKey of ["asiden", "asidet", "asides", "asida"] as const) {
+            const outerTypo = singleStatement(
+                PlurnkParser.lowerMcpCall({
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "find",
+                        [typoKey]: "find select query",
+                        arguments: { path: "src/**", pattern: "~buildSelectQuery" },
+                    },
+                }),
+            );
+            assert.deepEqual(PlurnkParser.toMcpCall(outerTypo), {
+                server: "plurnk",
+                tool: "find",
+                aside: "find select query",
+                arguments: { path: "src/**", pattern: "~buildSelectQuery" },
+            });
+
+            const innerTypo = singleStatement(
+                PlurnkParser.lowerMcpCall({
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "sh",
+                        arguments: { [typoKey]: "check tree", text: "ls -la" },
+                    },
+                }),
+            );
+            assert.deepEqual(PlurnkParser.toMcpCall(innerTypo), {
+                server: "plurnk",
+                tool: "sh",
+                aside: "check tree",
+                arguments: { text: "ls -la" },
+            });
+
+            assert.equal(
+                PlurnkParser.lowerToolCall("plurnk", "find", {
+                    path: "src/**",
+                    [typoKey]: "strict refusal",
+                }).items[0]?.kind,
+                "error",
+                `statements tier strictly refuses ${typoKey}`,
+            );
+        }
+
+        const selfNamedServer = singleStatement(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    plurnk: "plurnk",
+                    tool: "sh",
+                    aside: "measure pitch",
+                    arguments: { text: "python3 probe.py" },
+                },
+            }),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(selfNamedServer), {
+            server: "plurnk",
+            tool: "sh",
+            aside: "measure pitch",
+            arguments: { text: "python3 probe.py" },
+        });
+
+        assert.equal(
+            PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "read git state",
+                    arguments: { text: "git status --short" },
+                },
+            }).items[0]?.kind,
+            "error",
+            "cross-verb read({ text }) without path remains a 400 refusal",
+        );
     });
 });

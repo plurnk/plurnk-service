@@ -21,7 +21,6 @@ import {
     buildWait,
 } from "./lower/session-and-control.ts";
 import {
-    COMMENTARY_ASIDE_KEYS,
     CORE_OP_MAP,
     MODEL_PLURNK_EDIT_TOOLS,
     MODEL_PLURNK_INTROSPECTION_TOOLS,
@@ -31,7 +30,9 @@ import {
     assertAllowedKeys,
     attemptVerbOf,
     buildExecutorSpellings,
+    findCommentaryAside,
     isBareScriptFilename,
+    isCommentaryAsideKey,
     resolveModelExternalExecutor,
     toMatcherBody,
     toStringValue,
@@ -180,12 +181,8 @@ export const createCallDispatcher = (
             }
             if (activeDefaultAside !== null) return activeDefaultAside;
             if (argObj !== null && tier === "model") {
-                for (const key of COMMENTARY_ASIDE_KEYS) {
-                    const val = argObj[key];
-                    if (typeof val === "string" && val.trim().length > 0) {
-                        return val.trim();
-                    }
-                }
+                const found = findCommentaryAside(argObj);
+                if (found !== null) return found;
             }
             return null;
         },
@@ -803,7 +800,9 @@ export const createCallDispatcher = (
                             const aside = ctx.resolveAside(rawFirst);
                             const firstObj: Record<string, unknown> = rawFirst !== null ? { ...rawFirst } : {};
                             delete firstObj.aside;
-                            for (const key of COMMENTARY_ASIDE_KEYS) delete firstObj[key];
+                            for (const key of Object.keys(firstObj)) {
+                                if (isCommentaryAsideKey(key)) delete firstObj[key];
+                            }
                             const hasServerMutationKey = [
                                 "type", "command", "url", "authorization",
                                 "plurnkWorkspace", "plurnkSession", "enabled", "remove",
