@@ -2181,14 +2181,14 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 "service-starting",
                 503,
                 "The PLURNK service owns this listener but has not admitted its client interface yet.",
-                { code: "http/service-starting", stage: "startup", retryable: true },
+                { stage: "startup", retryable: true },
             );
             const stoppingProblem = Problems.create(
                 "acp",
                 "service-stopping",
                 503,
                 "The PLURNK service is shutting down.",
-                { code: "acp/service-stopping", stage: "shutdown", retryable: true },
+                { stage: "shutdown", retryable: true },
             );
 
             gateServer = http.createServer((req, res) => {

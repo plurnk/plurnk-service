@@ -562,7 +562,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     (err: unknown) => {
                         const problem = Problems.fromError(err);
                         assert.equal(problem?.status, 403);
-                        assert.equal(problem?.code, "acp/insufficient-scope");
+                        assert.equal(problem?.type, "https://problems.plurnk.xyz/acp/insufficient-scope");
                         return true;
                     },
                 );
@@ -576,7 +576,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     (err: unknown) => {
                         const problem = Problems.fromError(err);
                         assert.equal(problem?.status, 404);
-                        assert.equal(problem?.code, "core/workspace-not-found");
+                        assert.equal(problem?.type, "https://problems.plurnk.xyz/core/workspace-not-found");
                         return true;
                     },
                 );

@@ -47,7 +47,7 @@ export const httpProblem = (
     status: number,
     detail: string,
     fields: Readonly<Record<string, unknown>> = {},
-): ProblemDetails => Problems.create("acp:http", slug, status, detail, { code: `acp/http/${slug}`, ...fields });
+): ProblemDetails => Problems.create("acp:http", slug, status, detail, fields);
 
 export const serviceStoppingProblem = (): ProblemDetails =>
     httpProblem("service-stopping", 503, "The PLURNK service is shutting down.", {
@@ -79,7 +79,6 @@ export const admitAcpBrowserOrigin = (
         allowOrigin,
         listener,
         domain: "acp:http",
-        codePrefix: "acp/http",
     });
 
 export const admitRequest = (
@@ -89,7 +88,6 @@ export const admitRequest = (
 ): Promise<BearerAdmission> =>
     admitBearerRequest(credentials, req, {
         domain: "acp:http",
-        codePrefix: "acp/http",
         ...options,
     });
 
@@ -146,7 +144,6 @@ export const assertIsolatedEntryAccess = async (args: {
         }
         const refusal = createInsufficientScopeRefusal({
             domain: "acp:http",
-            codePrefix: "acp/http",
             resourceOrigin,
             requiredScopes: [`entries:read:${workspaceId}`],
         });
@@ -163,7 +160,6 @@ export const assertIsolatedEntryAccess = async (args: {
         }
         const refusal = createInsufficientScopeRefusal({
             domain: "acp:http",
-            codePrefix: "acp/http",
             resourceOrigin,
             requiredScopes: [`files:read:${workspaceId}`],
         });
@@ -868,7 +864,6 @@ export const handleWorkspaceFileUploadRoute = async (
             const reqScope = typeof problem.requiredScope === "string" ? problem.requiredScope : `acp:${workspaceId}`;
             const refusal = createInsufficientScopeRefusal({
                 domain: "acp:http",
-                codePrefix: "acp/http",
                 resourceOrigin,
                 requiredScopes: [reqScope],
                 detail: problem.detail,

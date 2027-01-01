@@ -65,7 +65,6 @@ const notificationsProblem = (
     fields: Readonly<Record<string, unknown>> = {},
 ): ProblemDetails =>
     Problems.create("daemon:notifications", slug, status, detail, {
-        code: `daemon/notifications/${slug}`,
         ...fields,
     });
 
@@ -85,7 +84,6 @@ const parseRouteSegments = (pathname: string) =>
     parseScopedRoute(pathname, {
         mount: "/notifications",
         domain: "daemon:notifications",
-        codePrefix: "daemon/notifications",
         notFoundDetail: "The requested HTTP route does not exist.",
         malformedEncodingDetail: "The notifications route contains malformed percent-encoding.",
         emptySegmentDetail: "Notification route segments must be non-empty workspace or session identifiers.",
@@ -209,7 +207,6 @@ export default class NotificationsEndpoint implements DaemonModule {
             allowOrigin,
             listener: this.#seam.httpAddress(),
             domain: "daemon:notifications",
-            codePrefix: "daemon/notifications",
         });
         if (!browserOrigin.ok) {
             writeProblem(res, browserOrigin.problem);
@@ -219,7 +216,6 @@ export default class NotificationsEndpoint implements DaemonModule {
         const admitted = await admitBearerRequest(this.#seam.credentials, req, {
             allowQueryAssumeScope: true,
             domain: "daemon:notifications",
-            codePrefix: "daemon/notifications",
         });
         if (!admitted.ok) {
             writeProblem(
@@ -240,7 +236,6 @@ export default class NotificationsEndpoint implements DaemonModule {
         ) {
             const refusal = createInsufficientScopeRefusal({
                 domain: "daemon:notifications",
-                codePrefix: "daemon/notifications",
                 requiredScopes: ["acp"],
                 resourceOrigin: this.#seam.credentials.face()?.issuer(req),
                 detail: "Session-scoped notification streams require the 'acp' capability scope.",
@@ -302,7 +297,6 @@ export default class NotificationsEndpoint implements DaemonModule {
         ) {
             const refusal = createInsufficientScopeRefusal({
                 domain: "daemon:notifications",
-                codePrefix: "daemon/notifications",
                 requiredScopes: ["acp"],
                 resourceOrigin: this.#seam.credentials.face()?.issuer(req),
                 detail: "Session-scoped notification streams require the 'acp' capability scope.",

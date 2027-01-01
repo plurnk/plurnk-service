@@ -99,7 +99,7 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
 
     const active = makeAuthority("https://plurnk.example.com");
 
-    const missing = await admitBearerRequest(active, { headers: {} }, { domain: "acp:http", codePrefix: "acp/http" });
+    const missing = await admitBearerRequest(active, { headers: {} }, { domain: "acp:http" });
     assert.equal(missing.ok, false);
     if (!missing.ok) {
         assert.equal(
@@ -107,19 +107,19 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
             'Bearer realm="plurnk", resource_metadata="https://plurnk.example.com/.well-known/oauth-protected-resource"',
         );
         assert.equal(missing.problem.status, 401);
-        assert.equal(missing.problem.code, "acp/http/bearer-token-required");
+        assert.equal(missing.problem.type, "https://problems.plurnk.xyz/acp/http/bearer-token-required");
     }
 
     const invalid = await admitBearerRequest(
         active,
         { headers: { authorization: "Bearer expired-jwt" } },
-        { domain: "acp:http", codePrefix: "acp/http" },
+        { domain: "acp:http" },
     );
     assert.equal(invalid.ok, false);
     if (!invalid.ok) {
         assert.match(invalid.challenge, /error="invalid_token"/u);
         assert.equal(invalid.problem.status, 401);
-        assert.equal(invalid.problem.code, "acp/http/bearer-token-invalid");
+        assert.equal(invalid.problem.type, "https://problems.plurnk.xyz/acp/http/bearer-token-invalid");
     }
 
     assert.deepEqual(
@@ -179,12 +179,12 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
     const malformed = await admitBearerRequest(
         active,
         { headers: { authorization: "Bearer bad-cap-jwt" } },
-        { domain: "acp:http", codePrefix: "acp/http" },
+        { domain: "acp:http" },
     );
     assert.equal(malformed.ok, false);
     if (!malformed.ok) {
         assert.equal(malformed.problem.status, 403);
-        assert.equal(malformed.problem.code, "acp/http/capability-scope-malformed");
+        assert.equal(malformed.problem.type, "https://problems.plurnk.xyz/acp/http/capability-scope-malformed");
         assert.equal(malformed.problem.stage, "authorization");
         assert.equal(malformed.problem.retryable, false);
         assert.match(malformed.challenge, /error="insufficient_scope"/u);
@@ -203,12 +203,12 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
     const crlfRefusal = await admitBearerRequest(
         crlfAuthority,
         { headers: { authorization: "Bearer crlf-jwt" } },
-        { domain: "acp:http", codePrefix: "acp/http" },
+        { domain: "acp:http" },
     );
     assert.equal(crlfRefusal.ok, false);
     if (!crlfRefusal.ok) {
         assert.equal(crlfRefusal.problem.status, 403);
-        assert.equal(crlfRefusal.problem.code, "acp/http/capability-scope-malformed");
+        assert.equal(crlfRefusal.problem.type, "https://problems.plurnk.xyz/acp/http/capability-scope-malformed");
         assert.match(crlfRefusal.challenge, /^[\x20-\x7e]+$/u);
     }
 
@@ -216,12 +216,12 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
     const shortfall = await admitBearerRequest(
         active,
         { headers: { authorization: "Bearer files-ro-jwt" } },
-        { domain: "acp:http", codePrefix: "acp/http", requiredScopes: ["files:write:12"] },
+        { domain: "acp:http", requiredScopes: ["files:write:12"] },
     );
     assert.equal(shortfall.ok, false);
     if (!shortfall.ok) {
         assert.equal(shortfall.problem.status, 403);
-        assert.equal(shortfall.problem.code, "acp/http/insufficient-scope");
+        assert.equal(shortfall.problem.type, "https://problems.plurnk.xyz/acp/http/insufficient-scope");
         assert.equal(shortfall.problem.stage, "authorization");
         assert.equal(shortfall.problem.retryable, false);
         assert.match(shortfall.challenge, /error="insufficient_scope"/u);
@@ -234,12 +234,12 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
         const failClosed = await admitBearerRequest(
             scopedActive,
             { headers: { authorization: `Bearer ${token}` } },
-            { domain: "acp:http", codePrefix: "acp/http" },
+            { domain: "acp:http" },
         );
         assert.equal(failClosed.ok, false);
         if (!failClosed.ok) {
             assert.equal(failClosed.problem.status, 403);
-            assert.equal(failClosed.problem.code, "acp/http/capability-scope-missing");
+            assert.equal(failClosed.problem.type, "https://problems.plurnk.xyz/acp/http/capability-scope-missing");
             assert.equal(failClosed.problem.stage, "authorization");
             assert.equal(failClosed.problem.retryable, false);
             assert.match(failClosed.problem.detail, /no recognized capability scope/u);
@@ -277,23 +277,23 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
     const loopbackShortfall = await admitBearerRequest(
         unconfigured,
         { headers: { "plurnk-assume-scope": "files:read:12" } },
-        { domain: "daemon:quiescence", codePrefix: "daemon/quiescence", requiredScopes: ["acp"] },
+        { domain: "daemon:quiescence", requiredScopes: ["acp"] },
     );
     assert.equal(loopbackShortfall.ok, false);
     if (!loopbackShortfall.ok) {
         assert.equal(loopbackShortfall.problem.status, 403);
-        assert.equal(loopbackShortfall.problem.code, "daemon/quiescence/insufficient-scope");
+        assert.equal(loopbackShortfall.problem.type, "https://problems.plurnk.xyz/daemon/quiescence/insufficient-scope");
         assert.equal(loopbackShortfall.challenge, "");
     }
     const loopbackMalformedAssume = await admitBearerRequest(
         unconfigured,
         { headers: { "plurnk-assume-scope": "openid" } },
-        { domain: "acp:http", codePrefix: "acp/http" },
+        { domain: "acp:http" },
     );
     assert.equal(loopbackMalformedAssume.ok, false);
     if (!loopbackMalformedAssume.ok) {
         assert.equal(loopbackMalformedAssume.problem.status, 403);
-        assert.equal(loopbackMalformedAssume.problem.code, "acp/http/capability-scope-malformed");
+        assert.equal(loopbackMalformedAssume.problem.type, "https://problems.plurnk.xyz/acp/http/capability-scope-malformed");
         assert.equal(loopbackMalformedAssume.challenge, "");
     }
 
@@ -313,23 +313,23 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
     const escalated = await admitBearerRequest(
         active,
         { headers: { authorization: "Bearer files-ro-jwt", "Plurnk-Assume-Scope": "files:write:12" } },
-        { domain: "acp:http", codePrefix: "acp/http" },
+        { domain: "acp:http" },
     );
     assert.equal(escalated.ok, false);
     if (!escalated.ok) {
         assert.equal(escalated.problem.status, 403);
-        assert.equal(escalated.problem.code, "acp/http/capability-attenuation-exceeded");
+        assert.equal(escalated.problem.type, "https://problems.plurnk.xyz/acp/http/capability-attenuation-exceeded");
         assert.match(escalated.challenge, /scope="files:write:12"/u);
     }
     const malformedAssume = await admitBearerRequest(
         active,
         { headers: { authorization: "Bearer acp-jwt", "Plurnk-Assume-Scope": "openid" } },
-        { domain: "acp:http", codePrefix: "acp/http" },
+        { domain: "acp:http" },
     );
     assert.equal(malformedAssume.ok, false);
     if (!malformedAssume.ok) {
         assert.equal(malformedAssume.problem.status, 403);
-        assert.equal(malformedAssume.problem.code, "acp/http/capability-scope-malformed");
+        assert.equal(malformedAssume.problem.type, "https://problems.plurnk.xyz/acp/http/capability-scope-malformed");
     }
 });
 test("{§http-host} admitBrowserOrigin blocks cross-site CSRF, cross-site WebSockets, and loopback DNS rebinding while admitting CLI, same-origin, proxied, and CORS-allowed callers", () => {
@@ -366,18 +366,18 @@ test("{§http-host} admitBrowserOrigin blocks cross-site CSRF, cross-site WebSoc
     // Cross-site browser drive-by (CVE-2025-49596 class) is rejected 403.
     const crossSite = admitBrowserOrigin(
         { headers: { host: "127.0.0.1:1066", origin: "https://evil.example", "sec-fetch-site": "cross-site" } },
-        { allowOrigin: "", listener: loopback, domain: "acp:http", codePrefix: "acp/http" },
+        { allowOrigin: "", listener: loopback, domain: "acp:http" },
     );
     assert.equal(crossSite.ok, false);
-    if (!crossSite.ok) assert.equal(crossSite.problem.code, "acp/http/cross-origin-forbidden");
+    if (!crossSite.ok) assert.equal(crossSite.problem.type, "https://problems.plurnk.xyz/acp/http/cross-origin-forbidden");
 
     // DNS-rebinding browser attack (evil.example:1066 directly to 127.0.0.1:1066 with no proxy headers) is rejected 403.
     const dnsRebind = admitBrowserOrigin(
         { headers: { host: "evil.example:1066", origin: "http://evil.example:1066", "sec-fetch-site": "same-origin" } },
-        { allowOrigin: "", listener: loopback, domain: "acp:http", codePrefix: "acp/http" },
+        { allowOrigin: "", listener: loopback, domain: "acp:http" },
     );
     assert.equal(dnsRebind.ok, false);
-    if (!dnsRebind.ok) assert.equal(dnsRebind.problem.code, "acp/http/host-not-allowed");
+    if (!dnsRebind.ok) assert.equal(dnsRebind.problem.type, "https://problems.plurnk.xyz/acp/http/host-not-allowed");
 
     // Unix domain socket listeners (`port === 0`) cannot be DNS-rebound by browsers directly, so same-origin Host===Origin passes while cross-origin still fails.
     const unixListener = { host: "127.0.0.1", port: 0 };
@@ -475,11 +475,11 @@ test("{§http-admission} isLoopbackHost, resolvePublicOrigin, buildCorsHeaders, 
     );
 
     assert.deepEqual(
-        parseScopedRoute("/mcp", { mount: "/mcp", domain: "mcp:http", codePrefix: "mcp/http" }),
+        parseScopedRoute("/mcp", { mount: "/mcp", domain: "mcp:http" }),
         { ok: true },
     );
     assert.deepEqual(
-        parseScopedRoute("/mcp/ws%201/main/", { mount: "/mcp", domain: "mcp:http", codePrefix: "mcp/http" }),
+        parseScopedRoute("/mcp/ws%201/main/", { mount: "/mcp", domain: "mcp:http" }),
         { ok: true, workspaceSegment: "ws 1", sessionSegment: "main" },
     );
     assert.equal(

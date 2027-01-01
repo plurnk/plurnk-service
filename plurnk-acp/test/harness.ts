@@ -1002,7 +1002,6 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/acp/interrupt-not-pending",
                     title: "Conflict",
                     status: 409,
-                    code: "acp/interrupt-not-pending",
                     detail: `The named proposal or interaction interrupt '${logEntryId}' is not pending`,
                 };
                 throw err;
@@ -1032,7 +1031,6 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/acp/interrupt-not-pending",
                     title: "Conflict",
                     status: 409,
-                    code: "acp/interrupt-not-pending",
                     detail: `The named proposal or interaction interrupt '${interactionId}' is not pending`,
                 };
                 throw err;
@@ -1067,7 +1065,6 @@ export const createHarness = async (options?: {
                 type: "https://plurnk.xyz/problems/core/message-address-reused",
                 title: "Unprocessable Entity",
                 status: 422,
-                code: "core/message-address-reused",
                 detail: "Message address reused with different body.",
             };
             throw err;
@@ -1306,7 +1303,6 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/core/workspace-not-found",
                     title: "Not Found",
                     status: 404,
-                    code: "core/workspace-not-found",
                     detail: "Workspace not found.",
                 };
                 throw err;
@@ -1779,7 +1775,6 @@ export const createHarness = async (options?: {
                         type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
                         title: "Cursor invalid",
                         status: 400,
-                        code: "daemon/session/cursor-invalid",
                         detail: `Cursor '${cursorId}' is not a valid fork cursor.`,
                     };
                     throw err;
@@ -1797,7 +1792,6 @@ export const createHarness = async (options?: {
                         type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
                         title: "Cursor invalid",
                         status: 400,
-                        code: "daemon/session/cursor-invalid",
                         detail: `Cursor '${cursorId}' does not exist in this session.`,
                     };
                     throw err;
@@ -1813,7 +1807,6 @@ export const createHarness = async (options?: {
                             type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
                             title: "Cursor invalid",
                             status: 400,
-                            code: "daemon/session/cursor-invalid",
                             detail: `Cursor '${cursorId}' is not a forkable message boundary.`,
                         };
                         throw err;
@@ -1826,7 +1819,6 @@ export const createHarness = async (options?: {
                             type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
                             title: "Cursor invalid",
                             status: 400,
-                            code: "daemon/session/cursor-invalid",
                             detail: `Cursor '${cursorId}' is not a settled forkable boundary.`,
                         };
                         throw err;
@@ -1878,7 +1870,6 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/core/session-name-reserved",
                     title: "Bad Request",
                     status: 400,
-                    code: "core/session-name-reserved",
                     detail: "Session name '_plurnk' is reserved.",
                 };
                 throw err;
@@ -1971,7 +1962,6 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/core/session-not-found",
                     title: "Not Found",
                     status: 404,
-                    code: "core/session-not-found",
                     detail: "Session not found.",
                 };
                 throw err;
@@ -1983,7 +1973,6 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/acp/insufficient-scope",
                     title: "Forbidden",
                     status: 403,
-                    code: "acp/insufficient-scope",
                     detail: "Cannot widen session capability scope.",
                 };
                 throw err;

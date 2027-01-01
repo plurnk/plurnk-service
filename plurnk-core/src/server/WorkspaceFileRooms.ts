@@ -286,7 +286,6 @@ const roomProblem = (
     detail: string,
     extensions: Readonly<Record<string, unknown>> = {},
 ): ProblemDetails => Problems.create("workspace:files", code, status, detail, {
-    code: `workspace:files/${code}`,
     retryable: false,
     ...extensions,
 });

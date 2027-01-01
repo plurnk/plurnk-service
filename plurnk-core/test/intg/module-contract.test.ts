@@ -1194,7 +1194,7 @@ test("{§mcp-http-server} {§module-contract} a bare daemon with a listener serv
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
     assert.equal(reservedRes.status, 400);
-    assert.equal(((await reservedRes.json()) as { code?: string }).code, "mcp/http/session-reserved");
+    assert.equal(((await reservedRes.json()) as { type?: string }).type, "https://problems.plurnk.xyz/mcp/http/session-reserved");
 
     const scopedSend = await mcpRpc("/mcp/ext-ws/ext-agent", "tools/call", {
         name: "send",
@@ -1577,8 +1577,8 @@ test("{§http-host} {§application-session-observation} GET /notifications[/<wor
 
     const badParam = await fetch(`${baseUrl}?unknown=value`, { headers: authHeaders });
     assert.equal(badParam.status, 400);
-    const badParamProblem = await badParam.json() as { code?: string; recovery?: string };
-    assert.equal(badParamProblem.code, "daemon/notifications/invalid-filter");
+    const badParamProblem = await badParam.json() as { type?: string; recovery?: string };
+    assert.equal(badParamProblem.type, "https://problems.plurnk.xyz/daemon/notifications/invalid-filter");
     assert.equal(
         badParamProblem.recovery,
         "Supported query parameters: event, since, cwd, passive, assume_scope.",

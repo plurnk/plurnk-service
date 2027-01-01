@@ -527,7 +527,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                         isNumeric
                             ? `Workspace ${Number(decoded)} does not exist.`
                             : `Workspace ${JSON.stringify(decoded)} does not exist.`,
-                        { code: "core/workspace-not-found" },
+                        {},
                     );
                 writeHttpProblem(res, problem);
                 return { ok: false };
@@ -537,7 +537,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         if (!evaluated.ok) {
             const refusal = createInsufficientScopeRefusal({
                 domain: "acp:http",
-                codePrefix: "acp/http",
                 resourceOrigin: this.#authResourceOrigin(req),
                 requiredScopes: evaluated.requiredScopes,
             });
@@ -577,7 +576,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     isNumeric
                         ? `Workspace ${Number(decoded)} does not exist.`
                         : `Workspace ${JSON.stringify(decoded)} does not exist.`,
-                    { code: "core/workspace-not-found" },
+                    {},
                 ),
             );
             return { ok: false };
@@ -885,7 +884,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         const rejectInsufficientScope = (requiredScopes: readonly string[]): void => {
             const refusal = createInsufficientScopeRefusal({
                 domain: "acp:http",
-                codePrefix: "acp/http",
                 resourceOrigin,
                 requiredScopes: [...requiredScopes],
             });
@@ -1407,7 +1405,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             if (!evaluated.ok || !hasWorkspaceParticipantAccess(evaluated.capabilities, wsTarget)) {
                 const refusal = createInsufficientScopeRefusal({
                     domain: "acp:http",
-                    codePrefix: "acp/http",
                     resourceOrigin: this.#authResourceOrigin(req),
                     requiredScopes: [
                         `acp:${targetWorkspaceId}`,
@@ -1431,7 +1428,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 ) {
                     const refusal = createInsufficientScopeRefusal({
                         domain: "acp:http",
-                        codePrefix: "acp/http",
                         resourceOrigin: this.#authResourceOrigin(req),
                         requiredScopes: [`acp:${targetWorkspaceId}`],
                     });
@@ -1711,7 +1707,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                             "workspace-not-found",
                             404,
                             `Workspace ${workspaceId} does not exist.`,
-                            { code: "core/workspace-not-found" },
+                            {},
                         ),
                     );
                     return;
@@ -1739,14 +1735,13 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                                 "workspace-not-found",
                                 404,
                                 `Workspace ${workspaceId} does not exist.`,
-                                { code: "core/workspace-not-found" },
+                                {},
                             ),
                         );
                         return;
                     }
                     const refusal = createInsufficientScopeRefusal({
                         domain: "acp:http",
-                        codePrefix: "acp/http",
                         resourceOrigin: this.#authResourceOrigin(req),
                         requiredScopes: [requiredFileScope],
                     });
@@ -1828,7 +1823,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                             "workspace-not-found",
                             404,
                             `Workspace ${JSON.stringify(rawWs)} does not exist.`,
-                            { code: "core/workspace-not-found" },
+                            {},
                         ),
                     );
                     return;
@@ -2209,7 +2204,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                         "workspace-not-found",
                         404,
                         `Workspace ${workspaceId} does not exist.`,
-                        { code: "core/workspace-not-found" },
+                        {},
                     ),
                 );
                 return;
@@ -2224,7 +2219,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredScope, granted)) {
                 const refusal = createInsufficientScopeRefusal({
                     domain: "acp:http",
-                    codePrefix: "acp/http",
                     resourceOrigin: this.#authResourceOrigin(req),
                     requiredScopes: [requiredScope],
                 });
@@ -2296,7 +2290,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 const reqScope = typeof problem.requiredScope === "string" ? problem.requiredScope : `acp:${workspaceId}`;
                 const refusal = createInsufficientScopeRefusal({
                     domain: "acp:http",
-                    codePrefix: "acp/http",
                     resourceOrigin: this.#authResourceOrigin(req),
                     requiredScopes: [reqScope],
                     detail: problem.detail,

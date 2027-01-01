@@ -59,7 +59,7 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
             assert.equal(unauth.status, 401);
             assert.ok(unauth.headers.get("www-authenticate")?.includes("Bearer"));
             const unauthProblem = (await unauth.json()) as Record<string, unknown>;
-            assert.match(String(unauthProblem.code), /bearer-token-required/);
+            assert.match(String(unauthProblem.type), /bearer-token-required$/);
 
             const badToken = await fetch(h.baseUrl, {
                 method: "POST",
@@ -83,7 +83,7 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
             });
             assert.equal(crossOriginBrowser.status, 403);
             const crossOriginProblem = (await crossOriginBrowser.json()) as Record<string, unknown>;
-            assert.match(String(crossOriginProblem.code), /cross-origin-forbidden/);
+            assert.match(String(crossOriginProblem.type), /cross-origin-forbidden$/);
 
             // WebSocket subprotocol bearer (`new WebSocket(url, ["acp", "bearer.<jwt>"])`) echoes `acp` without leaking the token
             const SubprotoWs = class extends (WsConstructor as unknown as new (url: string | URL, protocols?: string | string[]) => WebSocket) {

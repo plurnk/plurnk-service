@@ -477,19 +477,13 @@ const toAcpHttpUrl = (
     return parsed.toString();
 };
 
-const CREDENTIAL_PROBLEM_CODES = new Set([
-    "acp/http/bearer-token-invalid",
-    "bearer-token-invalid",
-]);
-
 const CREDENTIAL_PROBLEM_TYPES = new Set([
     "https://problems.plurnk.xyz/acp/http/bearer-token-invalid",
     "https://problems.plurnk.xyz/acp/bearer-token-invalid",
 ]);
 
 const isCredentialProblemRecord = (rec: Readonly<Record<string, unknown>>): boolean =>
-    (typeof rec.code === "string" && CREDENTIAL_PROBLEM_CODES.has(rec.code))
-    || (typeof rec.type === "string" && CREDENTIAL_PROBLEM_TYPES.has(rec.type));
+    typeof rec.type === "string" && CREDENTIAL_PROBLEM_TYPES.has(rec.type);
 
 export const classifyPreFlightDisconnect = (
     err: unknown,
@@ -637,11 +631,7 @@ const sleepWithSignal = (waitMs: number, signal?: AbortSignal | null): Promise<b
 
 const isStartupStartingProblem = (problem: ProblemDetails): boolean =>
     problem.status === 503
-    && (problem.stage === "startup"
-        || problem.code === "service-starting"
-        || problem.code === "http/service-starting"
-        || problem.code === "acp/service-starting"
-        || problem.type.endsWith("/service-starting"));
+    && (problem.stage === "startup" || problem.type.endsWith("/service-starting"));
 
 export const normalizeWebSocketError = (raw: unknown, fallbackUrl?: string): Error => {
     if (raw instanceof Error) {

@@ -549,12 +549,12 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
         const unsetMalformed = await admitBearerRequest(
             unsetHosted.credentials,
             { headers: { authorization: `Bearer ${badTok}` } },
-            { domain: "acp:http", codePrefix: "acp/http" },
+            { domain: "acp:http" },
         );
         assert.equal(unsetMalformed.ok, false);
         if (!unsetMalformed.ok) {
             assert.equal(unsetMalformed.problem.status, 403);
-            assert.equal(unsetMalformed.problem.code, "acp/http/capability-scope-malformed");
+            assert.equal(unsetMalformed.problem.type, "https://problems.plurnk.xyz/acp/http/capability-scope-malformed");
             assert.equal(unsetMalformed.problem.stage, "authorization");
             assert.equal(unsetMalformed.problem.retryable, false);
             assert.match(unsetMalformed.challenge, /error="insufficient_scope"/u);
@@ -572,12 +572,12 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
         const res = await admitBearerRequest(
             configuredHosted.credentials,
             { headers: { authorization: `Bearer ${tok}` } },
-            { domain: "acp:http", codePrefix: "acp/http" },
+            { domain: "acp:http" },
         );
         assert.equal(res.ok, false);
         if (!res.ok) {
             assert.equal(res.problem.status, 403);
-            assert.equal(res.problem.code, "acp/http/capability-scope-missing");
+            assert.equal(res.problem.type, "https://problems.plurnk.xyz/acp/http/capability-scope-missing");
             assert.match(res.problem.detail, /no recognized capability scope/u);
             assert.match(res.challenge, /error="insufficient_scope", scope="acp files:read files:write"/u);
         }
@@ -628,11 +628,11 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
     const wsEmbeddedRes = await admitBearerRequest(
         unsetHosted.credentials,
         { headers: { authorization: `Bearer ${wsEmbeddedScpToken}` } },
-        { domain: "acp:http", codePrefix: "acp/http" },
+        { domain: "acp:http" },
     );
     assert.equal(wsEmbeddedRes.ok, false);
     if (!wsEmbeddedRes.ok) {
         assert.equal(wsEmbeddedRes.problem.status, 403);
-        assert.equal(wsEmbeddedRes.problem.code, "acp/http/capability-scope-malformed");
+        assert.equal(wsEmbeddedRes.problem.type, "https://problems.plurnk.xyz/acp/http/capability-scope-malformed");
     }
 });

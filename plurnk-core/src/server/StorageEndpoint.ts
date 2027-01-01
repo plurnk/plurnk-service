@@ -21,7 +21,6 @@ const storageProblem = (
     fields: Readonly<Record<string, unknown>> = {},
 ): ProblemDetails =>
     Problems.create("daemon:storage", slug, status, detail, {
-        code: `daemon/storage/${slug}`,
         ...fields,
     });
 
@@ -122,7 +121,6 @@ export default class StorageEndpoint implements DaemonModule {
             allowOrigin,
             listener: this.#seam.httpAddress(),
             domain: "daemon:storage",
-            codePrefix: "daemon/storage",
         });
         if (!browserOrigin.ok) {
             writeHttpProblem(res, browserOrigin.problem);
@@ -130,7 +128,6 @@ export default class StorageEndpoint implements DaemonModule {
         }
         const admitted = await admitBearerRequest(this.#seam.credentials, req, {
             domain: "daemon:storage",
-            codePrefix: "daemon/storage",
             requiredScopes: ["acp"],
         });
         if (!admitted.ok) {

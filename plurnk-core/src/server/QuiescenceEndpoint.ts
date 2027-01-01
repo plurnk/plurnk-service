@@ -21,7 +21,6 @@ const quiescenceProblem = (
     fields: Readonly<Record<string, unknown>> = {},
 ): ProblemDetails =>
     Problems.create("daemon:quiescence", slug, status, detail, {
-        code: `daemon/quiescence/${slug}`,
         ...fields,
     });
 
@@ -120,7 +119,6 @@ export default class QuiescenceEndpoint implements DaemonModule {
             allowOrigin,
             listener: this.#seam.httpAddress(),
             domain: "daemon:quiescence",
-            codePrefix: "daemon/quiescence",
         });
         if (!browserOrigin.ok) {
             writeHttpProblem(res, browserOrigin.problem);
@@ -128,7 +126,6 @@ export default class QuiescenceEndpoint implements DaemonModule {
         }
         const admitted = await admitBearerRequest(this.#seam.credentials, req, {
             domain: "daemon:quiescence",
-            codePrefix: "daemon/quiescence",
             requiredScopes: ["acp"],
         });
         if (!admitted.ok) {

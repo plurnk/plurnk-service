@@ -552,7 +552,6 @@ export default class McpServerModule implements DaemonModule<never> {
             allowOrigin: this.#allowOrigin,
             listener: this.#seam.httpAddress(),
             domain: "mcp:http",
-            codePrefix: "mcp/http",
         });
         if (!browserOrigin.ok) {
             writeHttpProblem(res, browserOrigin.problem);
@@ -668,7 +667,6 @@ export default class McpServerModule implements DaemonModule<never> {
             allowOrigin: this.#allowOrigin,
             listener: this.#seam.httpAddress(),
             domain: "mcp:http",
-            codePrefix: "mcp/http",
         });
         if (!browserOrigin.ok) {
             writeHttpProblem(res, browserOrigin.problem);
@@ -813,7 +811,6 @@ export default class McpServerModule implements DaemonModule<never> {
             allowOrigin: this.#allowOrigin,
             listener: this.#seam.httpAddress(),
             domain: "mcp:http",
-            codePrefix: "mcp/http",
         });
         if (!browserOrigin.ok) {
             writeHttpProblem(res, browserOrigin.problem);

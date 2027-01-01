@@ -28,7 +28,6 @@ const shareProblem = (
     fields: Readonly<Record<string, unknown>> = {},
 ): ProblemDetails =>
     Problems.create("daemon:share", slug, status, detail, {
-        code: `daemon/share/${slug}`,
         ...fields,
     });
 
@@ -135,7 +134,6 @@ export default class ShareEndpoint implements DaemonModule {
             allowOrigin,
             listener: this.#seam.httpAddress(),
             domain: "daemon:share",
-            codePrefix: "daemon/share",
         });
         if (!browserOrigin.ok) {
             writeHttpProblem(res, browserOrigin.problem);
@@ -144,7 +142,6 @@ export default class ShareEndpoint implements DaemonModule {
         const admitted = await admitBearerRequest(this.#seam.credentials, req, {
             allowQueryAssumeScope: true,
             domain: "daemon:share",
-            codePrefix: "daemon/share",
             requiredScopes: ["acp"],
         });
         if (!admitted.ok) {

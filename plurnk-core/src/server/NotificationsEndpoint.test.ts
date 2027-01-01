@@ -261,7 +261,7 @@ test("{§notifications} {§http-host} Watch-by-default emits schema-valid notifi
     // 3. Invalid `since` values reject 400 daemon/notifications/invalid-filter
     const badSince = await fetch(`http://127.0.0.1:${fx.port}/notifications?since=0`);
     assert.equal(badSince.status, 400);
-    assert.equal(((await badSince.json()) as { code?: string }).code, "daemon/notifications/invalid-filter");
+    assert.equal(((await badSince.json()) as { type?: string }).type, "https://problems.plurnk.xyz/daemon/notifications/invalid-filter");
 
     // 4. Cold connect emits initial notifications/snapshot then live notifications stamped `<epoch>:<id>`
     const liveAbort = new AbortController();
@@ -301,14 +301,17 @@ test("{§notifications} {§credential-authority} {§http-host} /notifications en
         headers: { authorization: "Bearer invalid-token" },
     });
     assert.equal(invalid.status, 401);
-    const problem = (await invalid.json()) as { code?: string };
-    assert.equal(problem.code, "daemon/notifications/bearer-token-invalid");
-
+    const problem = (await invalid.json()) as { type?: string };
+    assert.equal(problem.type, "https://problems.plurnk.xyz/daemon/notifications/bearer-token-invalid");
     const crossSite = await fetch(baseUrl, {
-        headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+        headers: {
+            authorization: "Bearer acp-token",
+            origin: "https://evil.example",
+            "sec-fetch-site": "cross-site",
+        },
     });
     assert.equal(crossSite.status, 403);
-    assert.equal(((await crossSite.json()) as { code?: string }).code, "daemon/notifications/cross-origin-forbidden");
+    assert.equal(((await crossSite.json()) as { type?: string }).type, "https://problems.plurnk.xyz/daemon/notifications/cross-origin-forbidden");
 
     for (const token of ["notifications-token", "acp-token"]) {
         const okHead = await fetch(baseUrl, {
@@ -418,13 +421,13 @@ test("{§notifications} {§credential-authority} {§workspace-files} files-only 
     assert.equal(ungranted.status, 404);
     const ungrantedBody = await fetch(`${baseUrl}/2`, { headers: authHeaders });
     assert.equal(ungrantedBody.status, 404);
-    assert.equal(((await ungrantedBody.json()) as { code?: string }).code, "daemon/notifications/workspace-not-found");
+    assert.equal(((await ungrantedBody.json()) as { type?: string }).type, "https://problems.plurnk.xyz/daemon/notifications/workspace-not-found");
 
     // 2. Session-scoped path refuses 403 insufficient_scope
     const sessionRoute = await fetch(`${baseUrl}/alpha/session1`, { headers: authHeaders });
     assert.equal(sessionRoute.status, 403);
     assert.match(sessionRoute.headers.get("www-authenticate") ?? "", /error="insufficient_scope"/u);
-    assert.equal(((await sessionRoute.json()) as { code?: string }).code, "daemon/notifications/insufficient-scope");
+    assert.equal(((await sessionRoute.json()) as { type?: string }).type, "https://problems.plurnk.xyz/daemon/notifications/insufficient-scope");
 
     // 3. Snapshot lists only granted workspace and omits sessions/proposals/interactions; live stream hides ungranted/session events
     const decoder = new TextDecoder();
