@@ -753,7 +753,7 @@ test("{§core-extension-composition} the module setup seam registers a live tag,
 
 test("{§stream} the client-interface seam — a dispatched execution's stdout streams as stream/event on the event source", async () => {
     // Client-raised parity check: a seam-dispatched exec must emit incremental stream/event, not just
-    // the log/entry + stream/concluded. dispatchClientAction routes through engine.dispatch identically to
+    // the log/entry + xyz.plurnk.stream.concluded. dispatchClientAction routes through engine.dispatch identically to
     // the WS op.exec path; the stream fires via the engine's global streamEventNotify. Pinned so the
     // per-chunk path can't silently regress. (A streaming stub with a DECLARED channel — the exec seeds
     // the executor's channel topology eagerly, so the write appends and the notify fires.)
@@ -790,7 +790,7 @@ test("{§stream} the client-interface seam — a dispatched execution's stdout s
 
             await daemon.dispatchClientAction({ workspaceId: created.id, actor: TEST_OWNER, statements: [Dsl.buildExec({ runtime: "streamtag", command: "go" })] });
             await waitFor(() => events.filter((m) => m === "stream/event"), (s) => s.length > 0, { timeoutMs: 4000 });
-            assert.ok(events.filter((m) => m === "stream/event").length > 0, "the exec's stdout arrived as stream/event on the seam — not just log/entry + stream/concluded");
+            assert.ok(events.filter((m) => m === "stream/event").length > 0, "the exec's stdout arrived as stream/event on the seam — not just log/entry + xyz.plurnk.stream.concluded");
         } finally { ws.close(); }
     });
 });
@@ -838,7 +838,7 @@ test("{§exec-stream} an execution's summary is its address, how its settled res
             const summaries = new Map<string, string>();
             daemon.subscribeToEvents((_s, method, params) => {
                 const concluded = params as { scheme?: unknown; target?: unknown; summary?: unknown };
-                if (method === "stream/concluded" && concluded.scheme === "exec" && typeof concluded.target === "string" && typeof concluded.summary === "string") {
+                if (method === "xyz.plurnk.stream.concluded" && concluded.scheme === "exec" && typeof concluded.target === "string" && typeof concluded.summary === "string") {
                     const runtime = new URL(concluded.target).pathname.split("/")[1];
                     if (runtime) summaries.set(runtime, concluded.summary);
                 }

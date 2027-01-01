@@ -220,7 +220,7 @@ test("{§functionality-coordinator} env projects session-scoped actions; its sta
         // his own entry and the untouched ceiling — a registry, not a prefix.
         const proposals: number[] = [];
         const unsubscribe = daemon.subscribeToEvents((_workspace, method, params) => {
-            if (method === "loop/proposal") proposals.push((params as { logEntryId: number }).logEntryId);
+            if (method === "xyz.plurnk.loop.proposal") proposals.push((params as { logEntryId: number }).logEntryId);
         });
         const accepted = async (sessionId: number, program: string): Promise<{ status: number; logEntryId: number }> => {
             const seen = proposals.length;
@@ -535,7 +535,7 @@ test("{§env-functionality} {§execution-output-identity} $PLURNK_ENV ingests su
     };
     const concluded: Array<{ status: number; env?: readonly string[]; problem?: { type?: string } }> = [];
     const offConcluded = daemon.subscribeToEvents((_ws, method, params) => {
-        if (method === "stream/concluded") {
+        if (method === "xyz.plurnk.stream.concluded") {
             const payload = params as { target?: string; result?: { status: number; env?: readonly string[]; problem?: { type?: string } } };
             if (payload.target?.startsWith("exec:///sh/") && payload.result !== undefined) {
                 concluded.push(payload.result);
@@ -820,7 +820,7 @@ test("{§env-functionality} {§functionality-coordinator} client session/workspa
     };
     const concluded: Array<{ status: number; env?: readonly string[]; problem?: { type?: string } }> = [];
     const offConcluded = daemon.subscribeToEvents((eventWs, method, params) => {
-        if (eventWs === workspaceId && method === "stream/concluded") {
+        if (eventWs === workspaceId && method === "xyz.plurnk.stream.concluded") {
             const payload = params as { target?: string; result?: { status: number; env?: readonly string[]; problem?: { type?: string } } };
             if (payload.target?.startsWith("exec:///sh/") && payload.result !== undefined) {
                 concluded.push(payload.result);

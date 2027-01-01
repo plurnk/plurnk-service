@@ -124,7 +124,6 @@ describe("contract-mimetypes", () => {
 
 
 
-const PAGE = Number(process.env.PLURNK_SERVICE_PREVIEW_LINES); // {§packet} — the first page a markerless retrieval is
 
 const execFileP = promisify(execFile);
 const readFileScheme = (statement: ReadStatement, ctx: PlurnkSchemeContext) =>
@@ -495,13 +494,12 @@ test("{§binary-parity} a binary file persists only derived Unicode and refreshe
                 observedBytes: 4,
             },
         });
-        // {§binary-parity} — the marker stays honest (no derived Unicode), and the source still reads as
-        // its bytes: the raw view needs no extension and never relabels the mimetype.
+        // {§binary-parity} — the marker stays honest (no derived Unicode), and default READ projects concise facts.
         const rawView = await readFileScheme(readStmt(localPath("document.binary")), limitedCtx);
-        assert.equal(rawView.status, 200, "an over-limit source reads as its bytes");
-        assert.equal(rawView.content, "01\n02\n03\n04");
-        assert.equal(rawView.mimetype, "application/x-readable-binary");
-        assert.deepEqual(rawView.range, { unit: "byte", total: 4, requested: [1, PAGE], returned: [1, 4] });
+        assert.equal(rawView.status, 200, "an over-limit source projects concise binary summary");
+        assert.equal(rawView.content, "application/x-readable-binary, 4 bytes");
+        assert.equal(rawView.mimetype, "text/markdown");
+        assert.equal(rawView.sourceMimetype, "application/x-readable-binary");
     } finally {
         await db.close();
         await rm(root, { recursive: true, force: true });
@@ -629,10 +627,11 @@ test("{§mimetype} registry-aware classification governs file decoding, operatio
             ...readStmt(localPath("opaque.encoded")),
             lineMarker: { marks: [1] },
         }, ctx);
-        // {§binary-parity} — a handler-declared binary file reads as its bytes; `<1>` is its first byte.
-        assert.equal(opaque.status, 200, "the handler-declared binary file reads as its bytes");
-        assert.equal(opaque.content, "6f");
-        assert.equal(opaque.range?.unit, "byte");
+        // {§binary-parity} — a handler-declared binary file projects concise binary facts on default READ.
+        assert.equal(opaque.status, 200, "the handler-declared binary file projects concise binary summary");
+        assert.equal(opaque.content, "text/x-encoded, 20 bytes");
+        assert.equal(opaque.mimetype, "text/markdown");
+        assert.equal(opaque.sourceMimetype, "text/x-encoded");
         assert.equal((await file.edit(
             editStmt(localPath("opaque.encoded"), "revised", { marks: [1] }),
             ctx,

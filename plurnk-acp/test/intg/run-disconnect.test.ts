@@ -49,7 +49,7 @@ test(
         const offEvents = application.subscribeToEvents((_workspace, method, params) => {
             const target = (params as { target?: unknown }).target;
             if (typeof target !== "string" || (!target.startsWith("exec:///sh/") && !target.startsWith("sh://"))) return;
-            if (method === "stream/concluded") {
+            if (method === "xyz.plurnk.stream.concluded") {
                 streamConcluded.resolve(params as { sessionId: number; result: OperationResult });
             }
         });
@@ -169,7 +169,7 @@ test(
         const writing = Promise.withResolvers<string>();
         const concluded = new Map<string, OperationResult>();
         const offEvents = application.subscribeToEvents((_workspace, method, params) => {
-            if (method === "stream/concluded") {
+            if (method === "xyz.plurnk.stream.concluded") {
                 concluded.set(
                     (params as { target: string }).target,
                     (params as { result: OperationResult }).result,

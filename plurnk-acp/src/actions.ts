@@ -142,7 +142,6 @@ export const handlePlurnkAction = async (
         throw toRequestError({
             problem: createInsufficientScopeRefusal({
                 domain: "acp",
-                codePrefix: "acp",
                 requiredScopes: evaluatedCaps.requiredScopes,
             }).problem,
         });
@@ -206,7 +205,6 @@ export const handlePlurnkAction = async (
                 throw toRequestError({
                     problem: createInsufficientScopeRefusal({
                         domain: "acp",
-                        codePrefix: "acp",
                         requiredScopes: ["acp"],
                     }).problem,
                 });
@@ -228,7 +226,6 @@ export const handlePlurnkAction = async (
             throw toRequestError({
                 problem: createInsufficientScopeRefusal({
                     domain: "acp",
-                    codePrefix: "acp",
                     requiredScopes: ["acp"],
                 }).problem,
             });
@@ -367,7 +364,6 @@ export const handlePlurnkAction = async (
             throw toRequestError({
                 problem: createInsufficientScopeRefusal({
                     domain: "acp",
-                    codePrefix: "acp",
                     requiredScopes: ["acp"],
                 }).problem,
             });
@@ -457,7 +453,6 @@ export const handlePlurnkAction = async (
             throw toRequestError({
                 problem: createInsufficientScopeRefusal({
                     domain: "acp",
-                    codePrefix: "acp",
                     requiredScopes: [`acp:${target.workspaceId}`],
                 }).problem,
             });
@@ -619,7 +614,6 @@ export const handlePlurnkAction = async (
             throw toRequestError({
                 problem: createInsufficientScopeRefusal({
                     domain: "acp",
-                    codePrefix: "acp",
                     requiredScopes,
                 }).problem,
             });

@@ -57,7 +57,7 @@ const assertDelivery = async (sessionName: string): Promise<void> => {
     try {
         const application = port as unknown as ApplicationPort;
         const terminated = new Promise<void>((resolveTerminated) => {
-            application.subscribeToEvents((_workspaceId, method) => { if (method === "loop/terminated") resolveTerminated(); });
+            application.subscribeToEvents((_workspaceId, method) => { if (method === "xyz.plurnk.loop.terminated") resolveTerminated(); });
         });
         const added = await application.invokeModuleAction("workspace.schedule.add", {
             alias: "beat",
@@ -259,7 +259,7 @@ test("{§schedule-delivery} {§schedule-rule} {§functionality-model-projection}
         await application.setWorkspaceProposalPolicy({ workspaceId, policy: "review" });
         const pendingProposals: Array<{ proposalId: number }> = [];
         const unsubProposals = application.subscribeToEvents((_ws, method, params) => {
-            if (method === "loop/proposal" && typeof (params as { proposalId?: unknown })?.proposalId === "number") {
+            if (method === "xyz.plurnk.loop.proposal" && typeof (params as { proposalId?: unknown })?.proposalId === "number") {
                 pendingProposals.push({ proposalId: (params as { proposalId: number }).proposalId });
             }
         }, { workspaceId });
@@ -330,7 +330,7 @@ test("{§schedule-delivery} {§schedule-rule} {§functionality-model-projection}
         }, { scope: "workspace", workspaceId });
 
         const terminated = new Promise<void>((resolveTerminated) => {
-            application.subscribeToEvents((_ws, method) => { if (method === "loop/terminated") resolveTerminated(); });
+            application.subscribeToEvents((_ws, method) => { if (method === "xyz.plurnk.loop.terminated") resolveTerminated(); });
         });
         await application.invokeModuleAction("workspace.schedule.run", { alias: "auto-task" }, { scope: "workspace", workspaceId });
         await terminated;
@@ -436,7 +436,7 @@ test("{§schedule-delivery} {§schedule-rule} {§functionality-model-projection}
     }
 });
 
-test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedule-triggers} end-to-end RFC 8984 Task obligations, bilateral participant review waking session://<owner>, passive stream & workspace triggers, and schedule/changed Watch events", { timeout: 60_000 }, async () => {
+test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedule-triggers} end-to-end RFC 8984 Task obligations, bilateral participant review waking session://<owner>, passive stream & workspace triggers, and xyz.plurnk.schedule.changed Watch events", { timeout: 60_000 }, async () => {
     await import(join(SERVICE, "test/setup.ts"));
     const [{ default: Daemon }, { makeMockResponse }, { openMigrated, insertWorkspace, rootWorkspace }] = await Promise.all([
         import(join(SERVICE, "src/server/Daemon.ts")),
@@ -510,7 +510,7 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
         const watchEvents: Array<{ alias: string; event: string; status: string; actor?: string }> = [];
         const observedStatusOnChanged = new Map<string, string | undefined>();
         const unsubWatch = application.subscribeToEvents((_ws, method, params) => {
-            if (method === "schedule/changed") {
+            if (method === "xyz.plurnk.schedule.changed") {
                 const payload = params as { alias: string; event: string; status: string; actor?: string };
                 watchEvents.push(payload);
                 if (payload.alias === "math-hw" && payload.event === "status") {
@@ -524,7 +524,7 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
                     });
                 }
             }
-        }, { workspaceId, events: ["schedule/changed"] });
+        }, { workspaceId, events: ["xyz.plurnk.schedule.changed"] });
 
         try {
             // 1. Bare unnamespaced unknown property is rejected (`400 arguments-invalid` / `definition-invalid`), while RFC 8984 vendor extension `"funishments:points"` succeeds!
@@ -591,7 +591,7 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
 
             const coachTerminated = new Promise<void>((resolveTerminated) => {
                 const unsub = application.subscribeToEvents((_ws, method) => {
-                    if (method === "loop/terminated") {
+                    if (method === "xyz.plurnk.loop.terminated") {
                         unsub();
                         resolveTerminated();
                     }
@@ -705,7 +705,7 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
 
             const pushTerminated = new Promise<void>((resolvePush) => {
                 const unsub = application.subscribeToEvents((_ws, method) => {
-                    if (method === "loop/terminated") {
+                    if (method === "xyz.plurnk.loop.terminated") {
                         unsub();
                         resolvePush();
                     }
@@ -730,7 +730,7 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
             await pushTerminated;
             assert.equal(provider.received.length, 3, "matching passive stream NDJSON event woke ci_bot");
 
-            application.emitNotification!(workspaceId, "workspace/entry-changed", {
+            application.emitNotification!(workspaceId, "xyz.plurnk.workspace.entry-changed", {
                 workspaceId,
                 target: "workspace:///inbox/drop.txt",
                 source: "client",
@@ -776,12 +776,12 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
             assert.ok(watchEvents.some((e) => e.alias === "math-hw" && e.event === "updated"));
             assert.ok(watchEvents.some((e) => e.alias === "push-watcher" && e.event === "triggered"));
 
-            // B4: Every `schedule/changed` status subscriber callback immediately observed already-refreshed `detail.status` on `workspace.schedule.list`!
+            // B4: Every `xyz.plurnk.schedule.changed` status subscriber callback immediately observed already-refreshed `detail.status` on `workspace.schedule.list`!
             await sleep(25);
             assert.ok(observedStatusOnChanged.size >= 2);
             for (const [keyTag, listedStatus] of observedStatusOnChanged) {
                 const expectedStatus = keyTag.split(":")[0];
-                assert.equal(listedStatus, expectedStatus, `schedule/changed (${keyTag}) saw refreshed list detail.status`);
+                assert.equal(listedStatus, expectedStatus, `xyz.plurnk.schedule.changed (${keyTag}) saw refreshed list detail.status`);
             }
         } finally {
             unsubWatch();
@@ -919,7 +919,7 @@ test("{§schedule-residency} {§module-workspace-residency} re-entrant turn call
         const sessionBTerminated = Promise.withResolvers<void>();
         const sessionATerminated = Promise.withResolvers<void>();
         application.subscribeToEvents((_ws, method, params) => {
-            if (method === "loop/terminated") {
+            if (method === "xyz.plurnk.loop.terminated") {
                 const sid = (params as { sessionId?: number }).sessionId;
                 if (typeof sid === "number") terminatedSessions.push(sid);
                 if (sid === sessionB) sessionBTerminated.resolve();

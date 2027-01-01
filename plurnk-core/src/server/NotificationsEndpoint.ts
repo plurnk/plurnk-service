@@ -25,6 +25,7 @@ import {
     isWorkspaceActorOnlyPrincipal,
     isWorkspaceFullAuthority,
     matchesNotificationFilter,
+    notificationSeqOf,
     parseExteriorActor,
     parseHttpRequestTarget,
     parseScopedRoute,
@@ -65,7 +66,6 @@ const notificationsProblem = (
     fields: Readonly<Record<string, unknown>> = {},
 ): ProblemDetails =>
     Problems.create("daemon:notifications", slug, status, detail, {
-        code: `daemon/notifications/${slug}`,
         ...fields,
     });
 
@@ -85,7 +85,6 @@ const parseRouteSegments = (pathname: string) =>
     parseScopedRoute(pathname, {
         mount: "/notifications",
         domain: "daemon:notifications",
-        codePrefix: "daemon/notifications",
         notFoundDetail: "The requested HTTP route does not exist.",
         malformedEncodingDetail: "The notifications route contains malformed percent-encoding.",
         emptySegmentDetail: "Notification route segments must be non-empty workspace or session identifiers.",
@@ -209,7 +208,6 @@ export default class NotificationsEndpoint implements DaemonModule {
             allowOrigin,
             listener: this.#seam.httpAddress(),
             domain: "daemon:notifications",
-            codePrefix: "daemon/notifications",
         });
         if (!browserOrigin.ok) {
             writeProblem(res, browserOrigin.problem);
@@ -217,9 +215,8 @@ export default class NotificationsEndpoint implements DaemonModule {
         }
 
         const admitted = await admitBearerRequest(this.#seam.credentials, req, {
-            allowQueryToken: true,
+            allowQueryAssumeScope: true,
             domain: "daemon:notifications",
-            codePrefix: "daemon/notifications",
         });
         if (!admitted.ok) {
             writeProblem(
@@ -240,7 +237,6 @@ export default class NotificationsEndpoint implements DaemonModule {
         ) {
             const refusal = createInsufficientScopeRefusal({
                 domain: "daemon:notifications",
-                codePrefix: "daemon/notifications",
                 requiredScopes: ["acp"],
                 resourceOrigin: this.#seam.credentials.face()?.issuer(req),
                 detail: "Session-scoped notification streams require the 'acp' capability scope.",
@@ -302,7 +298,6 @@ export default class NotificationsEndpoint implements DaemonModule {
         ) {
             const refusal = createInsufficientScopeRefusal({
                 domain: "daemon:notifications",
-                codePrefix: "daemon/notifications",
                 requiredScopes: ["acp"],
                 resourceOrigin: this.#seam.credentials.face()?.issuer(req),
                 detail: "Session-scoped notification streams require the 'acp' capability scope.",
@@ -398,11 +393,14 @@ export default class NotificationsEndpoint implements DaemonModule {
             typeof this.#seam.notificationEpoch === "string" && this.#seam.notificationEpoch.length > 0
                 ? this.#seam.notificationEpoch
                 : "";
-        const formatEventId = (id: number): string => (epoch.length > 0 ? `${epoch}:${id}` : String(id));
+        const formatWireId = (envelope: DaemonNotificationStreamEnvelope): string =>
+            epoch.length > 0 && !envelope.id.includes(":") ? `${epoch}:${envelope.id}` : envelope.id;
         const writeEnvelope = (envelope: DaemonNotificationStreamEnvelope): void => {
             if (closed || res.writableEnded || res.destroyed) return;
+            const wireId = formatWireId(envelope);
+            const wireEnvelope = wireId === envelope.id ? envelope : { ...envelope, id: wireId };
             res.write(
-                `id: ${formatEventId(envelope.id)}\nevent: ${envelope.event}\ndata: ${JSON.stringify(envelope)}\n\n`,
+                `id: ${wireId}\nevent: ${wireEnvelope.type}\ndata: ${JSON.stringify(wireEnvelope)}\n\n`,
             );
         };
 
@@ -414,46 +412,46 @@ export default class NotificationsEndpoint implements DaemonModule {
             notification: DaemonNotification,
         ): DaemonNotification | null => {
             if (fullAuthority) return notification;
-            if (notification.event === "service/hibernating") {
+            if (notification.type === "xyz.plurnk.service.hibernating") {
                 return toDaemonNotification(
                     notification.id,
                     null,
-                    "service/hibernating",
+                    "xyz.plurnk.service.hibernating",
                     {
                         idleSince: notification.data.idleSince,
                         nextWakeAt: null,
                     },
-                    notification.timestamp,
+                    notification.time,
                 );
             }
             if (
-                notification.event === "workspace/created" &&
-                notification.workspaceId !== null &&
+                notification.type === "xyz.plurnk.workspace.created" &&
+                notification.workspaceid !== undefined &&
                 isRecord(notification.data)
             ) {
                 const createdName =
                     typeof notification.data.name === "string" ? notification.data.name : undefined;
                 const candidateTarget = {
-                    id: notification.workspaceId,
+                    id: notification.workspaceid,
                     ...(createdName !== undefined ? { name: createdName } : {}),
                 };
                 if (
                     hasWorkspaceParticipantAccess(capabilities, candidateTarget) ||
                     effectiveWorkspaceScheduleAccess(capabilities, candidateTarget) !== "none"
                 ) {
-                    grantedWorkspaceIds.add(notification.workspaceId);
-                    entryGrantedWorkspaceIds.add(notification.workspaceId);
+                    grantedWorkspaceIds.add(notification.workspaceid);
+                    entryGrantedWorkspaceIds.add(notification.workspaceid);
                     if (createdName !== undefined) {
-                        grantedWorkspaceNames.set(notification.workspaceId, createdName);
-                        entryGrantedWorkspaceNames.set(notification.workspaceId, createdName);
+                        grantedWorkspaceNames.set(notification.workspaceid, createdName);
+                        entryGrantedWorkspaceNames.set(notification.workspaceid, createdName);
                     }
                 } else if (
                     effectiveWorkspaceFileAccess(capabilities, candidateTarget) !== "none"
                 ) {
                     if (notification.data.projectRoot === null) {
-                        entryGrantedWorkspaceIds.add(notification.workspaceId);
+                        entryGrantedWorkspaceIds.add(notification.workspaceid);
                         if (createdName !== undefined) {
-                            entryGrantedWorkspaceNames.set(notification.workspaceId, createdName);
+                            entryGrantedWorkspaceNames.set(notification.workspaceid, createdName);
                         }
                     } else if (typeof notification.data.projectRoot === "string") {
                         let rootPolicyMode: "unrestricted" | "confined" | "none" = "none";
@@ -463,53 +461,53 @@ export default class NotificationsEndpoint implements DaemonModule {
                             rootPolicyMode = "none";
                         }
                         if (rootPolicyMode !== "none") {
-                            grantedWorkspaceIds.add(notification.workspaceId);
-                            entryGrantedWorkspaceIds.add(notification.workspaceId);
+                            grantedWorkspaceIds.add(notification.workspaceid);
+                            entryGrantedWorkspaceIds.add(notification.workspaceid);
                             if (createdName !== undefined) {
-                                grantedWorkspaceNames.set(notification.workspaceId, createdName);
-                                entryGrantedWorkspaceNames.set(notification.workspaceId, createdName);
+                                grantedWorkspaceNames.set(notification.workspaceid, createdName);
+                                entryGrantedWorkspaceNames.set(notification.workspaceid, createdName);
                             }
                         }
                     }
                 }
             }
             if (
-                notification.event === "workspace/renamed" &&
-                notification.workspaceId !== null &&
-                (grantedWorkspaceIds.has(notification.workspaceId) ||
-                    entryGrantedWorkspaceIds.has(notification.workspaceId)) &&
+                notification.type === "xyz.plurnk.workspace.renamed" &&
+                notification.workspaceid !== undefined &&
+                (grantedWorkspaceIds.has(notification.workspaceid) ||
+                    entryGrantedWorkspaceIds.has(notification.workspaceid)) &&
                 isRecord(notification.data) &&
                 typeof notification.data.name === "string"
             ) {
-                if (grantedWorkspaceIds.has(notification.workspaceId)) {
-                    grantedWorkspaceNames.set(notification.workspaceId, notification.data.name);
+                if (grantedWorkspaceIds.has(notification.workspaceid)) {
+                    grantedWorkspaceNames.set(notification.workspaceid, notification.data.name);
                 }
-                if (entryGrantedWorkspaceIds.has(notification.workspaceId)) {
-                    entryGrantedWorkspaceNames.set(notification.workspaceId, notification.data.name);
+                if (entryGrantedWorkspaceIds.has(notification.workspaceid)) {
+                    entryGrantedWorkspaceNames.set(notification.workspaceid, notification.data.name);
                 }
             }
 
             const visible = isPrincipalNotificationVisible(
                 capabilities,
                 notification,
-                notification.event === "workspace/entry-changed"
+                notification.type === "xyz.plurnk.workspace.entry-changed"
                     ? entryGrantedWorkspaceIds
                     : grantedWorkspaceIds,
-                notification.event === "workspace/entry-changed"
+                notification.type === "xyz.plurnk.workspace.entry-changed"
                     ? entryGrantedWorkspaceNames
                     : grantedWorkspaceNames,
             );
-            if (notification.event === "workspace/deleted" && notification.workspaceId !== null) {
-                grantedWorkspaceIds.delete(notification.workspaceId);
-                grantedWorkspaceNames.delete(notification.workspaceId);
-                entryGrantedWorkspaceIds.delete(notification.workspaceId);
-                entryGrantedWorkspaceNames.delete(notification.workspaceId);
+            if (notification.type === "xyz.plurnk.workspace.deleted" && notification.workspaceid !== undefined) {
+                grantedWorkspaceIds.delete(notification.workspaceid);
+                grantedWorkspaceNames.delete(notification.workspaceid);
+                entryGrantedWorkspaceIds.delete(notification.workspaceid);
+                entryGrantedWorkspaceNames.delete(notification.workspaceid);
             }
-            if (!visible || notification.workspaceId === null) {
+            if (!visible || notification.workspaceid === undefined) {
                 return null;
             }
 
-            const wsTarget = wsScopeTarget(notification.workspaceId);
+            const wsTarget = wsScopeTarget(notification.workspaceid);
             if (isWorkspaceFullAuthority(capabilities, wsTarget)) {
                 return notification;
             }
@@ -518,28 +516,28 @@ export default class NotificationsEndpoint implements DaemonModule {
             }
 
             if (
-                (notification.event === "session/created" || notification.event === "session/policy") &&
-                notification.sessionId !== null &&
+                (notification.type === "xyz.plurnk.session.created" || notification.type === "xyz.plurnk.session.policy") &&
+                notification.sessionid !== undefined &&
                 (notification.data.visibility === "workspace" || notification.data.visibility === "actor")
             ) {
-                sessionVisibilityById.set(notification.sessionId, notification.data.visibility);
+                sessionVisibilityById.set(notification.sessionid, notification.data.visibility);
             }
 
             const actorOnly = isWorkspaceActorOnlyPrincipal(capabilities, wsTarget);
             const targetVis =
-                notification.sessionId !== null
-                    ? sessionVisibilityById.get(notification.sessionId)
+                notification.sessionid !== undefined
+                    ? sessionVisibilityById.get(notification.sessionid)
                     : undefined;
 
             if (actorOnly || targetVis === "actor") {
-                if (notification.event === "workspace/entry-changed") {
+                if (notification.type === "xyz.plurnk.workspace.entry-changed") {
                     return effectiveWorkspaceFileAccess(capabilities, wsTarget) !== "none"
                         ? notification
                         : null;
                 }
                 if (callerActorId === null) return null;
-                switch (notification.event) {
-                    case "schedule/changed": {
+                switch (notification.type) {
+                    case "xyz.plurnk.schedule.changed": {
                         if (effectiveWorkspaceScheduleAccess(capabilities, wsTarget) !== "none") {
                             return notification;
                         }
@@ -549,13 +547,13 @@ export default class NotificationsEndpoint implements DaemonModule {
                             ? notification
                             : null;
                     }
-                    case "session/replied": {
+                    case "xyz.plurnk.session.replied": {
                         const allowed =
                             Array.isArray(notification.data.repliedToActors) &&
                             notification.data.repliedToActors.some((actor) => matchesCallerActor(actor));
                         if (!allowed) return null;
                         if (
-                            notification.sessionId !== null &&
+                            notification.sessionid !== undefined &&
                             notification.data.origin !== "_plurnk" &&
                             notification.data.sessionName !== "_plurnk" &&
                             !(
@@ -563,18 +561,18 @@ export default class NotificationsEndpoint implements DaemonModule {
                                 notification.data.target.startsWith("acp://")
                             )
                         ) {
-                            trustedSessionReplies.set(notification.sessionId, notification.data.reply);
+                            trustedSessionReplies.set(notification.sessionid, notification.data.reply);
                         }
                         return notification;
                     }
-                    case "loop/started": {
+                    case "xyz.plurnk.loop.started": {
                         const matchesDirect = matchesCallerActor(notification.data.actor);
                         const matchesList =
                             Array.isArray(notification.data.actors) &&
                             notification.data.actors.some((actor) => matchesCallerActor(actor));
                         if (!matchesDirect && !matchesList) return null;
-                        if (notification.sessionId !== null && notification.data.loopSeq === 1) {
-                            trustedSessionOpenings.add(notification.sessionId);
+                        if (notification.sessionid !== undefined && notification.data.loopSeq === 1) {
+                            trustedSessionOpenings.add(notification.sessionid);
                         }
                         if (notification.data.session === undefined) {
                             return notification;
@@ -587,8 +585,8 @@ export default class NotificationsEndpoint implements DaemonModule {
                         );
                         return toDaemonNotification(
                             notification.id,
-                            notification.workspaceId,
-                            "loop/started",
+                            notification.workspaceid ?? null,
+                            "xyz.plurnk.loop.started",
                             {
                                 ...notification.data,
                                 session: {
@@ -596,15 +594,15 @@ export default class NotificationsEndpoint implements DaemonModule {
                                     reply: trustedSessionReplies.get(s.id) ?? null,
                                 },
                             },
-                            notification.timestamp,
+                            notification.time,
                         );
                     }
-                    case "loop/interaction": {
+                    case "xyz.plurnk.loop.interaction": {
                         if (!matchesCallerActor(notification.data.targetActor)) return null;
                         allowedInteractionIds.add(notification.data.interactionId);
                         return notification;
                     }
-                    case "loop/gate-settled": {
+                    case "xyz.plurnk.loop.gate-settled": {
                         if (notification.data.kind !== "interaction") return null;
                         if (!allowedInteractionIds.has(notification.data.interactionId)) return null;
                         allowedInteractionIds.delete(notification.data.interactionId);
@@ -624,13 +622,14 @@ export default class NotificationsEndpoint implements DaemonModule {
                 buffered.push(notification);
                 return;
             }
-            if (notification.id <= liveWatermark) return;
+            const seq = notificationSeqOf(notification);
+            if (seq <= liveWatermark) return;
             const projected = projectNotificationForSubscriber(notification);
             if (projected === null) return;
-            if (projected.event !== "service/hibernating" && !matchesNotificationFilter(projected, parsedFilter.filter)) {
+            if (projected.type !== "xyz.plurnk.service.hibernating" && !matchesNotificationFilter(projected, parsedFilter.filter)) {
                 return;
             }
-            liveWatermark = projected.id;
+            liveWatermark = seq;
             writeEnvelope(projected);
         });
 
@@ -660,19 +659,21 @@ export default class NotificationsEndpoint implements DaemonModule {
             liveWatermark = watermark;
             for (const item of buffered) {
                 if (closed || res.writableEnded || res.destroyed) break;
-                if (item.id <= liveWatermark && !(emitBufferedHibernating && item.event === "service/hibernating")) {
+                const itemSeq = notificationSeqOf(item);
+                if (itemSeq <= liveWatermark && !(emitBufferedHibernating && item.type === "xyz.plurnk.service.hibernating")) {
                     continue;
                 }
                 const projected = projectNotificationForSubscriber(item);
                 if (projected === null) continue;
                 if (
-                    projected.event !== "service/hibernating"
+                    projected.type !== "xyz.plurnk.service.hibernating"
                     && !matchesNotificationFilter(projected, parsedFilter.filter)
                 ) {
                     continue;
                 }
-                if (projected.id > liveWatermark) {
-                    liveWatermark = projected.id;
+                const projectedSeq = notificationSeqOf(projected);
+                if (projectedSeq > liveWatermark) {
+                    liveWatermark = projectedSeq;
                 }
                 writeEnvelope(projected);
             }
@@ -710,8 +711,10 @@ export default class NotificationsEndpoint implements DaemonModule {
                         replay.resync.latestId,
                         scopedWorkspaceId,
                         scopedSessionId,
-                        "notifications/resync",
+                        "xyz.plurnk.notifications.resync",
                         replay.resync,
+                        Date.now(),
+                        epoch,
                     ),
                 );
                 flushLiveFrom(replay.resync.latestId);
@@ -860,10 +863,11 @@ export default class NotificationsEndpoint implements DaemonModule {
 
         if (closed || res.writableEnded || res.destroyed) return;
 
+        const lastBuffered = buffered.at(-1);
         const postSeq = Math.max(
             preSeq,
             this.#seam.notificationLatestId ?? 0,
-            buffered.at(-1)?.id ?? 0,
+            lastBuffered !== undefined ? notificationSeqOf(lastBuffered) : 0,
         );
         let watchState = hydrateWatchState(
             {
@@ -874,19 +878,19 @@ export default class NotificationsEndpoint implements DaemonModule {
             scopedWorkspaceId,
         );
         for (const item of buffered) {
-            if (item.id > postSeq) continue;
+            if (notificationSeqOf(item) > postSeq) continue;
             const projected = projectNotificationForSubscriber(item);
             if (projected === null) continue;
             if (
                 parsedFilter.workspaceId !== undefined &&
-                projected.workspaceId !== null &&
-                projected.workspaceId !== parsedFilter.workspaceId
+                projected.workspaceid !== undefined &&
+                projected.workspaceid !== parsedFilter.workspaceId
             ) {
                 continue;
             }
             if (
                 parsedFilter.sessionId !== undefined &&
-                projected.sessionId !== null &&
+                projected.sessionid !== undefined &&
                 !matchesNotificationFilter(projected, { sessionId: parsedFilter.sessionId })
             ) {
                 continue;
@@ -902,7 +906,7 @@ export default class NotificationsEndpoint implements DaemonModule {
                 postSeq,
                 scopedWorkspaceId,
                 scopedSessionId,
-                "notifications/snapshot",
+                "xyz.plurnk.notifications.snapshot",
                 {
                     reason: snapshotReason,
                     epoch,
@@ -913,6 +917,8 @@ export default class NotificationsEndpoint implements DaemonModule {
                     interactions: projected.interactions,
                     omitted: projected.omitted,
                 },
+                Date.now(),
+                epoch,
             ),
         );
         flushLiveFrom(postSeq, true);
@@ -940,7 +946,6 @@ export default class NotificationsEndpoint implements DaemonModule {
                 key !== "event" &&
                 key !== "since" &&
                 key !== "cwd" &&
-                key !== "access_token" &&
                 key !== "assume_scope" &&
                 key !== "passive"
             ) {
@@ -953,7 +958,7 @@ export default class NotificationsEndpoint implements DaemonModule {
                         {
                             parameter: key,
                             stage: "validation",
-                            recovery: "Supported query parameters: event, since, cwd, passive, access_token, assume_scope.",
+                            recovery: "Supported query parameters: event, since, cwd, passive, assume_scope.",
                             retryable: false,
                         },
                     ),

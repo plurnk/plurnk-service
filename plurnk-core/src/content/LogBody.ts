@@ -7,7 +7,6 @@ import {
 import { TextCoordinates } from "@plurnk/plurnk-mimetypes/runtime";
 import LogVisibility, { type LogFoldRanges } from "./LogVisibility.ts";
 import LineSelection from "./line-selection.ts";
-import ByteView from "./byte-view.ts";
 
 export interface LogBodyRow {
     readonly op: string | null;
@@ -99,8 +98,7 @@ export default class LogBody {
         return {
             provenance: "returned",
             content: body.content,
-            mimetype: body.projection === ByteView.PROJECTION ? "text/plain"
-                : typeof body.mimetype === "string" ? body.mimetype : (fallbackMimetype ?? "text/plain"),
+            mimetype: typeof body.mimetype === "string" ? body.mimetype : (fallbackMimetype ?? "text/plain"),
             startLine: body.startLine === null ? null : (typeof body.startLine === "number" ? body.startLine : 1),
             ...(lineOrdinals === undefined ? {} : { lineOrdinals }),
         };

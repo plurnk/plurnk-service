@@ -661,7 +661,6 @@ export const dispatchBuiltinAction = async (args: {
             throw toRequestError({
                 problem: createInsufficientScopeRefusal({
                     domain: "acp",
-                    codePrefix: "acp",
                     requiredScopes: evaluated.requiredScopes,
                 }).problem,
             });
@@ -711,7 +710,7 @@ export const dispatchBuiltinAction = async (args: {
                         explicitWsId !== undefined
                             ? `Workspace ${explicitWsId} does not exist.`
                             : `Workspace ${JSON.stringify(workspaceHint ?? cwdHint ?? "default")} does not exist.`,
-                        { code: "core/workspace-not-found" },
+                        {},
                     ),
                 });
             }
@@ -736,14 +735,13 @@ export const dispatchBuiltinAction = async (args: {
                             "workspace-not-found",
                             404,
                             `Workspace ${workspaceId} does not exist.`,
-                            { code: "core/workspace-not-found" },
+                            {},
                         ),
                     });
                 }
                 throw toRequestError({
                     problem: createInsufficientScopeRefusal({
                         domain: "acp",
-                        codePrefix: "acp",
                         requiredScopes: [`${requiredCap}:${workspaceId}`],
                     }).problem,
                 });
@@ -1162,7 +1160,7 @@ export const dispatchBuiltinAction = async (args: {
                         "session-required",
                         400,
                         "entry.delete on a session:// target requires a sessionId.",
-                        { code: "acp/session-required", target: rawTarget, retryable: false },
+                        { target: rawTarget, retryable: false },
                     ),
                 });
             }
@@ -1225,7 +1223,7 @@ export const dispatchBuiltinAction = async (args: {
                         explicitWsId !== undefined
                             ? `Workspace ${explicitWsId} does not exist.`
                             : `Workspace ${JSON.stringify(workspaceHint ?? cwdHint ?? "default")} does not exist.`,
-                        { code: "core/workspace-not-found" },
+                        {},
                     ),
                 });
             }
@@ -1254,7 +1252,7 @@ export const dispatchBuiltinAction = async (args: {
                             "session-required",
                             400,
                             "entry.delete on a session:// target requires a sessionId.",
-                            { code: "acp/session-required", target: rawTarget, retryable: false },
+                            { target: rawTarget, retryable: false },
                         ),
                     });
                 }
@@ -1296,7 +1294,7 @@ export const dispatchBuiltinAction = async (args: {
                                 "session-required",
                                 400,
                                 "entry.delete on a session:// target requires a sessionId.",
-                                { code: "acp/session-required", target: rawTarget, retryable: false },
+                                { target: rawTarget, retryable: false },
                             ),
                         });
                     }
@@ -1792,7 +1790,7 @@ export const dispatchBuiltinAction = async (args: {
             hasExecStatements && typeof seam.subscribeToEvents === "function"
                 ? seam.subscribeToEvents(
                       (wsId, method, eventParams) => {
-                          if (wsId !== target.workspaceId || method !== "stream/concluded" || !isRecord(eventParams)) {
+                          if (wsId !== target.workspaceId || method !== "xyz.plurnk.stream.concluded" || !isRecord(eventParams)) {
                               return;
                           }
                           const streamTarget = typeof eventParams.target === "string" ? eventParams.target : "";
@@ -1805,7 +1803,7 @@ export const dispatchBuiltinAction = async (args: {
                               for (const resolveWaiter of waiters) resolveWaiter(concludedResult);
                           }
                       },
-                      { events: ["stream/concluded"] },
+                      { events: ["xyz.plurnk.stream.concluded"] },
                   )
                 : null;
 

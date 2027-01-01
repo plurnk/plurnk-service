@@ -568,10 +568,6 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
             scopes_supported: this.#opts.scopes,
             bearer_methods_supported: ["header"],
             resource_name: "Plurnk",
-            ...(this.#opts.clientId.length > 0 ? { client_id: this.#opts.clientId } : {}),
-            ...(this.#opts.issuer.length > 0
-                ? { redirect_uri: this.#opts.callbackUrl.length > 0 ? this.#opts.callbackUrl : `${resourceOrigin}/auth/callback` }
-                : {}),
         };
         const body = JSON.stringify(metadata);
         res.writeHead(200, {

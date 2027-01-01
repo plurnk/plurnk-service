@@ -293,36 +293,6 @@ test("{§log-kill-scope}: FIND prices retained bodies consistently in rows and f
     assert.equal(await folderWeight(), before - weigh(content) + item[0].weight, "folder weight excludes the trimmed line too");
 });
 
-test("{§log-kill-scope}: a byte-view receipt is readable text, not a second binary resource", async (t) => {
-    const { db, ids, dispatch } = await runtime(t);
-    await seedEntryWithChannel(db, {
-        workspaceId: ids.workspaceId, pathname: "/data.bin",
-        content: Buffer.from([0, 1, 2, 3]).toString("base64"), mimetype: "application/octet-stream",
-    });
-    const sourceRead = await dispatch("await plurnk.read({\"path\":\"workspace:///data.bin#bytes\",\"range\":\"1,-1\"});");
-    assert.equal(sourceRead.status, 200);
-    assert.equal(sourceRead.projection, "hex");
-    assert.equal(sourceRead.mimetype, "application/octet-stream");
-    const target = "log:///1/1/1/read";
-    const complete = await dispatch(`await plurnk.read({"path":"${target}","range":"1,-1"});`);
-    assert.equal(complete.status, 200, JSON.stringify(complete));
-    assert.equal(complete.content, sourceRead.content);
-    assert.equal((await dispatch(`await plurnk.kill({"path":"${target}","range":"2"});`)).status, 200);
-    const found = await dispatch(`await plurnk.find({"path":"${target}","pattern":"/02/"});`);
-    assert.equal(found.status, 200);
-    assert.match(JSON.parse(found.content)[0].region, /^<3,/u);
-    await SearchIndex.maintain(makeSchemeCtx({ db, ...ids, mimetypes: DEFAULT_MIMETYPES }));
-    assert.equal((await dispatch(`await plurnk.find({"path":"${target}","pattern":"~02"});`)).status, 200, "hex receipt text participates in FTS");
-    assert.equal((await dispatch(`await plurnk.find({"path":"${target}","pattern":"~01"});`)).status, 204, "FTS omits the trimmed byte-view line");
-    assert.equal((await dispatch(`await plurnk.copy({"from":"${target}","to":"workspace:///hex.txt"});`)).status, 201);
-    const copied = await dispatch("await plurnk.read({\"path\":\"workspace:///hex.txt\",\"range\":\"1,-1\"});");
-    assert.equal(copied.content, "00\n02\n03");
-    const repeatedSource = await dispatch("await plurnk.read({\"path\":\"workspace:///data.bin#bytes\",\"range\":\"1,-1\"});");
-    assert.equal(repeatedSource.content, sourceRead.content, "the binary source still contains every original byte");
-    const original = await db.log_read_by_coordinate.get<{ rx: string }>({ session_id: ids.sessionId, loop_seq: 1, turn_seq: 1, sequence: 1 });
-    assert.deepEqual(JSON.parse(original!.rx), sourceRead, "the source mimetype and original byte receipt remain intact in forensic history");
-});
-
 test("{§log-kill-scope}: initially suppressed program READ receipts remain readable until explicitly trimmed, and forks preserve both facts", async (t) => {
     const { db, ids, dispatch, reserve } = await runtime(t);
     const content = "await plurnk.note({\n\"text\":\"continue\"});";

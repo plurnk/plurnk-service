@@ -387,12 +387,12 @@ describe("SessionProcess state machine & supervision invariants", () => {
         assert.equal(calls, 2);
         assert.deepEqual(
             harness.events
-                .filter((e) => e.method === "loop/started" || e.method === "loop/parked")
+                .filter((e) => e.method === "xyz.plurnk.loop.started" || e.method === "xyz.plurnk.loop.parked")
                 .map((e) => ({ method: e.method, params: e.params })),
             [
-                { method: "loop/started", params: { sessionId: 10, loopId: 1, loopSeq: 1, opening: "park then finish" } },
-                { method: "loop/parked", params: { sessionId: 10, loopId: 1, loopSeq: 1, status: 202 } },
-                { method: "loop/started", params: { sessionId: 10, loopId: 1, loopSeq: 1, opening: "park then finish" } },
+                { method: "xyz.plurnk.loop.started", params: { sessionId: 10, loopId: 1, loopSeq: 1, opening: "park then finish" } },
+                { method: "xyz.plurnk.loop.parked", params: { sessionId: 10, loopId: 1, loopSeq: 1, status: 202 } },
+                { method: "xyz.plurnk.loop.started", params: { sessionId: 10, loopId: 1, loopSeq: 1, opening: "park then finish" } },
             ],
         );
         assert.equal(harness.drains.sessionState(10), "stopped", "actor self-reaps on quiescence");
@@ -401,7 +401,7 @@ describe("SessionProcess state machine & supervision invariants", () => {
         assert.equal(harness.drains.activeWorkspaceLockCount, 0, "zero retained workspace locks at idle");
     });
 
-    test("{§notifications} {§session-loop-lifecycle}: stream/concluded normalizes loop_seq and turn_seq into loopSeq and turnSeq", async () => {
+    test("{§notifications} {§session-loop-lifecycle}: xyz.plurnk.stream.concluded normalizes loop_seq and turn_seq into loopSeq and turnSeq", async () => {
         const harness = createHarness({
             runLoop: async () => ({ result: { status: 200 }, hitMaxTurns: false }),
         });
@@ -422,7 +422,7 @@ describe("SessionProcess state machine & supervision invariants", () => {
         });
         await new Promise<void>((resolve) => setImmediate(resolve));
         await harness.drains.idle();
-        const concluded = harness.events.find((e) => e.method === "stream/concluded");
+        const concluded = harness.events.find((e) => e.method === "xyz.plurnk.stream.concluded");
         assert.ok(concluded !== undefined);
         assert.deepEqual(concluded.params, {
             sessionId: 25,
@@ -606,7 +606,7 @@ describe("SessionProcess state machine & supervision invariants", () => {
         await harness.drains.idle();
 
         const concluded = harness.events
-            .filter((e) => e.method === "stream/concluded")
+            .filter((e) => e.method === "xyz.plurnk.stream.concluded")
             .map((e) => e.params as { subscriptionId: number; wakeAction: string });
         assert.deepEqual(concluded, [
             { ...sub1Payload, workspaceId: undefined, wakeAction: "skipped-aborted" },
@@ -622,7 +622,7 @@ describe("SessionProcess state machine & supervision invariants", () => {
     });
 
     for (const winner of ["natural_200", "cancel_tree_499", "shutdown_499"] as const) {
-        test(`{§session-causal-admission} {§notifications}: loop/terminated publishes once when ${winner} wins the exit race`, async () => {
+        test(`{§session-causal-admission} {§notifications}: xyz.plurnk.loop.terminated publishes once when ${winner} wins the exit race`, async () => {
             const entered = Promise.withResolvers<void>();
             const release = Promise.withResolvers<void>();
             const harness = createHarness({
@@ -669,15 +669,15 @@ describe("SessionProcess state machine & supervision invariants", () => {
             }
             await harness.drains.idle();
 
-            const terminals = harness.events.filter((e) => e.method === "loop/terminated");
-            assert.equal(terminals.length, 1, `expected exactly 1 loop/terminated in ${winner}`);
+            const terminals = harness.events.filter((e) => e.method === "xyz.plurnk.loop.terminated");
+            assert.equal(terminals.length, 1, `expected exactly 1 xyz.plurnk.loop.terminated in ${winner}`);
             const status = (terminals[0].params as { result: { status: number } }).result.status;
             assert.equal(status, winner === "natural_200" ? 200 : 499);
             assert.equal(harness.drains.activeSessionCount, 0);
         });
     }
 
-    test("{§session-causal-admission} {§share}: cancelled parked root announces loop/terminated immediately while awaitTerminalDrains settles unwinding cancelled descendants without blocking on live sessions", async () => {
+    test("{§session-causal-admission} {§share}: cancelled parked root announces xyz.plurnk.loop.terminated immediately while awaitTerminalDrains settles unwinding cancelled descendants without blocking on live sessions", async () => {
         const childEntered = Promise.withResolvers<void>();
         const releaseChild = Promise.withResolvers<void>();
         const liveEntered = Promise.withResolvers<void>();
@@ -740,7 +740,7 @@ describe("SessionProcess state machine & supervision invariants", () => {
         await harness.drains.cancelSessionTree(10, "operator_cancelled");
 
         const preReleaseRootTerminals = harness.events.filter(
-            (e) => e.method === "loop/terminated" && (e.params as { sessionId: number }).sessionId === 10,
+            (e) => e.method === "xyz.plurnk.loop.terminated" && (e.params as { sessionId: number }).sessionId === 10,
         );
         assert.equal(
             preReleaseRootTerminals.length,
@@ -872,7 +872,7 @@ describe("SessionProcess state machine & supervision invariants", () => {
         }
 
         const terminalEvents = harness.events
-            .filter((e) => e.method === "loop/terminated")
+            .filter((e) => e.method === "xyz.plurnk.loop.terminated")
             .map((e) => e.params as { loopId: number; result: { status: number } });
         const countsByLoop = new Map<number, number>();
         for (const ev of terminalEvents) {
@@ -884,7 +884,7 @@ describe("SessionProcess state machine & supervision invariants", () => {
             assert.equal(
                 countsByLoop.get(loopRow.id),
                 1,
-                `loop ${loopRow.id} (status ${loopRow.status}) must publish loop/terminated exactly once`,
+                `loop ${loopRow.id} (status ${loopRow.status}) must publish xyz.plurnk.loop.terminated exactly once`,
             );
         }
         for (const loopId of wave2Loops) {

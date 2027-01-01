@@ -35,7 +35,6 @@ export interface NotificationsUrlOptions {
     readonly events?: readonly DaemonNotificationEvent[];
     readonly sinceNow?: boolean;
     readonly passive?: boolean;
-    readonly accessToken?: string;
 }
 
 export type NotificationsConnectionState =
@@ -127,9 +126,6 @@ export const buildNotificationsUrl = (rawBaseUrl: string, options?: Notification
     }
     if (options?.passive === true) {
         parsed.searchParams.set("passive", "1");
-    }
-    if (options?.accessToken !== undefined && options.accessToken.length > 0) {
-        parsed.searchParams.set("access_token", options.accessToken);
     }
     return parsed.toString();
 };
@@ -528,12 +524,12 @@ export class NotificationsClient {
                 this.#watchState = reduced.state;
 
                 this.#options.onEnvelope?.(envelope, frame);
-                if (envelope.event === "notifications/snapshot") {
+                if (envelope.type === "xyz.plurnk.notifications.snapshot") {
                     this.#options.onSnapshot?.(envelope.data, this.#watchState);
-                } else if (envelope.event === "notifications/resync") {
+                } else if (envelope.type === "xyz.plurnk.notifications.resync") {
                     this.#options.onResync?.(envelope.data);
                 } else {
-                    if (envelope.event === "service/hibernating") {
+                    if (envelope.type === "xyz.plurnk.service.hibernating") {
                         this.#hibernating = envelope.data;
                         sawHibernating = true;
                         this.#options.onHibernating?.(envelope.data);
@@ -541,7 +537,7 @@ export class NotificationsClient {
                     const matchesRequestedEvents =
                         this.#options.events === undefined
                         || this.#options.events.length === 0
-                        || this.#options.events.includes(envelope.event);
+                        || this.#options.events.includes(envelope.type);
                     if (matchesRequestedEvents) {
                         this.#options.onNotification?.(envelope);
                     }

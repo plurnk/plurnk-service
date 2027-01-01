@@ -4,6 +4,7 @@
 import {
     isActiveLoopLifecycle,
     lifecycleOfLoopStatus,
+    notificationSeqOf,
     type ApplicationOverviewSession,
     type ApplicationOverviewWorkspace,
     type ApplicationSessionOrigin,
@@ -277,14 +278,14 @@ export const reduceWatchNotification = (
     state: WatchState,
     envelope: DaemonNotificationStreamEnvelope,
 ): WatchReduceOutcome => {
-    if (envelope.event === "notifications/snapshot") {
+    if (envelope.type === "xyz.plurnk.notifications.snapshot") {
         return {
-            state: hydrateWatchState(envelope.data, envelope.workspaceId),
+            state: hydrateWatchState(envelope.data, envelope.workspaceid ?? null),
             changed: true,
             resyncRequired: false,
         };
     }
-    if (envelope.event === "notifications/resync") {
+    if (envelope.type === "xyz.plurnk.notifications.resync") {
         return {
             state: {
                 ...state,
@@ -296,11 +297,11 @@ export const reduceWatchNotification = (
         };
     }
 
-    const nextLastId = Math.max(state.lastEventId, envelope.id);
-    const wsId = envelope.workspaceId;
+    const nextLastId = Math.max(state.lastEventId, notificationSeqOf(envelope));
+    const wsId = envelope.workspaceid ?? null;
 
-    switch (envelope.event) {
-        case "workspace/created": {
+    switch (envelope.type) {
+        case "xyz.plurnk.workspace.created": {
             const { id, name, projectRoot, projectLabel } = envelope.data;
             const prev = state.workspaces.get(id);
             const workspaces = new Map(state.workspaces);
@@ -324,7 +325,7 @@ export const reduceWatchNotification = (
                 resyncRequired: false,
             };
         }
-        case "workspace/renamed": {
+        case "xyz.plurnk.workspace.renamed": {
             const { id, name } = envelope.data;
             const prev = state.workspaces.get(id);
             const workspaces = new Map(state.workspaces);
@@ -354,7 +355,7 @@ export const reduceWatchNotification = (
                 resyncRequired: false,
             };
         }
-        case "workspace/archived": {
+        case "xyz.plurnk.workspace.archived": {
             const { id, archivedAt } = envelope.data;
             const isArchived = archivedAt !== null;
             const prev = state.workspaces.get(id);
@@ -403,7 +404,7 @@ export const reduceWatchNotification = (
                 resyncRequired: state.omitted > 0,
             };
         }
-        case "workspace/deleted": {
+        case "xyz.plurnk.workspace.deleted": {
             const { id } = envelope.data;
             const existed = state.workspaces.has(id);
             const workspaces = new Map(state.workspaces);
@@ -438,7 +439,7 @@ export const reduceWatchNotification = (
                 resyncRequired: state.omitted > 0,
             };
         }
-        case "storage/changed": {
+        case "xyz.plurnk.storage.changed": {
             const next = envelope.data;
             const prev = state.storage;
             const changed =
@@ -455,7 +456,7 @@ export const reduceWatchNotification = (
                 resyncRequired: false,
             };
         }
-        case "session/created": {
+        case "xyz.plurnk.session.created": {
             const data = envelope.data;
             const targetWsId = data.workspaceId;
             const prevWs = state.workspaces.get(targetWsId);
@@ -542,12 +543,12 @@ export const reduceWatchNotification = (
                 resyncRequired: false,
             };
         }
-        case "session/archived":
-        case "session/deleted": {
+        case "xyz.plurnk.session.archived":
+        case "xyz.plurnk.session.deleted": {
             if (wsId === null) {
                 return { state: { ...state, lastEventId: nextLastId }, changed: false, resyncRequired: false };
             }
-            if (envelope.event === "session/archived" && envelope.data.archivedAt === null) {
+            if (envelope.type === "xyz.plurnk.session.archived" && envelope.data.archivedAt === null) {
                 return {
                     state: { ...state, lastEventId: nextLastId },
                     changed: false,
@@ -575,7 +576,7 @@ export const reduceWatchNotification = (
                 resyncRequired: state.omitted > 0 && removedSet.size > 0,
             };
         }
-        case "session/titled": {
+        case "xyz.plurnk.session.titled": {
             if (wsId === null) {
                 return { state: { ...state, lastEventId: nextLastId }, changed: false, resyncRequired: false };
             }
@@ -597,7 +598,7 @@ export const reduceWatchNotification = (
                 resyncRequired: false,
             };
         }
-        case "session/policy": {
+        case "xyz.plurnk.session.policy": {
             if (wsId === null || !("persona" in envelope.data)) {
                 return { state: { ...state, lastEventId: nextLastId }, changed: false, resyncRequired: false };
             }
@@ -619,7 +620,7 @@ export const reduceWatchNotification = (
                 resyncRequired: false,
             };
         }
-        case "session/replied": {
+        case "xyz.plurnk.session.replied": {
             if (
                 wsId === null ||
                 envelope.data.origin === "_plurnk" ||
@@ -648,7 +649,7 @@ export const reduceWatchNotification = (
                 resyncRequired: false,
             };
         }
-        case "loop/started": {
+        case "xyz.plurnk.loop.started": {
             if (wsId === null) {
                 return { state: { ...state, lastEventId: nextLastId }, changed: false, resyncRequired: false };
             }
@@ -740,7 +741,7 @@ export const reduceWatchNotification = (
                 resyncRequired: false,
             };
         }
-        case "loop/parked": {
+        case "xyz.plurnk.loop.parked": {
             if (wsId === null) {
                 return { state: { ...state, lastEventId: nextLastId }, changed: false, resyncRequired: false };
             }
@@ -767,7 +768,7 @@ export const reduceWatchNotification = (
                 resyncRequired: false,
             };
         }
-        case "loop/proposal": {
+        case "xyz.plurnk.loop.proposal": {
             if (wsId === null || envelope.data.disposition.decision !== "review") {
                 return { state: { ...state, lastEventId: nextLastId }, changed: false, resyncRequired: false };
             }
@@ -789,7 +790,7 @@ export const reduceWatchNotification = (
                 resyncRequired: !cur && state.omitted > 0,
             };
         }
-        case "loop/interaction": {
+        case "xyz.plurnk.loop.interaction": {
             if (wsId === null) {
                 return { state: { ...state, lastEventId: nextLastId }, changed: false, resyncRequired: false };
             }
@@ -811,7 +812,7 @@ export const reduceWatchNotification = (
                 resyncRequired: !cur && state.omitted > 0,
             };
         }
-        case "loop/gate-settled": {
+        case "xyz.plurnk.loop.gate-settled": {
             if (wsId === null) {
                 return { state: { ...state, lastEventId: nextLastId }, changed: false, resyncRequired: false };
             }
@@ -853,7 +854,7 @@ export const reduceWatchNotification = (
                 resyncRequired: false,
             };
         }
-        case "loop/terminated": {
+        case "xyz.plurnk.loop.terminated": {
             if (wsId === null) {
                 return { state: { ...state, lastEventId: nextLastId }, changed: false, resyncRequired: false };
             }
@@ -884,14 +885,14 @@ export const reduceWatchNotification = (
                 resyncRequired: !cur && state.omitted > 0,
             };
         }
-        case "workspace/file-changed":
-        case "workspace/entry-changed":
-        case "schedule/changed":
-        case "service/hibernating":
-        case "config/changed":
-        case "functionality/changed":
-        case "stream/concluded":
-        case "notice/event":
+        case "xyz.plurnk.workspace.file-changed":
+        case "xyz.plurnk.workspace.entry-changed":
+        case "xyz.plurnk.schedule.changed":
+        case "xyz.plurnk.service.hibernating":
+        case "xyz.plurnk.config.changed":
+        case "xyz.plurnk.functionality.changed":
+        case "xyz.plurnk.stream.concluded":
+        case "xyz.plurnk.notice.event":
             return {
                 state: { ...state, lastEventId: nextLastId },
                 changed: false,

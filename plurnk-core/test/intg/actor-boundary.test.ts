@@ -1193,8 +1193,8 @@ test("{§op-methods-op-dispatch}: each EDIT waits for its own proposal before pr
         daemon.schemes.register("proposing-test", scheme);
         const ws = await connect(addr);
         try {
-            const proposals = subscribeNotifications(ws, "loop/proposal");
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const proposals = subscribeNotifications(ws, "xyz.plurnk.loop.proposal");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             await rpcCall(ws, 1, "workspace.create", { name: "one-resource-proposal" });
             const loopPromise = rpcCall(ws, 2, "loop.run", { prompt: "batch" });
             const pending = await waitFor(
@@ -1258,7 +1258,7 @@ test("{§proposal-disposition} server rejection settles the same admitted propos
         daemon.schemes.register("proposing-test", new ProposingTest());
         const ws = await connect(addr);
         try {
-            const proposals = subscribeNotifications(ws, "loop/proposal");
+            const proposals = subscribeNotifications(ws, "xyz.plurnk.loop.proposal");
             await rpcCall(ws, 1, "workspace.create", { name: "proposal-reject" });
             const result = await runLoopToTerminal(ws, 2, {
                 prompt: "trigger proposal",
@@ -1287,7 +1287,7 @@ test("{§notifications} proposal notification projects the durable owner and sel
         daemon.schemes.register("proposing-test", new ProposingTest());
         const ws = await connect(addr);
         try {
-            const proposals = subscribeNotifications(ws, "loop/proposal");
+            const proposals = subscribeNotifications(ws, "xyz.plurnk.loop.proposal");
             await rpcCall(ws, 1, "workspace.create", { name: "proposal-review" });
             const run = rpcCall(ws, 2, "loop.run", {
                 prompt: "trigger",

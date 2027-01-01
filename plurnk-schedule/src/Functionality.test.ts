@@ -658,9 +658,9 @@ test("{§schedule-residency} {§schedule-delivery} archiving a workspace disarms
     const archivedPayload = { id: 1, archivedAt: "2026-09-16T12:00:00Z" };
     listener!(
         1,
-        "workspace/archived",
+        "xyz.plurnk.workspace.archived",
         archivedPayload,
-        toDaemonNotification(1, 1, "workspace/archived", archivedPayload),
+        toDaemonNotification(1, 1, "xyz.plurnk.workspace.archived", archivedPayload),
     );
     await flush();
     assert.deepEqual(mod.functionality.scheduler.armed(1), [], "archiving disarms workspace timers");
@@ -668,9 +668,9 @@ test("{§schedule-residency} {§schedule-delivery} archiving a workspace disarms
     const unarchivedPayload = { id: 1, archivedAt: null };
     listener!(
         1,
-        "workspace/archived",
+        "xyz.plurnk.workspace.archived",
         unarchivedPayload,
-        toDaemonNotification(2, 1, "workspace/archived", unarchivedPayload),
+        toDaemonNotification(2, 1, "xyz.plurnk.workspace.archived", unarchivedPayload),
     );
     await flush();
     assert.deepEqual(mod.functionality.scheduler.armed(1), ["beat"], "unarchiving re-arms workspace timers");
@@ -868,7 +868,7 @@ test("{§schedule-delivery} {§schedule-rule} scripted run arrays, manual vs onc
     await wakeTime.advance(wakeTime.now);
     assert.deepEqual(createdSessions, [{ name: "triage", persona: "lead" }]);
 
-    // Emit `loop/terminated` for loop 42 -> stamps `lastDoneAt` and keeps recurring `standup` `open` for tomorrow!
+    // Emit `xyz.plurnk.loop.terminated` for loop 42 -> stamps `lastDoneAt` and keeps recurring `standup` `open` for tomorrow!
     const terminatedPayload = {
         sessionId: 99,
         loopId: 42,
@@ -887,7 +887,7 @@ test("{§schedule-delivery} {§schedule-rule} scripted run arrays, manual vs onc
         result: { status: 200 },
         hitMaxTurns: false,
     };
-    listener!(1, "loop/terminated", terminatedPayload, toDaemonNotification(1, 1, "loop/terminated", terminatedPayload));
+    listener!(1, "xyz.plurnk.loop.terminated", terminatedPayload, toDaemonNotification(1, 1, "xyz.plurnk.loop.terminated", terminatedPayload));
     await flush();
     const standupLedger = restarted.functionality.scheduler.ledgerEntry(1, "standup");
     assert.equal(standupLedger?.status, "open");

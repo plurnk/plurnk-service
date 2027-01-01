@@ -713,8 +713,8 @@ ${parks ? "await plurnk.wait({\"seconds\":1,\"text\":\"Waiting on it.\"});" : "a
             const order: string[] = [];
             const off = daemon.subscribeToEvents((_workspaceId: number | null, method: string, params: unknown) => {
                 const event = params as { scheme?: string; loopId?: number; result?: { status: number } };
-                if (method === "stream/concluded" && event.scheme === "exec") order.push(`concluded ${event.result?.status}`);
-                if (method === "loop/terminated") order.push(`terminated ${event.loopId} ${event.result?.status}`);
+                if (method === "xyz.plurnk.stream.concluded" && event.scheme === "exec") order.push(`concluded ${event.result?.status}`);
+                if (method === "xyz.plurnk.loop.terminated") order.push(`terminated ${event.loopId} ${event.result?.status}`);
             });
             try {
                 // The turn ceiling ends the loop in the segment after its spawn, or after the park, while the run still runs.

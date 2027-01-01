@@ -91,7 +91,7 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                     state: "active",
                     contentLength: 3,
                 });
-                h.port.emitEvent(1, "stream/concluded", {
+                h.port.emitEvent(1, "xyz.plurnk.stream.concluded", {
                     sessionId: 1,
                     entryId: 11,
                     target: "exec:///sh/00000011",
@@ -197,7 +197,7 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                     level: "warn",
                     message: "Watch out",
                 };
-                h.port.emitEvent(1, "notice/event", { notice });
+                h.port.emitEvent(1, "xyz.plurnk.notice.event", { notice });
 
                 h.port.emitEvent(1, "log/entry", {
                     entry: makeLogEntry({
@@ -265,7 +265,7 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                         mimetypeRx: "text/markdown",
                     }),
                 });
-                h.port.emitEvent(1, "notice/event", {
+                h.port.emitEvent(1, "xyz.plurnk.notice.event", {
                     sessionId: 2,
                     loopId: 2,
                     notice: {
@@ -277,7 +277,7 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                         loopSeq: 1,
                     },
                 });
-                h.port.emitEvent(1, "notice/event", {
+                h.port.emitEvent(1, "xyz.plurnk.notice.event", {
                     sessionId: 1,
                     loopId: 1,
                     notice: {
@@ -289,7 +289,7 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                         queueDepth: 2,
                     },
                 });
-                h.port.emitEvent(1, "notice/event", {
+                h.port.emitEvent(1, "xyz.plurnk.notice.event", {
                     sessionId: 1,
                     loopId: 1,
                     notice: {
@@ -314,7 +314,7 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                         },
                     },
                 });
-                h.port.emitEvent(1, "notice/event", {
+                h.port.emitEvent(1, "xyz.plurnk.notice.event", {
                     sessionId: 2,
                     loopId: 2,
                     notice: {
@@ -337,7 +337,7 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                 });
                 h.port.emitEvent(
                     1,
-                    "loop/terminated",
+                    "xyz.plurnk.loop.terminated",
                     makeTerminatedEvent({ sessionId: 2, loopId: 2 }),
                 );
 
@@ -620,7 +620,7 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                 const beforeCount = updates.length;
                 h.port.emitEvent(
                     1,
-                    "loop/terminated",
+                    "xyz.plurnk.loop.terminated",
                     makeTerminatedEvent({
                         sessionId: 1,
                         loopId: 9,
@@ -1530,7 +1530,7 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
             "in_progress",
         );
 
-        // 3. Module stream/concluded evicts streamOffsets and session/close detaches cleanly
+        // 3. Module xyz.plurnk.stream.concluded evicts streamOffsets and session/close detaches cleanly
         const h = await createHarness();
         try {
             const chunks: string[] = [];
@@ -1559,14 +1559,14 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                 await waitFor(() => chunks.length === 1);
                 assert.deepEqual(chunks, ["alpha\n"]);
 
-                h.port.emitEvent(1, "stream/concluded", {
+                h.port.emitEvent(1, "xyz.plurnk.stream.concluded", {
                     sessionId: 1,
                     entryId: 900,
                     target: "exec:///sh/00000900",
                     result: { status: 200 },
                 });
 
-                // Reusing entryId 900 from offset 0 after stream/concluded emits again because its offset was evicted
+                // Reusing entryId 900 from offset 0 after xyz.plurnk.stream.concluded emits again because its offset was evicted
                 h.port.entryContents.set("exec:///sh/00000900#stdout", "bravo\n");
                 h.port.emitEvent(1, "stream/event", {
                     sessionId: 1,

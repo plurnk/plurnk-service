@@ -341,8 +341,8 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 });
             }
             emitEvent(workspaceId, "log/entry", { entry: row });
-            emitEvent(workspaceId, "session/replied", { workspaceId, sessionId, loopId, op: "done" });
-            emitEvent(workspaceId, "loop/terminated", { sessionId, loopId, loopSeq, result: { status: 200 } });
+            emitEvent(workspaceId, "xyz.plurnk.session.replied", { workspaceId, sessionId, loopId, op: "done" });
+            emitEvent(workspaceId, "xyz.plurnk.loop.terminated", { sessionId, loopId, loopSeq, result: { status: 200 } });
             return replyId;
         },
         completeFail({ workspaceId, sessionId, loopId, keyPath, text }) {
@@ -391,8 +391,8 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 });
             }
             emitEvent(workspaceId, "log/entry", { entry: row });
-            emitEvent(workspaceId, "session/replied", { workspaceId, sessionId, loopId, op: "fail" });
-            emitEvent(workspaceId, "loop/terminated", { sessionId, loopId, loopSeq, result: { status: 499 } });
+            emitEvent(workspaceId, "xyz.plurnk.session.replied", { workspaceId, sessionId, loopId, op: "fail" });
+            emitEvent(workspaceId, "xyz.plurnk.loop.terminated", { sessionId, loopId, loopSeq, result: { status: 499 } });
             return replyId;
         },
         completeSendAndPark({ workspaceId, sessionId, loopId, keyPath, text, attachments = [] }) {
@@ -444,7 +444,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 });
             }
             emitEvent(workspaceId, "log/entry", { entry: row });
-            emitEvent(workspaceId, "loop/parked", { sessionId, loopId, loopSeq, status: 202 });
+            emitEvent(workspaceId, "xyz.plurnk.loop.parked", { sessionId, loopId, loopSeq, status: 202 });
             return replyId;
         },
         parkIdleWithWait({ workspaceId, sessionId, loopId, aside }) {
@@ -482,7 +482,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 });
             }
             emitEvent(workspaceId, "log/entry", { entry: row });
-            emitEvent(workspaceId, "loop/parked", { sessionId, loopId, loopSeq, status: 202 });
+            emitEvent(workspaceId, "xyz.plurnk.loop.parked", { sessionId, loopId, loopSeq, status: 202 });
             return waitId;
         },
         failLoop({ workspaceId, sessionId, loopId, status, detail }) {
@@ -500,7 +500,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                     terminatedAt: new Date().toISOString(),
                     terminalResult: { status, detail },
                 });
-                emitEvent(workspaceId, "loop/terminated", {
+                emitEvent(workspaceId, "xyz.plurnk.loop.terminated", {
                     sessionId,
                     loopId,
                     loopSeq: loop.sequence,
@@ -558,7 +558,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
         const err = new Error(detail);
         Object.assign(err, {
             problem: Problems.create("engine:workspace", "workspace-not-found", 404, detail, {
-                code: "engine/workspace/workspace-not-found",
+
             }),
         });
         return err;
@@ -894,7 +894,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                         terminatedAt: new Date().toISOString(),
                         terminalResult: { status: 499, detail: "Cancelled." },
                     });
-                    emitEvent(req.workspaceId, "loop/terminated", {
+                    emitEvent(req.workspaceId, "xyz.plurnk.loop.terminated", {
                         sessionId: req.sessionId,
                         loopId: id,
                         loopSeq: loop.sequence,
@@ -1277,8 +1277,8 @@ test("{§mcp-http-server} McpServerModule enforces start/stop/close lifecycle in
         body: "{}",
     });
     assert.equal(res.status, 503);
-    const problem = (await res.json()) as { code: string };
-    assert.equal(problem.code, "mcp/http/service-stopping");
+    const problem = (await res.json()) as { type: string };
+    assert.equal(problem.type, "https://problems.plurnk.xyz/mcp/http/service-stopping");
 
     await mod.close();
     assert.throws(() => mod.start({} as ApplicationPort), /stopped server module cannot be activated/u);
@@ -1481,31 +1481,31 @@ test("{§mcp-http-server} invalid routes, reserved _plurnk session, malformed se
 
     const tooManySegments = await fetch(`${baseUrl}/mcp/a/b/c`, { method: "POST" });
     assert.equal(tooManySegments.status, 404);
-    assert.equal(((await tooManySegments.json()) as { code: string }).code, "mcp/http/route-not-found");
+    assert.equal(((await tooManySegments.json()) as { type: string }).type, "https://problems.plurnk.xyz/mcp/http/route-not-found");
 
     const badEncoding = await fetch(`${baseUrl}/mcp/%E0%A4%A`, { method: "POST" });
     assert.equal(badEncoding.status, 400);
-    assert.equal(((await badEncoding.json()) as { code: string }).code, "mcp/http/request-target-invalid");
+    assert.equal(((await badEncoding.json()) as { type: string }).type, "https://problems.plurnk.xyz/mcp/http/request-target-invalid");
 
     const reservedRuntime = await fetch(`${baseUrl}/mcp/default/_plurnk`, { method: "POST" });
     assert.equal(reservedRuntime.status, 400);
-    assert.equal(((await reservedRuntime.json()) as { code: string }).code, "mcp/http/session-reserved");
+    assert.equal(((await reservedRuntime.json()) as { type: string }).type, "https://problems.plurnk.xyz/mcp/http/session-reserved");
 
     const reservedById = await fetch(`${baseUrl}/mcp/default/1`, { method: "POST" });
     assert.equal(reservedById.status, 400);
-    assert.equal(((await reservedById.json()) as { code: string }).code, "mcp/http/session-reserved");
+    assert.equal(((await reservedById.json()) as { type: string }).type, "https://problems.plurnk.xyz/mcp/http/session-reserved");
 
     const invalidSessionName = await fetch(`${baseUrl}/mcp/default/-bad$name`, { method: "POST" });
     assert.equal(invalidSessionName.status, 400);
-    assert.equal(((await invalidSessionName.json()) as { code: string }).code, "mcp/http/session-name-invalid");
+    assert.equal(((await invalidSessionName.json()) as { type: string }).type, "https://problems.plurnk.xyz/mcp/http/session-name-invalid");
 
     const missingWorkspace = await fetch(`${baseUrl}/mcp/999`, { method: "POST" });
     assert.equal(missingWorkspace.status, 404);
-    assert.equal(((await missingWorkspace.json()) as { code: string }).code, "engine/workspace/workspace-not-found");
+    assert.equal(((await missingWorkspace.json()) as { type: string }).type, "https://problems.plurnk.xyz/engine/workspace/workspace-not-found");
 
     const missingSession = await fetch(`${baseUrl}/mcp/default/999`, { method: "POST" });
     assert.equal(missingSession.status, 404);
-    assert.equal(((await missingSession.json()) as { code: string }).code, "mcp/http/session-not-found");
+    assert.equal(((await missingSession.json()) as { type: string }).type, "https://problems.plurnk.xyz/mcp/http/session-not-found");
 });
 
 test("{§mcp-http-server} {§session-capability-scope} 2x2 capability matrix enforces zero-inference files:read, black-box session encapsulation, reply resource_links, and CSRF/Bearer perimeter", async (t) => {
@@ -2171,8 +2171,8 @@ test("{§mcp-http-server} resources/read throws JSON-RPC protocol errors on miss
     const wsASessionB = await connectListener("/mcp/ws-a/session-b");
     const wsBSessionA = await connectListener("/mcp/ws-b/session-a");
 
-    h.emitEvent(2, "loop/terminated", { sessionId: 5, loopId: 77, result: { status: 200 } });
-    h.emitEvent(1, "loop/terminated", { sessionId: 3, loopId: 88, result: { status: 200 } });
+    h.emitEvent(2, "xyz.plurnk.loop.terminated", { sessionId: 5, loopId: 77, result: { status: 200 } });
+    h.emitEvent(1, "xyz.plurnk.loop.terminated", { sessionId: 3, loopId: 88, result: { status: 200 } });
     await waitForCondition(() => wsBSessionA.length === 1 && wsASessionB.length === 1, "isolated loop notifications");
     assert.deepEqual(wsASessionA, []);
 
@@ -2405,7 +2405,7 @@ test("{§mcp-http-server} /mcp[/<workspace>] exposes SEP-2640 io.modelcontextpro
             "SKILL.md": "---\nname: audit\ndescription: Security audit workflow.\n---\n# Audit\n",
         },
     });
-    h.emitEvent(1, "functionality/changed", { workspaceId: 1, family: "skills" });
+    h.emitEvent(1, "xyz.plurnk.functionality.changed", { workspaceId: 1, family: "skills" });
 
     await listChanged.promise;
     const updatedAlphaListing = await alpha.skills.list();

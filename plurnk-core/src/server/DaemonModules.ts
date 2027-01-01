@@ -278,7 +278,7 @@ export default class DaemonModules {
     }
 
     // {§module-contract} — notify started modules of an explicit configuration reload before
-    // `config/changed` is broadcast to Watch subscribers.
+    // `xyz.plurnk.config.changed` is broadcast to Watch subscribers.
     async reload(): Promise<void> {
         const results = await Promise.allSettled(
             this.#lifetimes.map((lifetime) => Promise.resolve().then(() => lifetime.reload?.())),

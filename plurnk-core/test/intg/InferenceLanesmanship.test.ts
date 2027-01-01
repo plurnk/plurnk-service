@@ -209,7 +209,7 @@ test("{§provider-inference-admission} {§session-wait-timing} queued session as
 
         const terminated: Array<{ loopId: number; result: { status: number } }> = [];
         const unsubEvents = daemon.subscribeToEvents((_wsId, method, params) => {
-            if (method === "loop/terminated") terminated.push(params as { loopId: number; result: { status: number } });
+            if (method === "xyz.plurnk.loop.terminated") terminated.push(params as { loopId: number; result: { status: number } });
         });
         t.after(unsubEvents);
 
@@ -274,7 +274,7 @@ test("{§provider-inference-admission} {§session-wait-timing} lane-queue wait d
 
         const terminated: Array<{ loopId: number; result: { status: number } }> = [];
         const unsubEvents = daemon.subscribeToEvents((_wsId, method, params) => {
-            if (method === "loop/terminated") terminated.push(params as { loopId: number; result: { status: number } });
+            if (method === "xyz.plurnk.loop.terminated") terminated.push(params as { loopId: number; result: { status: number } });
         });
         t.after(unsubEvents);
 
@@ -365,7 +365,7 @@ test("{§provider-inference-admission} {§session-loop-lifecycle} 1-slot WORK de
 
         const terminated: Array<{ loopId: number; result: { status: number } }> = [];
         const unsubEvents = daemon.subscribeToEvents((_wsId, method, params) => {
-            if (method === "loop/terminated") terminated.push(params as { loopId: number; result: { status: number } });
+            if (method === "xyz.plurnk.loop.terminated") terminated.push(params as { loopId: number; result: { status: number } });
         });
         t.after(unsubEvents);
 
@@ -460,8 +460,8 @@ test("{§provider-inference-admission} HITL proposal review yields inter-turn ha
         const proposals: Array<{ logEntryId: number; loopId: number }> = [];
         const terminated: Array<{ loopId: number; result: { status: number } }> = [];
         const unsubEvents = daemon.subscribeToEvents((_wsId, method, params) => {
-            if (method === "loop/proposal") proposals.push(params as { logEntryId: number; loopId: number });
-            if (method === "loop/terminated") terminated.push(params as { loopId: number; result: { status: number } });
+            if (method === "xyz.plurnk.loop.proposal") proposals.push(params as { logEntryId: number; loopId: number });
+            if (method === "xyz.plurnk.loop.terminated") terminated.push(params as { loopId: number; result: { status: number } });
         });
         t.after(unsubEvents);
 

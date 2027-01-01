@@ -79,8 +79,6 @@ test("[{§auth-oauth}] {§auth-configuration} RFC 9728 protected-resource metada
         scopes_supported: ["openid", "profile", "email"],
         bearer_methods_supported: ["header"],
         resource_name: "Plurnk",
-        client_id: "plurnk-web-client",
-        redirect_uri: "https://plurnk.example.com/auth/callback",
     });
 
     const headRes = await fetch(`${hosted.base}/.well-known/oauth-protected-resource`, { method: "HEAD" });
@@ -157,9 +155,9 @@ test("[{§auth-oauth}] {§auth-configuration} RFC 9728 protected-resource metada
     const cbRes = await fetch(`${customCallback.base}/.well-known/oauth-protected-resource`);
     assert.equal(cbRes.status, 200);
     assert.equal(cbRes.headers.get("access-control-allow-origin"), null);
-    const cbJson = await cbRes.json() as { redirect_uri: string; client_id?: string };
-    assert.equal(cbJson.redirect_uri, "https://frontend.example.com/oauth/cb");
-    assert.equal(cbJson.client_id, undefined);
+    const cbJson = await cbRes.json() as Record<string, unknown>;
+    assert.equal("redirect_uri" in cbJson, false);
+    assert.equal("client_id" in cbJson, false);
 
     customCallback.module.stop();
     const stoppingRes = await fetch(`${customCallback.base}/.well-known/oauth-protected-resource`);
@@ -551,12 +549,12 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
         const unsetMalformed = await admitBearerRequest(
             unsetHosted.credentials,
             { headers: { authorization: `Bearer ${badTok}` } },
-            { domain: "acp:http", codePrefix: "acp/http" },
+            { domain: "acp:http" },
         );
         assert.equal(unsetMalformed.ok, false);
         if (!unsetMalformed.ok) {
             assert.equal(unsetMalformed.problem.status, 403);
-            assert.equal(unsetMalformed.problem.code, "acp/http/capability-scope-malformed");
+            assert.equal(unsetMalformed.problem.type, "https://problems.plurnk.xyz/acp/http/capability-scope-malformed");
             assert.equal(unsetMalformed.problem.stage, "authorization");
             assert.equal(unsetMalformed.problem.retryable, false);
             assert.match(unsetMalformed.challenge, /error="insufficient_scope"/u);
@@ -574,12 +572,12 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
         const res = await admitBearerRequest(
             configuredHosted.credentials,
             { headers: { authorization: `Bearer ${tok}` } },
-            { domain: "acp:http", codePrefix: "acp/http" },
+            { domain: "acp:http" },
         );
         assert.equal(res.ok, false);
         if (!res.ok) {
             assert.equal(res.problem.status, 403);
-            assert.equal(res.problem.code, "acp/http/capability-scope-missing");
+            assert.equal(res.problem.type, "https://problems.plurnk.xyz/acp/http/capability-scope-missing");
             assert.match(res.problem.detail, /no recognized capability scope/u);
             assert.match(res.challenge, /error="insufficient_scope", scope="acp files:read files:write"/u);
         }
@@ -630,11 +628,11 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
     const wsEmbeddedRes = await admitBearerRequest(
         unsetHosted.credentials,
         { headers: { authorization: `Bearer ${wsEmbeddedScpToken}` } },
-        { domain: "acp:http", codePrefix: "acp/http" },
+        { domain: "acp:http" },
     );
     assert.equal(wsEmbeddedRes.ok, false);
     if (!wsEmbeddedRes.ok) {
         assert.equal(wsEmbeddedRes.problem.status, 403);
-        assert.equal(wsEmbeddedRes.problem.code, "acp/http/capability-scope-malformed");
+        assert.equal(wsEmbeddedRes.problem.type, "https://problems.plurnk.xyz/acp/http/capability-scope-malformed");
     }
 });

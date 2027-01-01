@@ -77,7 +77,7 @@ export const mcpHttpProblem = (
     detail: string,
     fields: Readonly<Record<string, unknown>> = {},
 ): ProblemDetails =>
-    Problems.create("mcp:http", slug, status, detail, { code: `mcp/http/${slug}`, ...fields });
+    Problems.create("mcp:http", slug, status, detail, fields);
 
 export const serviceStoppingProblem = (): ProblemDetails =>
     mcpHttpProblem("service-stopping", 503, "The PLURNK service is shutting down.", {
@@ -135,7 +135,6 @@ export const insufficientMcpScopeRefusal = (
 ): InsufficientScopeRefusal =>
     createInsufficientScopeRefusal({
         domain: "mcp:http",
-        codePrefix: "mcp/http",
         resourceOrigin: credentials.face()?.issuer(req),
         requiredScopes,
         ...(detail === undefined ? {} : { detail }),
@@ -147,7 +146,6 @@ export const admitRequest = async (
 ): Promise<BearerAdmission> => {
     const admission = await admitBearerRequest(credentials, req, {
         domain: "mcp:http",
-        codePrefix: "mcp/http",
     });
     if (!admission.ok) {
         return admission;
@@ -163,7 +161,6 @@ export const parseRouteSegments = (pathname: string): ScopedRouteParseResult =>
     parseScopedRoute(pathname, {
         mount: "/mcp",
         domain: "mcp:http",
-        codePrefix: "mcp/http",
         notFoundDetail: "The requested MCP route does not exist.",
         malformedEncodingDetail: "The MCP route contains malformed percent-encoding.",
     });

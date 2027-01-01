@@ -72,9 +72,6 @@ ${step()}`),
             turn(`await plurnk.read({"path":"${url}#readable"});
 
 ${step()}`),
-            turn(`await plurnk.read({"path":"${url}#bytes","range":"2,3"});
-
-${step()}`),
             turn(`await plurnk.read({"path":"${url}#header"});
 
 ${step()}`),
@@ -82,14 +79,14 @@ ${step()}`),
         ] });
         await run(provider);
         const parts = provider.received.map((messages) => messages.flatMap((message) => Array.isArray(message.content) ? message.content.filter((part) => part.type === "file") : []));
-        assert.deepEqual(parts.map((files) => files.length), enabled ? [0, 1, 2, 3, 3] : [0, 0, 0, 0, 0],
+        assert.deepEqual(parts.map((files) => files.length), enabled ? [0, 1, 2, 2] : [0, 0, 0, 0],
             provider.received.at(-1)!.map(chatMessageText).join("\n").split("\n").filter((line) => line.includes('"overflow"') || /^### log:\/\/\/\S+\/read \(http:\/\//.test(line)).join("\n"));
         for (const part of parts.flat()) {
             assert.equal(part.mediaType, sample.mimetype);
             assert.ok(Buffer.from(part.data).equals(sample.bytes), "HTTP native input preserves the exact source bytes");
         }
         const text = provider.received.map((messages) => messages.map(chatMessageText).join("\n"));
-        assert.match(text[1], new RegExp(`1:${sample.bytes[0].toString(16).padStart(2, "0")}\\n2:`));
+        assert.match(text[1], sample.facts);
         assert.match(text[1], /"#readable":\d+/u, "the source READ advertises its readable projection");
         assert.match(text[2], sample.facts);
         assert.equal(requests.filter((value) => value === "GET /media").length, 1, "cached projections reuse the complete source");
@@ -125,7 +122,7 @@ ${step()}`),
         turn(`await plurnk.read({"path":"${url}#readable"});
 
 ${step()}`),
-        turn(`await plurnk.read({"path":"${url}#bytes","range":"1,2"});
+        turn(`await plurnk.read({"path":"${url}"});
 
 ${step()}`),
         turn(step("done")),

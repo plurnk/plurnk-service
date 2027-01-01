@@ -90,7 +90,12 @@ test("{§http-host} {§share}: single-flight lease rejects concurrent generation
             close: async () => {},
         };
     });
-    t.after(() => fixture.close());
+    t.after(async () => {
+        releaseFirstGen.resolve();
+        finishFirstStreamClose?.();
+        releaseFirstCleanup.resolve();
+        await fixture.close();
+    });
 
     // 1. Start first export and hold inside worker generation.
     const firstResPromise = fetch(`${fixture.baseUrl}/share`);
@@ -101,8 +106,8 @@ test("{§http-host} {§share}: single-flight lease rejects concurrent generation
     const busyRes = await fetch(`${fixture.baseUrl}/share`);
     assert.equal(busyRes.status, 503);
     assert.equal(busyRes.headers.get("retry-after"), "5");
-    const busyBody = (await busyRes.json()) as { code?: string };
-    assert.equal(busyBody.code, "daemon/share/share-busy");
+    const busyBody = (await busyRes.json()) as { type?: string };
+    assert.equal(busyBody.type, "https://problems.plurnk.xyz/daemon/share/share-busy");
 
     // 3. Complete generation; client receives all Content-Length bytes while server stream
     //    has not yet emitted EOF. Sequential follow-up GET /share must succeed (200), not 503.

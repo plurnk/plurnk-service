@@ -207,17 +207,6 @@ test(
                     }
 
                     // 2. Headless workspace PUT/GET/HEAD/DELETE via symbolic <workspaceName> AND numeric <workspaceId> under files:write:headless-box!
-                    // Query token rejected on PUT and DELETE (`allowQueryToken: false`).
-                    const putQueryTokenRes = await fetch(
-                        `${origin}/acp/headless-box/entries?target=${encodeURIComponent("workspace:///badge.png")}&access_token=files-rw-headless`,
-                        {
-                            method: "PUT",
-                            headers: { "content-type": "image/png" },
-                            body: rawSkillLogo,
-                        },
-                    );
-                    assert.equal(putQueryTokenRes.status, 401);
-
                     const putCreateRes = await fetch(
                         `${origin}/acp/headless-box/entries?target=${encodeURIComponent("workspace:///badge.png")}`,
                         {
@@ -281,9 +270,10 @@ test(
                     );
                     assert.equal(staleIfMatch.status, 412);
 
-                    // GET & HEAD with query token and If-None-Match -> 304
+                    // GET & HEAD with Authorization Bearer and If-None-Match -> 304
                     const getHeadless = await fetch(
-                        `${origin}/acp/${headlessId}/entries?target=${encodeURIComponent("workspace:///badge.png")}&download=1&access_token=files-rw-headless`,
+                        `${origin}/acp/${headlessId}/entries?target=${encodeURIComponent("workspace:///badge.png")}&download=1`,
+                        { headers: { authorization: "Bearer files-rw-headless" } },
                     );
                     assert.equal(getHeadless.status, 200);
                     assert.equal(getHeadless.headers.get("etag"), `"${logoRev}"`);
@@ -634,13 +624,7 @@ test(
                                 assert.equal(actionDel.deleted, true);
                                 assert.equal(actionDel.previousRevision, written.revision);
 
-                                // Query token rejected on HTTP DELETE (`401`), Bearer HTTP DELETE succeeds under 1-byte quota!
-                                const delQueryTok = await fetch(
-                                    `${origin}/acp/headless-box/entries?target=${encodeURIComponent("workspace:///badge.png")}&access_token=files-rw-headless`,
-                                    { method: "DELETE" },
-                                );
-                                assert.equal(delQueryTok.status, 401);
-
+                                // Bearer HTTP DELETE succeeds under 1-byte quota!
                                 const httpDel = await fetch(
                                     `${origin}/acp/headless-box/entries?target=${encodeURIComponent("workspace:///badge.png")}`,
                                     {

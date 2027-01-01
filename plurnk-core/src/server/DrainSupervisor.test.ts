@@ -126,7 +126,7 @@ test("{§module-shutdown-order}: supervisor idle owns an accepted conclusion wak
     prompt.resolve("system prompt");
     await idle;
     assert.deepEqual(events, [{
-        method: "stream/concluded",
+        method: "xyz.plurnk.stream.concluded",
         params: {
             entryId: 3,
             target: "sh:///1/1/1/sh",
@@ -184,7 +184,7 @@ for (const sameSession of [true, false]) {
         const cancelled = drains.cancelSessionTree(2, "operator cancelled");
         try {
             await new Promise<void>((resolve) => setImmediate(resolve));
-            assert.deepEqual(events, sameSession ? [] : ["loop/terminated"],
+            assert.deepEqual(events, sameSession ? [] : ["xyz.plurnk.loop.terminated"],
                 "durable closure does not prove delivery; another session's delivery does not hold this terminal");
         } finally {
             prompt.resolve("system");
@@ -192,8 +192,8 @@ for (const sameSession of [true, false]) {
             await drains.idle();
         }
         assert.deepEqual(events, sameSession
-            ? ["stream/concluded", "loop/terminated"]
-            : ["loop/terminated", "stream/concluded"]);
+            ? ["xyz.plurnk.stream.concluded", "xyz.plurnk.loop.terminated"]
+            : ["xyz.plurnk.loop.terminated", "xyz.plurnk.stream.concluded"]);
     });
 }
 

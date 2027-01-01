@@ -47,8 +47,8 @@ flowchart TD
 | Empty response body | Present empty text `""` | Response and package metadata in `header` | Static representation (`READ` of `body` returns `204`) |
 | Origin HTTP `4xx`/`5xx` | Available origin text or bytes preserved | Origin-backed channels carry durable `http-response-status` Problem | Selected channel's durable outcome |
 | Configured textual / JSON type | Decoded using the WHATWG `TextDecoder` for the `Content-Type` `charset` parameter (replacement mode), falling back to UTF-8 when absent or unrecognized (streamed mutations use the same incremental `TextDecoder`; finite JSON formats via {§contract-representations}) | Response and package metadata in `header` (`charset` preserved as evidence) | Static representation |
-| Configured binary type | Complete original bytes via {§mimetype-binary-input} (native attachment eligible on `READ` of `body`, `#bytes`, or `#readable`, {§log-wire-format}) | Derived Unicode in `readable` (when reader exists); `x-plurnk-projection-id` in `header` | Static representation, or `413 projection-input-limit` if over byte ceiling |
-| Unreadable binary or unknown bytes | Complete original bytes (`application/octet-stream`) | No `readable` projection or native media claim | Static representation; ordinary hex `READ` |
+| Configured binary type | Complete original bytes via {§mimetype-binary-input} (native attachment eligible on `READ` of `body` or `#readable`, {§log-wire-format}) | Derived Unicode in `readable` (when reader exists); `x-plurnk-projection-id` in `header` | Static representation, or `413 projection-input-limit` if over byte ceiling |
+| Unreadable binary or unknown bytes | Complete original bytes (`application/octet-stream`) | No `readable` projection or native media claim | Static representation; concise `<mimetype>, <N> bytes` summary on `READ` ({§binary-parity}) |
 
 `WebFetcher.materialize` outcomes across input states:
 

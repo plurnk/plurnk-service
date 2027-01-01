@@ -54,9 +54,6 @@ test("{§resource-tree-scheme} a public module supplies live trees while the hos
     const binary = await dispatch(readStmt(parsePath("catalog://alpha/bytes.txt"), { marks: [1, -1] }));
     assert.equal(binary.status, 200);
     assert.equal(binary.content, "application/octet-stream, 3 bytes");
-    const binaryHex = await dispatch(readStmt(parsePath("catalog://alpha/bytes.txt#bytes"), { marks: [1, -1] }));
-    assert.equal(binaryHex.status, 200);
-    assert.equal(binaryHex.content, "00\nff\n80", "binary sniffing and byte projection belong to the host");
     const copied = await dispatch(copyStmt(guide!, parsePath("workspace:///copied.txt")!, { marks: [2, 2] }));
     assert.equal(copied.status, 201, JSON.stringify(copied));
     assert.equal((await dispatch(readStmt(parsePath("workspace:///copied.txt")))).content, "needle\n", "COPY preserves the selected source line's terminator");

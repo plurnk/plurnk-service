@@ -493,7 +493,7 @@ export const createHarness = async (options?: {
             }
             if (
                 workspaceId !== null &&
-                method === "notice/event" &&
+                method === "xyz.plurnk.notice.event" &&
                 isRecord(params) &&
                 isRecord(params.notice) &&
                 isRuntimeTelemetryNotice(params.notice as Notice)
@@ -1002,7 +1002,6 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/acp/interrupt-not-pending",
                     title: "Conflict",
                     status: 409,
-                    code: "acp/interrupt-not-pending",
                     detail: `The named proposal or interaction interrupt '${logEntryId}' is not pending`,
                 };
                 throw err;
@@ -1010,7 +1009,7 @@ export const createHarness = async (options?: {
             const [matched] = proposals.splice(idx, 1);
             resolvedProposals.push({ logEntryId, resolution });
             if (matched !== undefined) {
-                port.emitEvent(owner.workspaceId, "loop/gate-settled", {
+                port.emitEvent(owner.workspaceId, "xyz.plurnk.loop.gate-settled", {
                     kind: "proposal",
                     sessionId: matched.sessionId,
                     loopId: matched.loopId,
@@ -1032,14 +1031,13 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/acp/interrupt-not-pending",
                     title: "Conflict",
                     status: 409,
-                    code: "acp/interrupt-not-pending",
                     detail: `The named proposal or interaction interrupt '${interactionId}' is not pending`,
                 };
                 throw err;
             }
             const [matched] = interactions.splice(idx, 1);
             if (matched !== undefined) {
-                port.emitEvent(respondent.workspaceId, "loop/gate-settled", {
+                port.emitEvent(respondent.workspaceId, "xyz.plurnk.loop.gate-settled", {
                     kind: "interaction",
                     sessionId: matched.sessionId,
                     loopId: matched.loopId,
@@ -1067,7 +1065,6 @@ export const createHarness = async (options?: {
                 type: "https://plurnk.xyz/problems/core/message-address-reused",
                 title: "Unprocessable Entity",
                 status: 422,
-                code: "core/message-address-reused",
                 detail: "Message address reused with different body.",
             };
             throw err;
@@ -1133,7 +1130,7 @@ export const createHarness = async (options?: {
                 port.emitEvent(workspaceId, "log/entry", { entry: replyEntry });
                 port.emitEvent(
                     workspaceId,
-                    "loop/terminated",
+                    "xyz.plurnk.loop.terminated",
                     makeTerminatedEvent({ sessionId, loopId: 1 }),
                 );
             });
@@ -1159,7 +1156,7 @@ export const createHarness = async (options?: {
             if (idx === -1) return false;
             const [removed] = streams.splice(idx, 1);
             if (removed !== undefined) {
-                port.emitEvent(workspaceId, "stream/concluded", {
+                port.emitEvent(workspaceId, "xyz.plurnk.stream.concluded", {
                     entryId: removed.entryId,
                     sessionId,
                     target: removed.target,
@@ -1306,7 +1303,6 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/core/workspace-not-found",
                     title: "Not Found",
                     status: 404,
-                    code: "core/workspace-not-found",
                     detail: "Workspace not found.",
                 };
                 throw err;
@@ -1586,21 +1582,21 @@ export const createHarness = async (options?: {
         renameWorkspace: async (workspaceId, name) => {
             const ws = workspaces.find((w) => w.id === workspaceId);
             if (ws) ws.name = name;
-            port.emitEvent(workspaceId, "workspace/renamed", { id: workspaceId, name });
+            port.emitEvent(workspaceId, "xyz.plurnk.workspace.renamed", { id: workspaceId, name });
             return { id: workspaceId, name };
         },
         setWorkspaceArchived: async ({ workspaceId, archived }) => {
             const ws = workspaces.find((w) => w.id === workspaceId);
             if (ws) ws.archivedAt = archived ? new Date().toISOString() : null;
             const res = { id: workspaceId, archivedAt: ws?.archivedAt ?? null };
-            port.emitEvent(workspaceId, "workspace/archived", res);
+            port.emitEvent(workspaceId, "xyz.plurnk.workspace.archived", res);
             return res;
         },
         setSessionArchived: async ({ workspaceId, sessionId, archived }) => {
             const w = sessions.find((item) => item.id === sessionId);
             if (w) w.archivedAt = archived ? new Date().toISOString() : null;
             const res = { id: sessionId, archivedAt: w?.archivedAt ?? null, sessionIds: [sessionId] };
-            port.emitEvent(workspaceId, "session/archived", res);
+            port.emitEvent(workspaceId, "xyz.plurnk.session.archived", res);
             return res;
         },
         deleteSession: async ({ workspaceId, sessionId }) => {
@@ -1639,7 +1635,7 @@ export const createHarness = async (options?: {
                 }
             }
             const res = { id: sessionId, sessionIds: deletedIds };
-            port.emitEvent(workspaceId, "session/deleted", res);
+            port.emitEvent(workspaceId, "xyz.plurnk.session.deleted", res);
             return res;
         },
         setSessionTitle: async ({ workspaceId, sessionId, title }) => {
@@ -1649,7 +1645,7 @@ export const createHarness = async (options?: {
             if (w) w.title = normalized;
             const res = { id: sessionId, title: normalized };
             if (prev !== normalized) {
-                port.emitEvent(workspaceId, "session/titled", res);
+                port.emitEvent(workspaceId, "xyz.plurnk.session.titled", res);
             }
             return res;
         },
@@ -1779,7 +1775,6 @@ export const createHarness = async (options?: {
                         type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
                         title: "Cursor invalid",
                         status: 400,
-                        code: "daemon/session/cursor-invalid",
                         detail: `Cursor '${cursorId}' is not a valid fork cursor.`,
                     };
                     throw err;
@@ -1797,7 +1792,6 @@ export const createHarness = async (options?: {
                         type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
                         title: "Cursor invalid",
                         status: 400,
-                        code: "daemon/session/cursor-invalid",
                         detail: `Cursor '${cursorId}' does not exist in this session.`,
                     };
                     throw err;
@@ -1813,7 +1807,6 @@ export const createHarness = async (options?: {
                             type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
                             title: "Cursor invalid",
                             status: 400,
-                            code: "daemon/session/cursor-invalid",
                             detail: `Cursor '${cursorId}' is not a forkable message boundary.`,
                         };
                         throw err;
@@ -1826,7 +1819,6 @@ export const createHarness = async (options?: {
                             type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
                             title: "Cursor invalid",
                             status: 400,
-                            code: "daemon/session/cursor-invalid",
                             detail: `Cursor '${cursorId}' is not a settled forkable boundary.`,
                         };
                         throw err;
@@ -1878,7 +1870,6 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/core/session-name-reserved",
                     title: "Bad Request",
                     status: 400,
-                    code: "core/session-name-reserved",
                     detail: "Session name '_plurnk' is reserved.",
                 };
                 throw err;
@@ -1971,7 +1962,6 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/core/session-not-found",
                     title: "Not Found",
                     status: 404,
-                    code: "core/session-not-found",
                     detail: "Session not found.",
                 };
                 throw err;
@@ -1983,13 +1973,12 @@ export const createHarness = async (options?: {
                     type: "https://plurnk.xyz/problems/acp/insufficient-scope",
                     title: "Forbidden",
                     status: 403,
-                    code: "acp/insufficient-scope",
                     detail: "Cannot widen session capability scope.",
                 };
                 throw err;
             }
             found.capabilityScope = capabilityScope;
-            port.emitEvent(workspaceId, "session/policy", {
+            port.emitEvent(workspaceId, "xyz.plurnk.session.policy", {
                 sessionId,
                 model: currentModel,
                 childModel: currentChildModel,
@@ -2007,7 +1996,7 @@ export const createHarness = async (options?: {
             const found = sessions.find((s) => s.workspaceId === workspaceId && s.id === sessionId);
             if (found) {
                 found.visibility = visibility;
-                port.emitEvent(workspaceId, "session/policy", {
+                port.emitEvent(workspaceId, "xyz.plurnk.session.policy", {
                     sessionId,
                     model: currentModel,
                     childModel: currentChildModel,

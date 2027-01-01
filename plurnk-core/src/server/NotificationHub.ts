@@ -6,6 +6,7 @@ import {
     isRuntimeTelemetryNotice,
     isSafeInteger,
     matchesNotificationFilter,
+    notificationSeqOf,
     toDaemonNotification,
     type ApplicationEventHandler,
     type ApplicationRuntimeStreamEvent,
@@ -94,14 +95,14 @@ export default class NotificationHub {
             return { status: "ok", epoch: this.epoch, latestId: this.#seq, events: [] };
         }
         const oldest = this.#buffer[0];
-        if (oldest === undefined || seq < oldest.id - 1) {
+        if (oldest === undefined || seq < notificationSeqOf(oldest) - 1) {
             return {
                 status: "resync",
                 resync: { reason: "evicted", epoch: this.epoch, latestId: this.#seq },
             };
         }
         const events = this.#buffer.filter(
-            (entry) => entry.id > seq && matchesNotificationFilter(entry, args.filter),
+            (entry) => notificationSeqOf(entry) > seq && matchesNotificationFilter(entry, args.filter),
         );
         return { status: "ok", epoch: this.epoch, latestId: this.#seq, events };
     }
@@ -167,7 +168,7 @@ export default class NotificationHub {
             this.emitRuntimeStream(workspaceId, "runtime/telemetry", payload);
             return;
         }
-        this.broadcast({ workspaceId }, "notice/event", payload);
+        this.broadcast({ workspaceId }, "xyz.plurnk.notice.event", payload);
     }
 
     #emitTo<E extends DaemonNotificationEvent>(
@@ -175,7 +176,7 @@ export default class NotificationHub {
         method: E,
         params: DaemonNotificationPayloadMap[E],
     ): void {
-        const notification = toDaemonNotification(++this.#seq, workspaceId, method, params);
+        const notification = toDaemonNotification(++this.#seq, workspaceId, method, params, Date.now(), this.epoch);
         let maxBuffer = 0;
         try {
             maxBuffer = NotificationsEndpoint.bufferSize();

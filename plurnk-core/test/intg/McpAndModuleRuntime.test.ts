@@ -131,7 +131,7 @@ test("{§mcp-module} a configured stdio server starts with the operator's enviro
 
         const proposals: number[] = [];
         const unsubscribe = daemon.subscribeToEvents((_workspace, method, params) => {
-            if (method === "loop/proposal") proposals.push((params as { logEntryId: number }).logEntryId);
+            if (method === "xyz.plurnk.loop.proposal") proposals.push((params as { logEntryId: number }).logEntryId);
         });
         const run = async (runtime: string, source: string, approve: boolean, status: number, channel = "results") => {
             const parsed = PlurnkParser.parseStatements(source, { executors: fixtureExecutors(source) });
@@ -283,7 +283,7 @@ for (const { policy, decision } of [
             assert.ok(op?.kind === "statement");
             const proposals: number[] = [];
             const unsubscribe = daemon.subscribeToEvents((_workspace, method, params) => {
-                if (method === "loop/proposal") proposals.push((params as { logEntryId: number }).logEntryId);
+                if (method === "xyz.plurnk.loop.proposal") proposals.push((params as { logEntryId: number }).logEntryId);
             });
             t.after(unsubscribe);
             const pending = modelOperation(daemon, db, { workspaceId, sessionId, statement: op.statement });

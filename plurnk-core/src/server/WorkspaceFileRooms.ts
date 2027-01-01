@@ -286,7 +286,6 @@ const roomProblem = (
     detail: string,
     extensions: Readonly<Record<string, unknown>> = {},
 ): ProblemDetails => Problems.create("workspace:files", code, status, detail, {
-    code: `workspace:files/${code}`,
     retryable: false,
     ...extensions,
 });
@@ -374,7 +373,7 @@ export default class WorkspaceFileRooms {
 
     /**
      * {§workspace-files} Flush dirty rooms for `workspaceId` and suppress raw `fs.watch` external attribution
-     * until the in-process daemon operation settles and emits its authoritative `workspace/file-changed` event.
+     * until the in-process daemon operation settles and emits its authoritative `xyz.plurnk.workspace.file-changed` event.
      */
     beginWorkspaceOperation(workspaceId: number): Promise<() => void> {
         const flush = this.#flushDirtyWorkspace(workspaceId);

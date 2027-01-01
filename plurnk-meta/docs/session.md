@@ -15,7 +15,7 @@ Coordinate sessions (`work`, `fork`, `send`, `wait`, `kill`, `done`, `fail`), re
 | `workspace:///example.md` | Model's internal cross-session Extended Storage | Read, edit, or kill from any session in the workspace. Private to the model; deliver to users via plain relative project paths or `attachments`. |
 
 - **Channels & projections**: HTML and notebooks expose a derived `#readable` (`text/markdown`) channel alongside `body`; binary media (images, PDFs, audio) project a one-line header summary (`PDF document, 1 page, 1629 bytes`—never extracted PDF/OCR body text).
-- **Media retention**: `read` on an image, PDF, or audio resource (`body`, `#readable`, or `#bytes`) attaches the native media (captioned with its `log:///` coordinate) on multimodal routes until you `kill` that `read` log row; text-only routes receive only the header summary or `#bytes` hex view.
+- **Media retention**: `read` on an image, PDF, or audio resource (`body` or `#readable`) attaches the native media (captioned with its `log:///` coordinate) on multimodal routes until you `kill` that `read` log row; text-only routes receive the concise summary text.
 
 ## Delegation
 

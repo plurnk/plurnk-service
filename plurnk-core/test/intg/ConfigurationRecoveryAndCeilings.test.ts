@@ -62,7 +62,7 @@ test("{§configuration-repair-path} a misconfigured installed executor leaves it
     assert.equal(daemon.schemes.has("exec"), true);
     const ended: Array<{ loopId: number; result: OperationResult }> = [];
     t.after(daemon.subscribeToEvents((_id, method, params) => {
-        if (method === "loop/terminated") ended.push(params as typeof ended[number]);
+        if (method === "xyz.plurnk.loop.terminated") ended.push(params as typeof ended[number]);
     }));
     const started = await daemon.runLoop({ workspaceId, sessionId, prompt: "Inspect both executor outcomes." });
     await waitFor(() => ended, (items) => items.some(({ loopId }) => loopId === started.loopId), { timeoutMs: 20_000 });
@@ -97,7 +97,7 @@ test("{§configuration-repair-path} invalid scratch configuration does not block
     await daemon.start();
     const ended: Array<{ loopId: number; result: OperationResult }> = [];
     t.after(daemon.subscribeToEvents((_id, method, params) => {
-        if (method === "loop/terminated") ended.push(params as typeof ended[number]);
+        if (method === "xyz.plurnk.loop.terminated") ended.push(params as typeof ended[number]);
     }));
     const started = await daemon.runLoop({ workspaceId, sessionId, prompt: "Run an inline program." });
     await waitFor(() => ended, (items) => items.some(({ loopId }) => loopId === started.loopId), { timeoutMs: 20_000 });
@@ -131,7 +131,7 @@ await plurnk.edit({"path":"workspace:///repair.txt","content":"repair remains av
         assert.ok(daemon.configurationNotices().some((notice) => notice.key === key), "the unavailable execution configuration is visible at startup");
         const ended: Array<{ loopId: number; result: OperationResult }> = [];
         t.after(daemon.subscribeToEvents((_id, method, params) => {
-            if (method === "loop/terminated") ended.push(params as typeof ended[number]);
+            if (method === "xyz.plurnk.loop.terminated") ended.push(params as typeof ended[number]);
         }));
         const started = await daemon.runLoop({ workspaceId, sessionId, prompt: "Inspect and repair the configuration." });
         await waitFor(() => ended, (items) => items.some(({ loopId }) => loopId === started.loopId), { timeoutMs: 20_000 });
@@ -173,7 +173,7 @@ for (const key of [
         assert.ok(daemon.configurationNotices().some((notice) => notice.key === key));
         const ended: Array<{ loopId: number; result: OperationResult }> = [];
         t.after(daemon.subscribeToEvents((_id, method, params) => {
-            if (method === "loop/terminated") ended.push(params as typeof ended[number]);
+            if (method === "xyz.plurnk.loop.terminated") ended.push(params as typeof ended[number]);
         }));
         const started = await daemon.runLoop({ workspaceId, sessionId, prompt: "Inspect the configuration error." });
         await waitFor(() => ended, (items) => items.some(({ loopId }) => loopId === started.loopId), { timeoutMs: 20_000 });
@@ -200,8 +200,8 @@ test("{§configuration-repair-path} startup diagnostics reach the model and clie
     const ended: Array<{ loopId: number; result: OperationResult }> = [];
     const notices: Notice[] = [];
     t.after(daemon.subscribeToEvents((_id, method, params) => {
-        if (method === "loop/terminated") ended.push(params as typeof ended[number]);
-        if (method === "notice/event") notices.push((params as { notice: Notice }).notice);
+        if (method === "xyz.plurnk.loop.terminated") ended.push(params as typeof ended[number]);
+        if (method === "xyz.plurnk.notice.event") notices.push((params as { notice: Notice }).notice);
     }));
     const started = await daemon.runLoop({ workspaceId, sessionId, prompt: "Inspect the environment and report the configuration problem." });
     await waitFor(() => ended, (items) => items.some(({ loopId }) => loopId === started.loopId), { timeoutMs: 20_000 });
@@ -262,8 +262,8 @@ await plurnk.env();`),
         const ended: Array<{ loopId: number; result: OperationResult }> = [];
         const notices: Notice[] = [];
         const unsubscribe = daemon.subscribeToEvents((_id, method, params) => {
-            if (method === "loop/terminated") ended.push(params as typeof ended[number]);
-            if (method === "notice/event") notices.push((params as { notice: Notice }).notice);
+            if (method === "xyz.plurnk.loop.terminated") ended.push(params as typeof ended[number]);
+            if (method === "xyz.plurnk.notice.event") notices.push((params as { notice: Notice }).notice);
         });
         t.after(unsubscribe);
         const started = await daemon.runLoop({ workspaceId, sessionId, prompt: "Inspect the configuration problem, list the environment, and report." });
@@ -308,7 +308,7 @@ test("{§session-initialization-entry} {§configuration-repair-path} Turn 0 omit
     await daemon.start();
     const ended: Array<{ loopId: number; result: OperationResult }> = [];
     t.after(daemon.subscribeToEvents((_id, method, params) => {
-        if (method === "loop/terminated") ended.push(params as typeof ended[number]);
+        if (method === "xyz.plurnk.loop.terminated") ended.push(params as typeof ended[number]);
     }));
     const started = await daemon.runLoop({ workspaceId, sessionId, prompt: "Inspect the startup diagnostic." });
     await waitFor(() => ended, (items) => items.some(({ loopId }) => loopId === started.loopId), { timeoutMs: 20_000 });

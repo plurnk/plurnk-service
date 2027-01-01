@@ -900,13 +900,13 @@ export default class SessionProcess {
             const currentWait = waits.find(({ id }) => id === loopId);
             if (currentWait !== undefined) {
                 const { loopSeq, claimedAt, packetCount } = await this.#lifecycle.observation(loopId);
-                this.#emit(workspaceId, "loop/parked", {
+                this.#emit(workspaceId, "xyz.plurnk.loop.parked", {
                     sessionId: this.sessionId,
                     loopId,
                     loopSeq,
                     status: 202,
                 });
-                this.#emit(workspaceId, "notice/event", {
+                this.#emit(workspaceId, "xyz.plurnk.notice.event", {
                     sessionId: this.sessionId,
                     loopId,
                     notice: {
@@ -1131,7 +1131,7 @@ export default class SessionProcess {
     async #handleStreamConcluded(payload: WakeSessionPayload, announced: () => void): Promise<void> {
         const { workspaceId, loop_seq: loopSeq, turn_seq: turnSeq, ...conclusion } = payload;
         const conclude = (wakeAction: string): void => {
-            this.#emit(workspaceId, "stream/concluded", {
+            this.#emit(workspaceId, "xyz.plurnk.stream.concluded", {
                 ...conclusion,
                 ...(loopSeq !== undefined ? { loopSeq } : {}),
                 ...(turnSeq !== undefined ? { turnSeq } : {}),
@@ -1365,7 +1365,7 @@ export default class SessionProcess {
         ]);
         if (status === 102) {
             const { excerpt: opening } = excerptOf(prompt, NotificationsEndpoint.excerptChars());
-            this.#emit(workspaceId, "loop/started", {
+            this.#emit(workspaceId, "xyz.plurnk.loop.started", {
                 sessionId: this.sessionId,
                 loopId,
                 loopSeq,
@@ -1375,7 +1375,7 @@ export default class SessionProcess {
                 ...(actors.length > 0 ? { actors: [...actors] } : {}),
             });
         }
-        this.#emit(workspaceId, "notice/event", {
+        this.#emit(workspaceId, "xyz.plurnk.notice.event", {
             sessionId: this.sessionId,
             loopId,
             notice: {
@@ -1466,7 +1466,7 @@ export default class SessionProcess {
         if (terminatedAt === null) throw new Error(`loop ${event.loopId} has no terminatedAt at termination`);
         await Promise.all(this.#streamAnnouncements.values());
         this.#engine.discardLoopNotices(event.loopId);
-        this.#emit(workspaceId, "loop/terminated", {
+        this.#emit(workspaceId, "xyz.plurnk.loop.terminated", {
             sessionId: this.sessionId,
             ...event,
             loopSeq,

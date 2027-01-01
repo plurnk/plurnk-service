@@ -305,8 +305,6 @@ test("{§execution-output-identity} named and unnamed resources retain bytes, do
             contents.push(Results.assertReadResult(read).content);
         }
         assert.deepEqual(contents, ["first", "application/octet-stream, 3 bytes", "second"]);
-        const binaryHex = await engine.dispatch({ statement: parseOne(`await plurnk.read({"path":"${paths[1]}#bytes","range":"1,-1"});`), workspaceId, sessionId, loopId, turnId, sequence: 5, origin: "model" });
-        assert.equal(Results.assertReadResult(binaryHex).content, "01\n02\nff");
         const directory = paths[0].slice(0, paths[0].lastIndexOf("/") + 1);
         const found = await engine.dispatch({ statement: parseOne(`await plurnk.find({"path":"${directory}*"});`), workspaceId, sessionId, loopId, turnId, sequence: 6, origin: "model" });
         assert.equal(found.status, 200, JSON.stringify(found));

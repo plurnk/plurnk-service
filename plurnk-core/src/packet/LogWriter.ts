@@ -170,9 +170,6 @@ export default class LogWriter {
         modelCallId: number | null;
         emissionIndex?: number;
     }): Promise<{ record: LogRecord; result: DispatchResult }> {
-        if ("unmaterializedByteWindow" in result) {
-            throw new Error("Unmaterialized byte-window placeholder must settle through #fitResult before log recording.");
-        }
         const durableStatement = DurableStatement.project(statement);
         const target = this.#extractTarget(primaryTargetOf(durableStatement), workspaceId);
         const lineMarker = primaryLineMarkerOf(durableStatement);

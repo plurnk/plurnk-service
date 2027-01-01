@@ -10,6 +10,23 @@ This repository is an npm workspace containing the daemon (`plurnk-core`, publis
 extensions included in the default installation. The terminal client is a separate repository,
 `../plurnk` beside this one.
 
+## Specification-first constitution
+
+- **The Falsification-Fence Law.** `plurnk-service`, `plurnk`, `plurnk-web`, `plurnkbot`,
+  `funishments`, and `plurnk-bench` exist as adversarial falsification witnesses against the Plurnk
+  Specification (in the lineage of Plan 9, SQLite, RFCs, and TeX's `TRIP` test) — never as
+  downstream customers whose tickets are appeased with local workarounds. When a witness breaks, the
+  defect is in the specification's primitive or algebra: fix the owning primitive, never patch a
+  wrapper, smuggle state into synthetic strings, or tack an `if` branch onto an overlay.
+- **The Two-Zone Firewall.** Only `plurnk-parser` (RENO, {§reno}) absorbs empirical LLM mess — and
+  only for recurring structural equivalence classes. Everything behind `plurnk-parser`
+  (`plurnk-contracts`, `plurnk-core`, `plurnk-acp`, `plurnk-mcp`, `plurnk-schedule`) is the
+  specification zone: strictly minimal, orthogonal, one source of truth, and unconditional *damnatio
+  memoriae*.
+- **The Anti-Bondo Veto.** Never propose "quick workaround now, real primitive later" — even
+  mid-release or mid-benchmark. A held release or paused benchmark costs nothing; a single leaked
+  workaround degrades the specification's interlocking symmetry and undermines the entire bet.
+
 ## Map
 
 | Need | Where |
@@ -202,15 +219,14 @@ assembled built product; a source-level test does not prove that an installed
 executable works.
 
 Changes spanning packages should preserve ownership: update the schema or
-contract at its owning package, then update consumers. Stability within the
-active major line (`v14.x`) is an agreed requirement (`CONTRIBUTING.md` § Major
-releases): do not cut or propose a major bump for bugfixes on spec-violating
-behavior, additive standards alignments, or harmless RFC-permitted extension
-fields. Do not introduce unrecorded compatibility aliases or dual paths; when
-retaining a legacy wire property or alias avoids a gratuitous mid-major break,
-land the canonical replacement additively and record the retained form with its
-removal witness on the standing next-major retirement ledger (#1854) instead of
-leaving source `TODO`s.
+contract at its owning package, then update consumers. `MAJOR` is reserved
+strictly for real external operator or standards breaks (`CONTRIBUTING.md` § Major
+releases): SQLite in-place upgradeability, documented `PLURNK_*` operator config
+keys, CLI invocation, the 14-verb VM ISA, and standards-compliant ACPv2 / MCPv2
+exterior contracts. Internal lockstep monorepo seams (`ApplicationPort`,
+`plurnk-core` ↔ `plurnk-acp` internals) and erasing non-standard warts or footguns
+land immediately as normal `minor`/`fix` changes with total erasure — never dual
+paths or deferred-retirement ledgers.
 
 **An agentic operating environment, not a mere harness.** Every subsystem, scheme, and client surface
 serves all three principals (`model`, `client`, `_plurnk`) and headless workspaces (`project_root =
@@ -241,16 +257,14 @@ bridge action), or file a concrete Forge issue immediately.
 one landing: types, schema, methods, Problems, knobs, wire actions, spec tags, tests, fixtures and docs.
 A surface-only rename, a new flag over old internals, is a defect, not a first step.
 
-**Retired forms are erased.** Once a form is retired — immediately when internal or broken, or during
-Step 1 of the next operator-authorized major sweep for public forms recorded on the standing
-retirement ledger (#1854; `CONTRIBUTING.md` § Major releases) — that retired name, syntax, knob,
-dependency, protocol or behaviour leaves no
-trace in the living tree: no code, spec, doc, test, migration, comment or diagnostic refers to it, and
-nothing recognizes it to refuse, shim or translate it. Never vendor or inline a retired dependency or
-protocol under local names, run dual protocols on one endpoint, or relabel an old wire contract as the
-new one; when an adopted standard has an official SDK, build on that SDK rather than hand-rolling its
-wire or transport layer. Any record of a retired form invites its resurrection. History lives in git,
-issues and published changelogs.
+**Retired forms are erased.** Once a form is retired, that retired name, syntax, knob,
+dependency, protocol or behaviour leaves no trace in the living tree: no code, spec,
+doc, test, migration, comment or diagnostic refers to it, and nothing recognizes it to
+refuse, shim or translate it. Never vendor or inline a retired dependency or protocol
+under local names, run dual protocols on one endpoint, or relabel an old wire contract
+as the new one; when an adopted standard has an official SDK, build on that SDK rather
+than hand-rolling its wire or transport layer. Any record of a retired form invites its
+resurrection. History lives in git, issues and published changelogs.
 
 **A benchmark is evidence on one axis, never the scope.** A page or contract serves every model and
 every task.

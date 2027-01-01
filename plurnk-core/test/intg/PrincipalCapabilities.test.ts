@@ -356,8 +356,8 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
         });
         assert.equal(res.status, 403, ep.url);
         assert.match(res.headers.get("www-authenticate") ?? "", /error="insufficient_scope"/u);
-        const problem = (await res.json()) as { code?: string };
-        assert.match(problem.code ?? "", /capability-scope-missing$/u, ep.url);
+        const problem = (await res.json()) as { type?: string };
+        assert.match(problem.type ?? "", /capability-scope-missing$/u, ep.url);
     }
 
     const acpClient = await openAcpWs(ctx.baseUrl, acpToken);
@@ -419,9 +419,9 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
         ["workspace.files.delete", { workspaceId: ctx.ws2, path: "readme.md" }],
     ] as const) {
         const res = await collabClient.request("_plurnk/action", { kind, params });
-        const err = res.error as { data?: { problem?: { status?: number; code?: string } } } | undefined;
+        const err = res.error as { data?: { problem?: { status?: number; type?: string } } } | undefined;
         assert.equal(err?.data?.problem?.status, 403, kind);
-        assert.equal(err?.data?.problem?.code, "acp/insufficient-scope", kind);
+        assert.equal(err?.data?.problem?.type, "https://problems.plurnk.xyz/acp/insufficient-scope", kind);
     }
 
     for (const forbiddenWs of [ctx.ws3, ctx.ws4, ctx.ws5, 9999]) {
@@ -429,9 +429,9 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
             kind: "workspace.files.read",
             params: { workspaceId: forbiddenWs, path: "x.md" },
         });
-        const err = acpRes.error as { data?: { problem?: { status?: number; code?: string } } } | undefined;
+        const err = acpRes.error as { data?: { problem?: { status?: number; type?: string } } } | undefined;
         assert.equal(err?.data?.problem?.status, 404, `ACP ${forbiddenWs}`);
-        assert.equal(err?.data?.problem?.code, "core/workspace-not-found", `ACP ${forbiddenWs}`);
+        assert.equal(err?.data?.problem?.type, "https://problems.plurnk.xyz/core/workspace-not-found", `ACP ${forbiddenWs}`);
 
         const httpRes = await fetch(`${ctx.baseUrl}/acp/${forbiddenWs}/files?path=x.md`, {
             headers: { authorization: `Bearer ${collabToken}` },
@@ -510,7 +510,7 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
     // 6. /notifications SSE filters to granted workspaces and carries ephemeral `actor: "collab"` without leaking `sub`.
     const fileEvents: WorkspaceFileChangedNotification[] = [];
     const unsub = ctx.daemon.subscribeToEvents((_ws, event, payload) => {
-        if (event === "workspace/file-changed") {
+        if (event === "xyz.plurnk.workspace.file-changed") {
             fileEvents.push(payload as WorkspaceFileChangedNotification);
         }
     });
@@ -537,7 +537,7 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
             sseText += decoder.decode(value, { stream: true });
         }
     };
-    await readUntil("event: notifications/snapshot");
+    await readUntil("event: xyz.plurnk.notifications.snapshot");
     assert.doesNotMatch(sseText, /ws3|secret|headless|outside/u);
     assert.match(sseText, /"sessions":\[\]/u);
 
@@ -687,8 +687,8 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
         },
     });
     assert.equal(escalatedRes.status, 403);
-    const escalatedProblem = (await escalatedRes.json()) as { code?: string };
-    assert.match(escalatedProblem.code ?? "", /capability-attenuation-exceeded$/u);
+    const escalatedProblem = (await escalatedRes.json()) as { type?: string };
+    assert.match(escalatedProblem.type ?? "", /capability-attenuation-exceeded$/u);
 });
 
 test("{§credential-authority} {§http-admission} {§acp-http-authorization} unauthenticated loopback enforces Plurnk-Assume-Scope and ?assume_scope= attenuation across ACP, HTTP files, /share, /quiescence, and /notifications", async (t) => {
@@ -776,7 +776,7 @@ test("{§credential-authority} {§http-admission} {§acp-http-authorization} una
     const reader = sseRes.body!.getReader();
     const decoder = new TextDecoder();
     let sseText = "";
-    while (!sseText.includes("event: notifications/snapshot")) {
+    while (!sseText.includes("event: xyz.plurnk.notifications.snapshot")) {
         const { done, value } = await reader.read();
         if (done) break;
         sseText += decoder.decode(value, { stream: true });

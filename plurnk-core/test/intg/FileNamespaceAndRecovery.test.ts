@@ -237,7 +237,7 @@ for (const form of ["absolute", "home", "literal"] as const) test(`{§fs-namespa
         await withDaemon(provider, async (db, daemon, addr) => {
             const client = await connect(addr);
             try {
-                const notifications = subscribeNotifications(client, "notice/event");
+                const notifications = subscribeNotifications(client, "xyz.plurnk.notice.event");
                 const created = await rpcCall(client, 1, "workspace.create", { name: "filesystem-paths", projectRoot: root });
                 const { id: workspaceId } = created.result as { id: number };
                 const loop = await runLoopToTerminal(client, 2, {

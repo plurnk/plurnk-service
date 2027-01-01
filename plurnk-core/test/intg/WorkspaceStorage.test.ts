@@ -135,7 +135,7 @@ test("{§share-packet-names}: restore preserves history, decisions and attachmen
         const unsubscribe = daemon.subscribeToEvents((eventWorkspaceId, method, params) => {
             if (
                 eventWorkspaceId === workspaceId
-                && method === "loop/terminated"
+                && method === "xyz.plurnk.loop.terminated"
                 && isRecord(params)
                 && typeof params.loopId === "number"
             ) {

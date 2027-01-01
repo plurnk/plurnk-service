@@ -266,7 +266,7 @@ test("{§storage-quota} StorageAccounting measures physical DB/WAL/state/files a
         });
         assert.equal(allStatus.breakdown.filesBytes, 64 * 1024 + 48 * 1024 + 16 * 1024);
 
-        // 5. Reclaim runs cleanly and returns validated result + emits storage/changed.
+        // 5. Reclaim runs cleanly and returns validated result + emits xyz.plurnk.storage.changed.
         const reclaimed = await accounting.reclaim();
         Validator.assertServiceStorageReclaimResult(reclaimed);
         assert.ok(emitted.length >= 1);
@@ -292,7 +292,7 @@ test("{§storage-quota} StorageAccounting measures physical DB/WAL/state/files a
     }
 });
 
-test("{§storage-quota} overlapping workspace roots preserve per-workspace filesBytes across cached scans while deduplicating daemon filesBytes, and workspace-only quota transitions emit storage/changed", async () => {
+test("{§storage-quota} overlapping workspace roots preserve per-workspace filesBytes across cached scans while deduplicating daemon filesBytes, and workspace-only quota transitions emit xyz.plurnk.storage.changed", async () => {
     const sandbox = await mkdtemp(join(tmpdir(), "plurnk-storage-overlap-"));
     const stateDir = join(sandbox, "state");
     const cacheDir = join(sandbox, "cache");
@@ -358,24 +358,24 @@ test("{§storage-quota} overlapping workspace roots preserve per-workspace files
         assert.equal(cached.workspaces.find((w) => w.id === parentRow.id)?.filesBytes, 96 * 1024);
         assert.equal(cached.workspaces.find((w) => w.id === childRow.id)?.filesBytes, 64 * 1024);
 
-        // Workspace-only quota transition (with unlimited daemon quota) emits storage/changed carrying workspaceId.
+        // Workspace-only quota transition (with unlimited daemon quota) emits xyz.plurnk.storage.changed carrying workspaceId.
         emitted.length = 0;
         const tightWsEnv = { ...baseEnv, PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES: String(48 * 1024) };
         const exceededWs = await accounting.status({ workspaceId: childRow.id, refresh: false, env: tightWsEnv });
         assert.equal(exceededWs.state, "unlimited");
         assert.equal(exceededWs.workspace?.state, "exceeded");
-        assert.equal(emitted.length, 1, "workspace-only quota transition emits storage/changed");
+        assert.equal(emitted.length, 1, "workspace-only quota transition emits xyz.plurnk.storage.changed");
         assert.equal(emitted[0]?.workspaceId, childRow.id);
 
         // packetStatus fast-paths unlimited quotas when no prior active quota is held, runs when a quota is active,
-        // and runs once to emit storage/changed when clearing an active quota back to unlimited.
+        // and runs once to emit xyz.plurnk.storage.changed when clearing an active quota back to unlimited.
         const activePacket = await accounting.packetStatus({ workspaceId: childRow.id, env: tightWsEnv });
         assert.equal(activePacket?.workspace?.state, "exceeded");
 
         emitted.length = 0;
         const clearedPacket = await accounting.packetStatus({ workspaceId: childRow.id, env: baseEnv });
         assert.equal(clearedPacket?.workspace?.state, "unlimited");
-        assert.equal(emitted.length, 1, "clearing active quota emits storage/changed transition to unlimited");
+        assert.equal(emitted.length, 1, "clearing active quota emits xyz.plurnk.storage.changed transition to unlimited");
 
         const fastUnlimited = await accounting.packetStatus({ workspaceId: childRow.id, env: baseEnv });
         assert.equal(fastUnlimited, null, "steady-state unlimited quota skips per-turn storage measurement");

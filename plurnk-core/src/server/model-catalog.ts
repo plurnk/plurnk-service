@@ -56,7 +56,7 @@ export const isolateTieredEndpointCredentials = (
         specs?.baseUrlKey,
         `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_BASE_URL`,
         `${providerPrefix}_BASE_URL`,
-        ...(provider === "openai" ? ["OPENAI_BASE_URL", "OPENAI_API_BASE"] : []),
+        ...(provider === "openai" ? ["OPENAI_BASE_URL"] : []),
         ...(provider === "ollama" ? ["OLLAMA_BASE_URL", "OLLAMA_HOST"] : []),
     ];
     const apiKeyEnvKey = `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_API_KEY_ENV`;

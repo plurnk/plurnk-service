@@ -269,7 +269,7 @@ const matrix = async (family: Family): Promise<void> => {
     const events: Array<{ method: string; params: unknown }> = [];
     let unsubscribe = daemon.subscribeToEvents((_w, method, params) => {
         events.push({ method, params });
-        if (method === "loop/proposal") proposals.push((params as { logEntryId: number }).logEntryId);
+        if (method === "xyz.plurnk.loop.proposal") proposals.push((params as { logEntryId: number }).logEntryId);
     });
     // An execution verb starts a stream: the dispatch reports `started`, the verb's
     // JSON outcome closes the family's results channel, and an accepted
@@ -292,7 +292,7 @@ const matrix = async (family: Family): Promise<void> => {
     const nextPacket = async (): Promise<string> => {
         const before = provider.requests.length;
         const started = await daemon.runLoop({ workspaceId, sessionId: model, prompt: `parity ${provider.requests.length}` });
-        await waitFor(() => events.filter((e) => e.method === "loop/terminated" && (e.params as { loopId?: number }).loopId === started.loopId), (t) => t.length > 0, { timeoutMs: 20_000 });
+        await waitFor(() => events.filter((e) => e.method === "xyz.plurnk.loop.terminated" && (e.params as { loopId?: number }).loopId === started.loopId), (t) => t.length > 0, { timeoutMs: 20_000 });
         const packet = provider.requests[before];
         assert.ok(packet !== undefined, `${family.family}: the loop produced no packet`);
         return packet;

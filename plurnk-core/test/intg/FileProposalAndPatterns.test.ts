@@ -63,8 +63,8 @@ test("{§capability-ctx} {§edit-result-receipt-projection} {§op-methods-op-dis
         await withDaemon(mock, async (db, _daemon, addr) => {
             const ws = await connect(addr);
             try {
-                const proposals = subscribeNotifications(ws, "loop/proposal");
-                const terminated = subscribeNotifications(ws, "loop/terminated");
+                const proposals = subscribeNotifications(ws, "xyz.plurnk.loop.proposal");
+                const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
                 await rpcCall(ws, 1, "workspace.create", {
                     name: `reviewed-batch-${crypto.randomUUID()}`,
                     projectRoot: root,

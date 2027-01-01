@@ -753,7 +753,7 @@ test("{§mcp-configuration} unsupported entries surface in operator configuratio
     daemon.registerModule(McpModule.init({ env }), "@plurnk/plurnk-mcp");
     t.after(async () => { await daemon.stop(); await db.close(); });
     const ended: number[] = [];
-    t.after(daemon.subscribeToEvents((_w, method, params) => { if (method === "loop/terminated") ended.push((params as { loopId: number }).loopId); }));
+    t.after(daemon.subscribeToEvents((_w, method, params) => { if (method === "xyz.plurnk.loop.terminated") ended.push((params as { loopId: number }).loopId); }));
     await daemon.start();
     const workspace = await daemon.createWorkspace({ name: "mcp-repair", projectRoot: project });
     const sessionId = await insertSession(db, workspace.workspaceId, null, "model", "model");

@@ -389,7 +389,7 @@ test("{§observability-boundary} specimen schedules deliver and shut down withou
         };
         const completed: Array<{ loopId: number; result: OperationResult }> = [];
         const unsubscribe = workspace.daemon.subscribeToEvents((workspaceId, method, params) => {
-            if (workspaceId === workspace.workspaceId && method === "loop/terminated") {
+            if (workspaceId === workspace.workspaceId && method === "xyz.plurnk.loop.terminated") {
                 completed.push(params as { loopId: number; result: OperationResult });
             }
         });
@@ -589,12 +589,12 @@ for (const order of ["the consumer set up first", "plurnk-auth set up first"] as
             resource: string;
             authorization_servers: string[];
             client_id?: string;
-            redirect_uri: string;
+            redirect_uri?: string;
         };
         assert.equal(metadata.resource, base);
         assert.deepEqual(metadata.authorization_servers, ["https://id.example.com"]);
-        assert.equal(metadata.client_id, "plurnk-web");
-        assert.equal(metadata.redirect_uri, `${base}/auth/callback`);
+        assert.equal(metadata.client_id, undefined);
+        assert.equal(metadata.redirect_uri, undefined);
     });
 }
 });

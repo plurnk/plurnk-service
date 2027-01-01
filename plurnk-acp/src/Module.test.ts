@@ -1054,7 +1054,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                         // and delivers uniformly to every connected peer
                         operatorUpdates.length = 0;
                         scoutUpdates.length = 0;
-                        h.port.emitEvent(1, "notice/event", {
+                        h.port.emitEvent(1, "xyz.plurnk.notice.event", {
                             sessionId: 1,
                             notice: {
                                 source: "engine:turn",
@@ -1063,7 +1063,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                                 message: "",
                             },
                         });
-                        h.port.emitEvent(1, "notice/event", {
+                        h.port.emitEvent(1, "xyz.plurnk.notice.event", {
                             sessionId: 1,
                             notice: {
                                 source: "exec:search",
@@ -1393,7 +1393,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 // Loop terminates 429: terminal state_update carries empty openMessages
                 h.port.inbox.length = 0;
                 h.port.openMessages.length = 0;
-                h.port.emitEvent(1, "loop/terminated", {
+                h.port.emitEvent(1, "xyz.plurnk.loop.terminated", {
                     sessionId: 1,
                     loopId: 1,
                     loopSeq: 1,
@@ -1425,7 +1425,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                     lifecycle: "parked",
                     body: "Still waiting",
                 });
-                h.port.emitEvent(1, "notice/event", {
+                h.port.emitEvent(1, "xyz.plurnk.notice.event", {
                     sessionId: 1,
                     loopId: 2,
                     notice: {
@@ -1730,7 +1730,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 // Concluding terminal removes it from background AFTER terminal_update
                 const beforeConclude = updates.length;
                 h.port.streams.splice(0, 1);
-                h.port.emitEvent(1, "stream/concluded", {
+                h.port.emitEvent(1, "xyz.plurnk.stream.concluded", {
                     entryId: 700,
                     sessionId: 1,
                     target: "exec:///sh/bg-daemon",

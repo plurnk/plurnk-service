@@ -34,7 +34,7 @@ const waitLoopTerminated = async (
 ): Promise<{ readonly loopId: number; readonly result: OperationResult }> => {
     const ended: Array<{ loopId: number; result: OperationResult }> = [];
     const off = daemon.subscribeToEvents((_ws, method, params) => {
-        if (method === "loop/terminated") {
+        if (method === "xyz.plurnk.loop.terminated") {
             ended.push(params as { loopId: number; result: OperationResult });
         }
     });

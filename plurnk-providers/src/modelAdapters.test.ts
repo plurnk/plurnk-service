@@ -1378,9 +1378,8 @@ test("{§model-fact-resolution} {§provider-configuration} custom providers bind
             ready: false,
             causes: [{ kind: "credential", alternatives: [["OPENAI_API_KEY_FILE"]] }],
         });
-        // OPENAI_API_BASE stays intact for v14.x compatibility (#1854).
         assert.equal(
-            resolveCompatibleEndpoint("openai", { OPENAI_API_BASE: "http://127.0.0.1:8001", OPENAI_API_KEY_FILE: keyFile }).url,
+            resolveCompatibleEndpoint("openai", { OPENAI_BASE_URL: "http://127.0.0.1:8001", OPENAI_API_KEY_FILE: keyFile }).url,
             "http://127.0.0.1:8001/v1/chat/completions",
         );
     } finally {

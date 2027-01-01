@@ -540,7 +540,7 @@ export const toRequestError = (err: unknown): RequestError => {
     if (err instanceof RequestError) return err;
     const problem = extractProblemFromError(err);
     if (problem !== null) {
-        const slug = typeof problem.code === "string" ? problem.code : problem.type;
+        const slug = problem.type;
         const code =
             problem.status === 404
                 ? -32002
@@ -1029,7 +1029,6 @@ export const throwAcpInsufficientScope = (
     throw toRequestError({
         problem: createInsufficientScopeRefusal({
             domain: "acp",
-            codePrefix: "acp",
             requiredScopes,
             ...(detail === undefined ? {} : { detail }),
         }).problem,

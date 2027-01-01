@@ -132,7 +132,6 @@ export {
     parseWwwAuthenticateResourceMetadata,
     resolveTokenExpiresAt,
     selectOAuthBearerToken,
-    withOAuthAccessTokenQuery,
     type AuthorizationServerMetadata,
     type BrowserOAuthClientOptions,
     type OAuthCallbackCompletionResult,

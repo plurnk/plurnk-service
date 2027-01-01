@@ -317,13 +317,13 @@ export class OpenWorkCoordinator {
         this.#seam = seam;
         this.#unsubscribe = seam.subscribeToEvents((workspaceId, method, params) => {
             this.#onEvent(workspaceId, method, params);
-        }, { events: ["loop/terminated", "notice/event"] });
+        }, { events: ["xyz.plurnk.loop.terminated", "xyz.plurnk.notice.event"] });
         this.#unsubscribeRuntimeStream =
             seam.subscribeToRuntimeStream?.((workspaceId, method, params) => {
                 if (method === "log/entry") {
                     this.#onEvent(workspaceId, "log/entry", params);
                 } else if (method === "runtime/telemetry") {
-                    this.#onEvent(workspaceId, "notice/event", params);
+                    this.#onEvent(workspaceId, "xyz.plurnk.notice.event", params);
                 }
             }) ?? null;
     }
@@ -592,7 +592,7 @@ export class OpenWorkCoordinator {
 
     #onEvent(workspaceId: number | null, method: string, params: unknown): void {
         if (workspaceId === null || !isRecord(params)) return;
-        if (method === "notice/event") {
+        if (method === "xyz.plurnk.notice.event") {
             const notice = params.notice;
             if (isRecord(notice) && notice.kind === "loop_status" && notice.status === 202) {
                 const loopId = typeof params.loopId === "number" ? params.loopId : undefined;
@@ -670,7 +670,7 @@ export class OpenWorkCoordinator {
             }
             return;
         }
-        if (method === "loop/terminated") {
+        if (method === "xyz.plurnk.loop.terminated") {
             const loopId = typeof params.loopId === "number" ? params.loopId : undefined;
             const sessionId = typeof params.sessionId === "number" ? params.sessionId : undefined;
             if (loopId === undefined) return;

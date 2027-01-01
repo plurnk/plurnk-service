@@ -3,7 +3,6 @@ import EntryReadable from "./_entry-readable.ts";
 import type { LineMarker, RangeExtent, ReadStatement, TextRegion } from "@plurnk/plurnk-contracts";
 import { entryCoordinateOf, missDetail, missExtensions, renderAddress } from "../sql/plurnk-uri.ts";
 import type { PlurnkSchemeContext, SchemeManifest } from "./scheme-types.ts";
-import ByteView, { type ByteSource } from "../content/byte-view.ts";
 import EntryManifest from "./_entry-manifest.ts";
 import { EDIT_NOOP_DETAIL, EditCollision, LineAnchors, MimetypeBinary, ReadProjector, editReceipt } from "../content/index.ts";
 import type { AnchoredReadResult } from "../content/read-projector.ts";
@@ -11,7 +10,7 @@ import type { EditBatchReceipt, LineAnchorPrecondition } from "../content/index.
 import Results, { type SchemeResultBase } from "../sql/results.ts";
 import { isSqliteTooBig } from "./file-materialization.ts";
 import ChannelSegments from "./ChannelSegments.ts";
-import { PathMimetype, Slicer, TEXT_PRIMITIVE_MIMETYPE, type MatchEvidence, type ResolvedEditStatement, type ScopeNormalization, type StoredEntryData } from "@plurnk/plurnk-schemes";
+import { PathMimetype, Slicer, TEXT_PRIMITIVE_MIMETYPE, type ByteSource, type MatchEvidence, type ResolvedEditStatement, type ScopeNormalization, type StoredEntryData } from "@plurnk/plurnk-schemes";
 import { contentHash } from "../sql/content-hash.ts";
 import DbProjectionCaps from "./caps/DbProjectionCaps.ts";
 import NativeContent from "./NativeContent.ts";
@@ -545,12 +544,10 @@ export default class EntryOps {
         const selectedMeta = Object.hasOwn(storedMeta.channels, selectedChannel)
             ? storedMeta.channels[selectedChannel]
             : undefined;
-        const isBytesView = selectedChannel === ByteView.CHANNEL && !Object.hasOwn(manifest.channels, selectedChannel);
 
         // {§stream} Fast windowed read over segmented streams without full-stream concatenation.
         if (
-            !isBytesView
-            && selectedMeta !== undefined
+            selectedMeta !== undefined
             && selectedMeta.segmented === 1
             && !publishesLineAnchors
             && statement.matcher === null
@@ -748,8 +745,8 @@ export default class EntryOps {
         }
 
         // {§binary-parity} — a DB entry keeps binary bytes base64 in its default channel content; when
-        // the scheme supplied no byte source, recover one from that content so the byte view and #bytes
-        // read exactly as a File member's do. A text channel is left as text.
+        // the scheme supplied no byte source, recover one from that content for binary summaries and
+        // native media attachments. A text channel is left as text.
         const effectiveBytes = bytes ?? await EntryCrud.storedByteSource(representation, manifest.defaultChannel, ctx.mimetypes);
         return ReadProjector.project({
             statement,

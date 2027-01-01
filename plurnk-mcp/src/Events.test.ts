@@ -377,7 +377,7 @@ test("{§mcp-events} {§mcp-http-server}: capability negotiation, capability-sco
             sequence: 2,
         },
     });
-    h.emitDaemonEvent(1, "loop/started", { sessionId: 10, sessionName: "main", loopId: 7 });
+    h.emitDaemonEvent(1, "xyz.plurnk.loop.started", { sessionId: 10, sessionName: "main", loopId: 7 });
 
     const page1 = await fullConn.pollEvents(
         { name: "workspace.file.changed", cursor: bootstrap.cursor, maxEvents: 1 },
@@ -414,7 +414,7 @@ test("{§mcp-events} {§mcp-http-server}: capability negotiation, capability-sco
     );
 });
 
-test("{§mcp-events} {§mcp-http-server}: events/stream push delivery, heartbeat cursor advancement, clean abort, and workspace/deleted termination", async (t) => {
+test("{§mcp-events} {§mcp-http-server}: events/stream push delivery, heartbeat cursor advancement, clean abort, and xyz.plurnk.workspace.deleted termination", async (t) => {
     const h = await createEventsHarness(t, {
         env: {
             PLURNK_MCP_EVENTS_HEARTBEAT_MS: "150",
@@ -463,15 +463,15 @@ test("{§mcp-events} {§mcp-http-server}: events/stream push delivery, heartbeat
     );
 
     await activeReady.promise;
-    h.emitDaemonEvent(1, "loop/started", { sessionId: 10, sessionName: "main", loopId: 42 });
+    h.emitDaemonEvent(1, "xyz.plurnk.loop.started", { sessionId: 10, sessionName: "main", loopId: 42 });
     await eventAndHbReady.promise;
     assert.equal(activeCount, 1);
     assert.equal(received[0]?.data.status, "running");
     assert.equal(received[0]?.data.loopId, 42);
     assert.ok(heartbeatCount >= 1);
 
-    // Server-initiated termination on workspace/deleted emits notifications/events/terminated
-    h.emitDaemonEvent(1, "workspace/deleted", { id: 1 });
+    // Server-initiated termination on xyz.plurnk.workspace.deleted emits notifications/events/terminated
+    h.emitDaemonEvent(1, "xyz.plurnk.workspace.deleted", { id: 1 });
     await streamTask;
     assert.equal(terminatedCode, MCP_ERROR_NOT_FOUND);
 });
@@ -844,7 +844,7 @@ test("{§mcp-events} {§mcp-open-work}: McpResources projects /events catalog an
     );
     assert.equal(streamRes.status, 200);
     await new Promise((r) => setTimeout(r, 120));
-    h.emitDaemonEvent(1, "loop/started", { sessionId: 10, sessionName: "main", loopId: 99 });
+    h.emitDaemonEvent(1, "xyz.plurnk.loop.started", { sessionId: 10, sessionName: "main", loopId: 99 });
     for (let i = 0; i < 30 && appended.length === 0; i += 1) {
         await new Promise((r) => setTimeout(r, 25));
     }
@@ -876,7 +876,7 @@ test("{§mcp-events} {§mcp-http-server}: bidirectional interop with official @m
         });
         const iter = sub[Symbol.asyncIterator]();
         const nextEvent = iter.next();
-        h.emitDaemonEvent(1, "loop/started", { sessionId: 10, sessionName: "main", loopId: 77 });
+        h.emitDaemonEvent(1, "xyz.plurnk.loop.started", { sessionId: 10, sessionName: "main", loopId: 77 });
         const received = await nextEvent;
         assert.equal(received.done, false);
         assert.equal(received.value.name, "session.status.changed");

@@ -493,7 +493,7 @@ test("{§packet} a notice broadcasts structured and drains as its terse model-fa
         });
 
         const provider = noticeProvider(1);                   // turn 1: output_unaccounted NOTICE pushed + broadcast live
-        // NOTE: errors are log items (no notice/event); the broadcast surface is for engine NOTICES.
+        // NOTE: errors are log items (no xyz.plurnk.notice.event); the broadcast surface is for engine NOTICES.
         await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
 
         // Client side: the notice broadcast live, scoped to the loop's workspace,

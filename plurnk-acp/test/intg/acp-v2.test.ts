@@ -228,7 +228,7 @@ test("{§acp-first-party-client-conformance}: stock @agentclientprotocol/sdk v2 
             });
             assert.equal(retitledWhileOpen.title, "ACP v2 Session Title");
 
-            h.port.emitEvent(1, "notice/event", {
+            h.port.emitEvent(1, "xyz.plurnk.notice.event", {
                 sessionId: 1,
                 loopId: 1,
                 notice: {

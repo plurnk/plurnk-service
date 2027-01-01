@@ -485,7 +485,6 @@ export const handleScimUsersRoute = async (args: ScimUsersRouteArgs): Promise<vo
     const rejectScope = (requiredScopes: readonly string[]): void => {
         const refusal = createInsufficientScopeRefusal({
             domain: "acp:http",
-            codePrefix: "acp/http",
             resourceOrigin: authResourceOrigin,
             requiredScopes,
         });
@@ -565,7 +564,7 @@ export const handleScimUsersRoute = async (args: ScimUsersRouteArgs): Promise<vo
                             "actor-conflict",
                             409,
                             `Actor 'acp://${inferredId}' already exists in this workspace.`,
-                            { code: "acp/actor-conflict", scimType: "uniqueness", retryable: false },
+                            { scimType: "uniqueness", retryable: false },
                         ),
                     );
                     return;
@@ -720,7 +719,7 @@ export const handleScimUsersRoute = async (args: ScimUsersRouteArgs): Promise<vo
 
     if (!isCollection) {
         for (const key of url.searchParams.keys()) {
-            if (key !== "access_token" && key !== "assume_scope") {
+            if (key !== "assume_scope") {
                 writeHttpProblem(
                     res,
                     httpProblem("scim-query-invalid", 400, `Unsupported query parameter '${key}'.`, {
@@ -766,7 +765,6 @@ export const handleScimUsersRoute = async (args: ScimUsersRouteArgs): Promise<vo
             key !== "startIndex" &&
             key !== "count" &&
             key !== "includeInactive" &&
-            key !== "access_token" &&
             key !== "assume_scope"
         ) {
             writeHttpProblem(

@@ -194,7 +194,6 @@ export const buildCorsHeaders = (
 export interface ScopedRouteOptions {
     readonly mount: string;
     readonly domain: string;
-    readonly codePrefix?: string;
     readonly notFoundDetail?: string;
     readonly malformedEncodingDetail?: string;
     readonly emptySegmentDetail?: string;
@@ -217,7 +216,6 @@ export const parseScopedRoute = (
         : options.mount;
     const problem = (slug: string, status: number, detail: string, extra: Readonly<Record<string, unknown>> = {}): ProblemDetails =>
         Problems.create(options.domain, slug, status, detail, {
-            ...(options.codePrefix === undefined ? {} : { code: `${options.codePrefix}/${slug}` }),
             path: pathname,
             stage: "routing",
             retryable: false,
@@ -273,7 +271,6 @@ export interface BrowserOriginOptions {
     readonly allowOrigin: string;
     readonly listener: { readonly host: string; readonly port: number };
     readonly domain?: string;
-    readonly codePrefix?: string;
 }
 
 export type BrowserOriginAdmission =
@@ -291,11 +288,9 @@ export const admitBrowserOrigin = (
     options: BrowserOriginOptions,
 ): BrowserOriginAdmission => {
     const domain = options.domain ?? "daemon:http";
-    const codePrefix = options.codePrefix;
     const reject = (slug: string, detail: string): BrowserOriginAdmission => ({
         ok: false,
         problem: Problems.create(domain, slug, 403, detail, {
-            ...(codePrefix === undefined ? {} : { code: `${codePrefix}/${slug}` }),
             stage: "authorization",
             retryable: false,
         }),
@@ -357,9 +352,9 @@ export const admitBrowserOrigin = (
 };
 
 export interface BearerAdmissionOptions {
-    readonly allowQueryToken?: boolean;
+    readonly allowWebSocketBearer?: boolean;
+    readonly allowQueryAssumeScope?: boolean;
     readonly domain?: string;
-    readonly codePrefix?: string;
     readonly scopesSupported?: readonly string[];
     readonly requiredScopes?: readonly string[];
 }
@@ -383,7 +378,6 @@ export type BearerAdmission =
 
 export interface InsufficientScopeOptions {
     readonly domain?: string;
-    readonly codePrefix?: string;
     readonly slug?: string;
     readonly requiredScopes: readonly string[];
     readonly detail?: string;
@@ -423,7 +417,6 @@ export const createInsufficientScopeRefusal = (
     options: InsufficientScopeOptions,
 ): InsufficientScopeRefusal => {
     const domain = options.domain ?? "daemon:http";
-    const codePrefix = options.codePrefix;
     const slug = options.slug ?? "insufficient-scope";
     const scopeList = options.requiredScopes.map((s) => s.trim()).filter((s) => s.length > 0);
     const scopeText = scopeList.join(" ");
@@ -450,7 +443,6 @@ export const createInsufficientScopeRefusal = (
         ok: false,
         challenge,
         problem: Problems.create(domain, slug, 403, detail, {
-            ...(codePrefix === undefined ? {} : { code: `${codePrefix}/${slug}` }),
             stage: "authorization",
             ...(scopeText.length > 0 ? { requiredScopes: scopeList } : {}),
             recovery,
@@ -473,13 +465,13 @@ const extractWsProtocolBearer = (rawProtocol: string | readonly string[] | undef
 
 const extractRequestedAssumeScope = (
     req: RequestHeaders & { readonly url?: string | undefined },
-    allowQueryToken: boolean,
+    allowQueryAssumeScope: boolean,
 ): string | null => {
     const headerVal = findHeaderIgnoreCase(req.headers, HEADER_ASSUME_SCOPE);
     if (headerVal !== undefined) {
         return headerVal.trim();
     }
-    if (allowQueryToken && typeof req.url === "string" && req.url.length > 0) {
+    if (allowQueryAssumeScope && typeof req.url === "string" && req.url.length > 0) {
         try {
             const url = new URL(req.url, "http://listener");
             const values = url.searchParams.getAll(QUERY_ASSUME_SCOPE);
@@ -497,7 +489,6 @@ const applyAssumeScopeAttenuation = (args: {
     readonly verifiedCapabilities: PrincipalCapabilities;
     readonly rawAssumeScope: string;
     readonly domain: string;
-    readonly codePrefix: string | undefined;
     readonly resourceOrigin: string | undefined;
     readonly fallbackRequiredScopes: readonly string[];
 }):
@@ -521,7 +512,6 @@ const applyAssumeScopeAttenuation = (args: {
             const suffix = safeMalformed.length > 0 ? `: ${safeMalformed.join(", ")}` : "";
             return createInsufficientScopeRefusal({
                 domain: args.domain,
-                codePrefix: args.codePrefix,
                 slug: "capability-scope-malformed",
                 resourceOrigin: args.resourceOrigin,
                 requiredScopes: args.fallbackRequiredScopes,
@@ -538,7 +528,6 @@ const applyAssumeScopeAttenuation = (args: {
             .filter((s) => s.length > 0);
         return createInsufficientScopeRefusal({
             domain: args.domain,
-            codePrefix: args.codePrefix,
             slug: "capability-attenuation-exceeded",
             resourceOrigin: args.resourceOrigin,
             requiredScopes: safeExceeded.length > 0 ? safeExceeded : args.fallbackRequiredScopes,
@@ -555,9 +544,9 @@ const applyAssumeScopeAttenuation = (args: {
 
 /**
  * {§credential-authority} {§http-host} {§http-admission} Verifies an HTTP/WebSocket request against the daemon's
- * `CredentialAuthority` using `Authorization: Bearer <token>` (or `Sec-WebSocket-Protocol: bearer.<token>` /
- * `?access_token=<token>` when `allowQueryToken` is set) and applies optional monotonic request capability
- * attenuation (`Plurnk-Assume-Scope` or `?assume_scope=` when `allowQueryToken` is set), returning the admitted
+ * `CredentialAuthority` using `Authorization: Bearer <token>` (or `Sec-WebSocket-Protocol: bearer.<token>`
+ * when `allowWebSocketBearer` is set) and applies optional monotonic request capability attenuation
+ * (`Plurnk-Assume-Scope`, or `?assume_scope=` when `allowQueryAssumeScope` is set), returning the admitted
  * principal `subject` and effective `scopes`, or an RFC 9457 Problem and RFC 6750 / RFC 9728 `WWW-Authenticate` challenge.
  */
 export const admitBearerRequest = async (
@@ -566,8 +555,7 @@ export const admitBearerRequest = async (
     options: BearerAdmissionOptions = {},
 ): Promise<BearerAdmission> => {
     const domain = options.domain ?? "daemon:http";
-    const codePrefix = options.codePrefix;
-    const rawAssumeScope = extractRequestedAssumeScope(req, options.allowQueryToken === true);
+    const rawAssumeScope = extractRequestedAssumeScope(req, options.allowQueryAssumeScope === true);
     const face = credentials.face();
     const rawResourceOrigin = face?.issuer(req);
     if (face === null || rawResourceOrigin === undefined) {
@@ -578,7 +566,6 @@ export const admitBearerRequest = async (
         if (!unconfiguredVerified.ok) {
             return createInsufficientScopeRefusal({
                 domain,
-                codePrefix,
                 requiredScopes: unconfiguredVerified.requiredScopes,
             });
         }
@@ -586,7 +573,6 @@ export const admitBearerRequest = async (
             verifiedCapabilities: unconfiguredVerified.capabilities,
             rawAssumeScope,
             domain,
-            codePrefix,
             resourceOrigin: undefined,
             fallbackRequiredScopes: ["acp", "files:read", "files:write"],
         });
@@ -597,7 +583,6 @@ export const admitBearerRequest = async (
             if (!satisfiesAnyCapabilityScope(attenuated.capabilities, options.requiredScopes)) {
                 return createInsufficientScopeRefusal({
                     domain,
-                    codePrefix,
                     requiredScopes: options.requiredScopes,
                 });
             }
@@ -613,7 +598,6 @@ export const admitBearerRequest = async (
 
     const problem = (slug: string, status: number, detail: string, fields: Readonly<Record<string, unknown>>): ProblemDetails =>
         Problems.create(domain, slug, status, detail, {
-            ...(codePrefix === undefined ? {} : { code: `${codePrefix}/${slug}` }),
             ...fields,
         });
 
@@ -624,13 +608,8 @@ export const admitBearerRequest = async (
         const match = /^Bearer(?:\s+(.*))?$/iu.exec(header);
         if (match !== null) token = (match[1] ?? "").trim();
     }
-    if (token === null && options.allowQueryToken === true) {
+    if (token === null && options.allowWebSocketBearer === true) {
         token = extractWsProtocolBearer(req.headers["sec-websocket-protocol"]);
-        if (token === null) {
-            const url = new URL(req.url ?? "/", "http://listener");
-            const queryToken = url.searchParams.get("access_token");
-            if (queryToken !== null) token = queryToken.trim();
-        }
     }
     if (token === null) {
         return {
@@ -669,7 +648,6 @@ export const admitBearerRequest = async (
             const suffix = safeMalformed.length > 0 ? `: ${safeMalformed.join(", ")}` : "";
             return createInsufficientScopeRefusal({
                 domain,
-                codePrefix,
                 slug: "capability-scope-malformed",
                 resourceOrigin,
                 requiredScopes: evaluated.requiredScopes,
@@ -679,7 +657,6 @@ export const admitBearerRequest = async (
         }
         return createInsufficientScopeRefusal({
             domain,
-            codePrefix,
             slug: "capability-scope-missing",
             resourceOrigin,
             requiredScopes: evaluated.requiredScopes,
@@ -697,7 +674,6 @@ export const admitBearerRequest = async (
             verifiedCapabilities: evaluated.capabilities,
             rawAssumeScope,
             domain,
-            codePrefix,
             resourceOrigin,
             fallbackRequiredScopes: ["acp", "files:read", "files:write"],
         });
@@ -715,7 +691,6 @@ export const admitBearerRequest = async (
         if (!satisfiesAnyCapabilityScope(effectiveCapabilities, options.requiredScopes)) {
             return createInsufficientScopeRefusal({
                 domain,
-                codePrefix,
                 resourceOrigin,
                 requiredScopes: options.requiredScopes,
             });

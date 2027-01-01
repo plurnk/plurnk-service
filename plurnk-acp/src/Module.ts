@@ -251,7 +251,13 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         this.#seam = seam;
         this.#wss = new WebSocketServer({
             noServer: true,
-            handleProtocols: (protocols) => (protocols.has("acp") ? "acp" : protocols.values().next().value ?? false),
+            handleProtocols: (protocols) => {
+                if (protocols.has("acp")) return "acp";
+                for (const proto of protocols) {
+                    if (!proto.toLowerCase().startsWith("bearer.")) return proto;
+                }
+                return protocols.values().next().value ?? false;
+            },
         });
         this.#acpServer = new AcpServer({
             createAgent: () => {
@@ -527,7 +533,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                         isNumeric
                             ? `Workspace ${Number(decoded)} does not exist.`
                             : `Workspace ${JSON.stringify(decoded)} does not exist.`,
-                        { code: "core/workspace-not-found" },
+                        {},
                     );
                 writeHttpProblem(res, problem);
                 return { ok: false };
@@ -537,7 +543,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         if (!evaluated.ok) {
             const refusal = createInsufficientScopeRefusal({
                 domain: "acp:http",
-                codePrefix: "acp/http",
                 resourceOrigin: this.#authResourceOrigin(req),
                 requiredScopes: evaluated.requiredScopes,
             });
@@ -577,7 +582,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     isNumeric
                         ? `Workspace ${Number(decoded)} does not exist.`
                         : `Workspace ${JSON.stringify(decoded)} does not exist.`,
-                    { code: "core/workspace-not-found" },
+                    {},
                 ),
             );
             return { ok: false };
@@ -803,7 +808,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                   key === "channel" ||
                   key === "session" ||
                   key === "download" ||
-                  key === "access_token" ||
                   key === "assume_scope"
                 : key === "target" || key === "channel" || key === "session";
             if (!allowed) {
@@ -886,7 +890,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         const rejectInsufficientScope = (requiredScopes: readonly string[]): void => {
             const refusal = createInsufficientScopeRefusal({
                 domain: "acp:http",
-                codePrefix: "acp/http",
                 resourceOrigin,
                 requiredScopes: [...requiredScopes],
             });
@@ -1408,7 +1411,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             if (!evaluated.ok || !hasWorkspaceParticipantAccess(evaluated.capabilities, wsTarget)) {
                 const refusal = createInsufficientScopeRefusal({
                     domain: "acp:http",
-                    codePrefix: "acp/http",
                     resourceOrigin: this.#authResourceOrigin(req),
                     requiredScopes: [
                         `acp:${targetWorkspaceId}`,
@@ -1432,7 +1434,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 ) {
                     const refusal = createInsufficientScopeRefusal({
                         domain: "acp:http",
-                        codePrefix: "acp/http",
                         resourceOrigin: this.#authResourceOrigin(req),
                         requiredScopes: [`acp:${targetWorkspaceId}`],
                     });
@@ -1551,11 +1552,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         const filesMatch = /^\/acp\/([1-9]\d*)\/files$/.exec(url.pathname);
         const isFileDownload = filesMatch !== null && (req.method === "GET" || req.method === "HEAD");
         const isFileUpload = filesMatch !== null && req.method === "PUT";
-        const admission = await admitRequest(
-            this.#seam.credentials,
-            req,
-            isEntryRead || isFileDownload || isEntriesRead || isScimRead,
-        );
+        const admission = await admitRequest(this.#seam.credentials, req, {
+            allowQueryAssumeScope: isEntryRead || isFileDownload || isEntriesRead || isScimRead,
+        });
         if (!admission.ok) {
             if (admission.challenge.length > 0) {
                 res.setHeader("www-authenticate", admission.challenge);
@@ -1639,7 +1638,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                         key !== "channel" &&
                         key !== "offset" &&
                         key !== "download" &&
-                        key !== "access_token" &&
                         key !== "assume_scope"
                     ) {
                         validEntryQuery = false;
@@ -1715,7 +1713,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                             "workspace-not-found",
                             404,
                             `Workspace ${workspaceId} does not exist.`,
-                            { code: "core/workspace-not-found" },
+                            {},
                         ),
                     );
                     return;
@@ -1743,14 +1741,13 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                                 "workspace-not-found",
                                 404,
                                 `Workspace ${workspaceId} does not exist.`,
-                                { code: "core/workspace-not-found" },
+                                {},
                             ),
                         );
                         return;
                     }
                     const refusal = createInsufficientScopeRefusal({
                         domain: "acp:http",
-                        codePrefix: "acp/http",
                         resourceOrigin: this.#authResourceOrigin(req),
                         requiredScopes: [requiredFileScope],
                     });
@@ -1832,7 +1829,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                             "workspace-not-found",
                             404,
                             `Workspace ${JSON.stringify(rawWs)} does not exist.`,
-                            { code: "core/workspace-not-found" },
+                            {},
                         ),
                     );
                     return;
@@ -2024,7 +2021,10 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             writeSocketProblem(socket, browserOrigin.problem);
             return;
         }
-        const admission = await admitRequest(this.#seam.credentials, req, true);
+        const admission = await admitRequest(this.#seam.credentials, req, {
+            allowWebSocketBearer: true,
+            allowQueryAssumeScope: true,
+        });
         if (!admission.ok) {
             writeSocketProblem(
                 socket,
@@ -2170,7 +2170,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             return;
         }
         for (const key of url.searchParams.keys()) {
-            if (key !== "path" && key !== "access_token" && key !== "assume_scope") {
+            if (key !== "path" && key !== "assume_scope") {
                 writeSocketProblem(
                     socket,
                     httpProblem("files-query-invalid", 400, `Unsupported query parameter '${key}'.`, {
@@ -2210,7 +2210,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                         "workspace-not-found",
                         404,
                         `Workspace ${workspaceId} does not exist.`,
-                        { code: "core/workspace-not-found" },
+                        {},
                     ),
                 );
                 return;
@@ -2225,7 +2225,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredScope, granted)) {
                 const refusal = createInsufficientScopeRefusal({
                     domain: "acp:http",
-                    codePrefix: "acp/http",
                     resourceOrigin: this.#authResourceOrigin(req),
                     requiredScopes: [requiredScope],
                 });
@@ -2297,7 +2296,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 const reqScope = typeof problem.requiredScope === "string" ? problem.requiredScope : `acp:${workspaceId}`;
                 const refusal = createInsufficientScopeRefusal({
                     domain: "acp:http",
-                    codePrefix: "acp/http",
                     resourceOrigin: this.#authResourceOrigin(req),
                     requiredScopes: [reqScope],
                     detail: problem.detail,

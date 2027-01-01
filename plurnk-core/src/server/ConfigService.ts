@@ -45,7 +45,6 @@ const isProviderEndpointUrlKey = (key: string): boolean =>
     key.startsWith("PLURNK_BASEURL_")
     || (key.startsWith("PLURNK_PROVIDERS_PROVIDER_") && key.endsWith("_BASE_URL"))
     || key === "OPENAI_BASE_URL"
-    || key === "OPENAI_API_BASE"
     || key === "OLLAMA_BASE_URL"
     || key === "OLLAMA_HOST"
     || (!key.startsWith("PLURNK_") && key.endsWith("_BASE_URL"));

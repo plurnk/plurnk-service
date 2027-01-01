@@ -322,8 +322,10 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
             assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /if-none-match/i);
             assert.match(preflight.headers.get("access-control-expose-headers") ?? "", /x-plurnk-revision/i);
 
-            // 2. GET accepts ?access_token= under OIDC (for browser <a download> links) and sets safe headers.
-            const mdRes = await fetch(fileUrl("docs/readme.md", "&access_token=valid-token"));
+            // 2. GET with Authorization Bearer under OIDC sets safe headers.
+            const mdRes = await fetch(fileUrl("docs/readme.md"), {
+                headers: { authorization: "Bearer valid-token" },
+            });
             assert.equal(mdRes.status, 200);
             assert.equal(mdRes.headers.get("etag"), '"hash-md"');
             assert.equal(mdRes.headers.get("x-plurnk-revision"), "1:6:1");
@@ -360,13 +362,6 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                 assert.equal(res.headers.get("content-security-policy"), "sandbox", activePath);
                 await res.arrayBuffer();
             }
-
-            // 3. PUT refuses ?access_token= under OIDC (401) — Bearer header required for mutations.
-            const queryPut = await fetch(fileUrl("new.bin", "&access_token=valid-token"), {
-                method: "PUT",
-                body: "nope",
-            });
-            assert.equal(queryPut.status, 401);
 
             // PUT create with If-None-Match: * returns 201 + ETag; duplicate returns 412.
             const createdPut = await fetch(fileUrl("uploads/sample.bin"), {
@@ -567,7 +562,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     (err: unknown) => {
                         const problem = Problems.fromError(err);
                         assert.equal(problem?.status, 403);
-                        assert.equal(problem?.code, "acp/insufficient-scope");
+                        assert.equal(problem?.type, "https://problems.plurnk.xyz/acp/insufficient-scope");
                         return true;
                     },
                 );
@@ -581,7 +576,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     (err: unknown) => {
                         const problem = Problems.fromError(err);
                         assert.equal(problem?.status, 404);
-                        assert.equal(problem?.code, "core/workspace-not-found");
+                        assert.equal(problem?.type, "https://problems.plurnk.xyz/core/workspace-not-found");
                         return true;
                     },
                 );

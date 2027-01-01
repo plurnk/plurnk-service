@@ -344,7 +344,7 @@ for (const caller of ["action", "operation"] as const) {
         } else {
             const authNotices: Array<{ kind?: string; message?: string }> = [];
             const unsubscribe = daemon.subscribeToEvents((eventWorkspaceId, method, params) => {
-                if (eventWorkspaceId !== workspaceId || method !== "notice/event") return;
+                if (eventWorkspaceId !== workspaceId || method !== "xyz.plurnk.notice.event") return;
                 const notice = (params as { notice?: { kind?: string; message?: string } }).notice;
                 if (notice?.kind === "authorization_required") authNotices.push(notice);
             });
@@ -1212,7 +1212,7 @@ test("{§functionality-model-projection} authorization-required settles model mu
         const workspaceId = (created.result as { id: number }).id;
         const notices: Array<{ kind?: string; message?: string }> = [];
         const unsubscribe = daemon.subscribeToEvents((eventWorkspaceId, method, params) => {
-            if (eventWorkspaceId !== workspaceId || method !== "notice/event") return;
+            if (eventWorkspaceId !== workspaceId || method !== "xyz.plurnk.notice.event") return;
             const notice = (params as { notice?: { kind?: string; message?: string } }).notice;
             if (notice?.kind === "authorization_required") notices.push(notice);
         });
@@ -1269,7 +1269,7 @@ test("{§functionality-model-projection} {§operation-results} out-of-band autho
         const workspaceId = (created.result as { id: number }).id;
         let completedSignIn: Promise<unknown> | undefined;
         const unsubscribe = daemon.subscribeToEvents((eventWorkspaceId, method, params) => {
-            if (eventWorkspaceId !== workspaceId || method !== "loop/parked" || completedSignIn !== undefined) return;
+            if (eventWorkspaceId !== workspaceId || method !== "xyz.plurnk.loop.parked" || completedSignIn !== undefined) return;
             if ((params as { status?: number }).status !== 202) return;
             completedSignIn = daemon.invokeModuleAction(
                 "workspace.fx.replace",
@@ -1304,7 +1304,7 @@ test("{§functionality-model-projection} {§proposal-disposition} management ver
     const verbResult = () => awaitExecOutcome(db, { workspaceId, scheme: "plurnk" });
     const proposals: Array<{ logEntryId: number; disposition: unknown }> = [];
     const unsubscribe = daemon.subscribeToEvents((_workspaceId, method, params) => {
-        if (method === "loop/proposal") proposals.push(params as { logEntryId: number; disposition: unknown });
+        if (method === "xyz.plurnk.loop.proposal") proposals.push(params as { logEntryId: number; disposition: unknown });
     });
     // A host verb proposes, and under server review the person's operation settles at once: nobody resolves it.
     const proposed = async (program: string) => {

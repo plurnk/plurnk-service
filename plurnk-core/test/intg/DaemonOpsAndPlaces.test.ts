@@ -238,7 +238,7 @@ test("{§operation-results}: claim, park and wake each broadcast the loop's stat
             const sessionId = await namedModelSession(daemon, workspaceId, "main");
             await holdChild(db, workspaceId, sessionId);
             const captured = subscribeNotifications(ws, "runtime/telemetry");
-            const terminals = subscribeNotifications(ws, "loop/terminated");
+            const terminals = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             const lifecycle = (): LoopStatusNotice[] => (captured() as LoopStatusNotice[])
                 .filter(({ notice }) => notice.source === "engine:lifecycle" && notice.kind === "loop_status");
             try {
@@ -296,7 +296,7 @@ test("{§notifications} notifyNotice broadcasts to clients attached to the loop'
         try {
             const workspaceResp = await rpcCall(ws, 1, "workspace.create", { name: "notices-test" });
             const workspaceId = (workspaceResp.result as { id: number }).id;
-            const captured = subscribeNotifications(ws, "notice/event");
+            const captured = subscribeNotifications(ws, "xyz.plurnk.notice.event");
 
             daemon.notifyNotice(workspaceId, {
                 sessionId: 7,
@@ -322,7 +322,7 @@ test("{§notifications} notifyNotice broadcasts to clients attached to the loop'
     });
 });
 
-test("{§operation-results} notice/event is workspace-scoped — other workspaces don't see it", async () => {
+test("{§operation-results} xyz.plurnk.notice.event is workspace-scoped — other workspaces don't see it", async () => {
     await withDaemon(null, async (_db, daemon, addr) => {
         const wsA = await connect(addr);
         const wsB = await connect(addr);
@@ -332,8 +332,8 @@ test("{§operation-results} notice/event is workspace-scoped — other workspace
             const workspaceA = (aResp.result as { id: number }).id;
             const workspaceB = (bResp.result as { id: number }).id;
 
-            const aEvents = subscribeNotifications(wsA, "notice/event");
-            const bEvents = subscribeNotifications(wsB, "notice/event");
+            const aEvents = subscribeNotifications(wsA, "xyz.plurnk.notice.event");
+            const bEvents = subscribeNotifications(wsB, "xyz.plurnk.notice.event");
             const aTelemetry = subscribeNotifications(wsA, "runtime/telemetry");
             const bTelemetry = subscribeNotifications(wsB, "runtime/telemetry");
 
@@ -530,7 +530,7 @@ const observe = (daemon: Daemon) => {
     const packets: Array<{ loopId: number; gauge: ApplicationGauge }> = [];
     const terminals = new Map<number, ApplicationGauge>();
     const offEvents = daemon.subscribeToEvents((_workspaceId: number | null, method: string, params: unknown) => {
-        if (method !== "loop/terminated") return;
+        if (method !== "xyz.plurnk.loop.terminated") return;
         const { loopId, usage: { curationWeight, curationBudget, contextTokens, contextCapacity } } = params as {
             loopId: number; usage: ApplicationGauge;
         };
@@ -893,7 +893,7 @@ test("{§methods-workspace-create} {§notifications} {§execution-output-identit
         await withDaemon(null, async (_db, daemon) => {
             const events: Array<[number | null, string, unknown]> = [];
             const unsubscribe = daemon.subscribeToEvents((workspaceId, method, params) => {
-                if (method === "workspace/archived" || method === "session/archived") events.push([workspaceId, method, params]);
+                if (method === "xyz.plurnk.workspace.archived" || method === "xyz.plurnk.session.archived") events.push([workspaceId, method, params]);
             });
             const created = await daemon.createWorkspace({ projectRoot: folder });
             const archived = await daemon.setWorkspaceArchived({ workspaceId: created.workspaceId, archived: true });
@@ -918,11 +918,11 @@ test("{§methods-workspace-create} {§notifications} {§execution-output-identit
             await daemon.setSessionArchived({ workspaceId: created.workspaceId, sessionId: session.sessionId, archived: false });
             unsubscribe();
             assert.deepEqual(events, [
-                [created.workspaceId, "workspace/archived", archived],
-                [created.workspaceId, "workspace/archived", { id: created.workspaceId, archivedAt: null }],
-                [named.workspaceId, "workspace/archived", namedArchived],
-                [created.workspaceId, "session/archived", sessionArchived],
-                [created.workspaceId, "session/archived", { id: session.sessionId, archivedAt: null, sessionIds: [session.sessionId] }],
+                [created.workspaceId, "xyz.plurnk.workspace.archived", archived],
+                [created.workspaceId, "xyz.plurnk.workspace.archived", { id: created.workspaceId, archivedAt: null }],
+                [named.workspaceId, "xyz.plurnk.workspace.archived", namedArchived],
+                [created.workspaceId, "xyz.plurnk.session.archived", sessionArchived],
+                [created.workspaceId, "xyz.plurnk.session.archived", { id: session.sessionId, archivedAt: null, sessionIds: [session.sessionId] }],
             ], "a call that changes nothing announces nothing");
             assert.deepEqual(sessionUnarchived, { id: session.sessionId, archivedAt: null, sessionIds: [session.sessionId] });
         });
@@ -938,7 +938,7 @@ test("{§machine-processes} an archive is refused over a gate the daemon holds; 
         const ws = await connect(addr);
         try {
             const workspaceId = ((await rpcCall(ws, 1, "workspace.create", { name: `gated-${crypto.randomUUID()}` })).result as { id: number }).id;
-            const proposals = subscribeNotifications(ws, "loop/proposal");
+            const proposals = subscribeNotifications(ws, "xyz.plurnk.loop.proposal");
             const { modelSessionId } = (await rpcCall(ws, 2, "loop.run", { prompt: "go" })).result as { modelSessionId: number };
             await waitFor(() => proposals(), (seen) => seen.length >= 1, { timeoutMs: 10_000 });
             for (const attempt of [
@@ -973,7 +973,7 @@ test("{§machine-processes} {§methods-workspace-create} {§notifications} setSe
     await withDaemon(null, async (_db, daemon) => {
         const events: Array<[number | null, string, unknown]> = [];
         const unsubscribe = daemon.subscribeToEvents((workspaceId, method, params) => {
-            if (method === "session/titled" || method === "session/deleted") events.push([workspaceId, method, params]);
+            if (method === "xyz.plurnk.session.titled" || method === "xyz.plurnk.session.deleted") events.push([workspaceId, method, params]);
         });
         const ws = await daemon.createWorkspace({ name: `title-delete-${crypto.randomUUID()}` });
         const root = await daemon.createSession({ workspaceId: ws.workspaceId, name: "root" });
@@ -1005,8 +1005,8 @@ test("{§machine-processes} {§methods-workspace-create} {§notifications} setSe
         assert.equal((await refusal(daemon.deleteSession({ workspaceId: ws.workspaceId, sessionId: root.sessionId }))).status, 404);
         unsubscribe();
         assert.deepEqual(events, [
-            [ws.workspaceId, "session/titled", { id: root.sessionId, title: "Investigation #1" }],
-            [ws.workspaceId, "session/deleted", deleted],
+            [ws.workspaceId, "xyz.plurnk.session.titled", { id: root.sessionId, title: "Investigation #1" }],
+            [ws.workspaceId, "xyz.plurnk.session.deleted", deleted],
         ]);
     });
 });
@@ -1025,7 +1025,7 @@ test("{§session-external-reference} concurrent allocation is durable, folderles
         assert.deepEqual(await daemon.listWorkspaces(), []);
         const created: unknown[] = [];
         const off = daemon.subscribeToEvents((_scope, event, payload) => {
-            if (event === "workspace/created") created.push(payload);
+            if (event === "xyz.plurnk.workspace.created") created.push(payload);
         });
         const identities = await Promise.all(Array.from({ length: 12 }, () => daemon.ensureSessionReference(reference)));
         identity = identities[0]!;

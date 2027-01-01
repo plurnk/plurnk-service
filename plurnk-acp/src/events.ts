@@ -686,10 +686,10 @@ export const dispatchDaemonEvent = (
 ): void => {
     const { seam, peers, gates, optionSync, notifyPeerSession, broadcastSessionUpdate } = ctx;
     switch (method) {
-        case "session/replied": {
+        case "xyz.plurnk.session.replied": {
             break;
         }
-        case "stream/concluded": {
+        case "xyz.plurnk.stream.concluded": {
             if (!isRecord(params)) break;
             const entryId = typeof params.entryId === "number" ? params.entryId : null;
             const sessionId = typeof params.sessionId === "number" ? params.sessionId : null;
@@ -725,7 +725,7 @@ export const dispatchDaemonEvent = (
             });
             break;
         }
-        case "loop/terminated": {
+        case "xyz.plurnk.loop.terminated": {
             if (!isTerminatedEvent(params)) break;
             const sessionId = params.sessionId;
             gates.cancelSessionGates(workspaceId, sessionId);
@@ -832,7 +832,7 @@ export const dispatchDaemonEvent = (
             });
             break;
         }
-        case "loop/proposal": {
+        case "xyz.plurnk.loop.proposal": {
             if (!isProposalProjection(params)) break;
             const proposal = params;
             if (proposal.disposition.decision !== "review") break;
@@ -901,7 +901,7 @@ export const dispatchDaemonEvent = (
             }
             break;
         }
-        case "loop/interaction": {
+        case "xyz.plurnk.loop.interaction": {
             if (!isClientInteractionProjection(params)) break;
             const interaction = params;
             const gate = gates.openOrGet(workspaceId, interaction.sessionId, "interaction", undefined, interaction);
@@ -969,7 +969,7 @@ export const dispatchDaemonEvent = (
             }
             break;
         }
-        case "loop/gate-settled": {
+        case "xyz.plurnk.loop.gate-settled": {
             if (!isLoopGateSettled(params)) break;
             if (params.kind === "proposal") {
                 const settledState =
@@ -990,7 +990,7 @@ export const dispatchDaemonEvent = (
             }
             break;
         }
-        case "config/changed": {
+        case "xyz.plurnk.config.changed": {
             if (!isConfigChanged(params)) break;
             optionSync.recordConfigUpdate(
                 workspaceId,
@@ -998,7 +998,7 @@ export const dispatchDaemonEvent = (
             );
             break;
         }
-        case "functionality/changed": {
+        case "xyz.plurnk.functionality.changed": {
             if (!isFunctionalityChanged(params)) break;
             const targetSessionId = typeof params.sessionId === "number" ? params.sessionId : null;
             if (params.family === "skills" || params.family === "mcp" || params.family === "personas") {
@@ -1013,7 +1013,7 @@ export const dispatchDaemonEvent = (
             );
             break;
         }
-        case "session/policy": {
+        case "xyz.plurnk.session.policy": {
             if (!isSessionPolicy(params)) break;
             for (const peer of peers) {
                 const visited = new Set<BoundSession>();
@@ -1074,7 +1074,7 @@ export const dispatchDaemonEvent = (
             );
             break;
         }
-        case "notice/event": {
+        case "xyz.plurnk.notice.event": {
             if (!isNoticePayload(params)) break;
             const notice = params.notice;
             const targetSessionId = typeof params.sessionId === "number" ? params.sessionId : null;
@@ -1087,12 +1087,12 @@ export const dispatchDaemonEvent = (
             }
             break;
         }
-        case "workspace/renamed": {
+        case "xyz.plurnk.workspace.renamed": {
             if (!isRecord(params) || typeof params.name !== "string" || params.name.length === 0) break;
             applyWorkspaceRenamed(peers, notifyPeerSession, workspaceId, params.name);
             break;
         }
-        case "storage/changed": {
+        case "xyz.plurnk.storage.changed": {
             if (!isRecord(params)) break;
             for (const peer of peers) {
                 const visited = new Set<BoundSession>();
@@ -1112,7 +1112,7 @@ export const dispatchDaemonEvent = (
             }
             break;
         }
-        case "session/titled": {
+        case "xyz.plurnk.session.titled": {
             if (isRecord(params) && typeof params.id === "number" && typeof params.title === "string") {
                 const nextTitle = params.title;
                 broadcastSessionUpdate(workspaceId, params.id, (s) => [
@@ -1137,7 +1137,7 @@ export const dispatchGlobalDaemonEvent = (
     method: DaemonNotificationEvent,
     params: unknown,
 ): void => {
-    if (method === "workspace/deleted") {
+    if (method === "xyz.plurnk.workspace.deleted") {
         if (isRecord(params) && typeof params.id === "number") {
             const deletedWorkspaceId = params.id;
             const cancelledSessions = new Set<number>();
@@ -1156,7 +1156,7 @@ export const dispatchGlobalDaemonEvent = (
         }
         return;
     }
-    if (method === "storage/changed") {
+    if (method === "xyz.plurnk.storage.changed") {
         if (!isRecord(params)) return;
         for (const peer of ctx.peers) {
             const visited = new Set<BoundSession>();
@@ -1175,7 +1175,7 @@ export const dispatchGlobalDaemonEvent = (
         }
         return;
     }
-    if (method === "service/hibernating") {
+    if (method === "xyz.plurnk.service.hibernating") {
         if (!isRecord(params) || typeof params.idleSince !== "string") return;
         const scopesSupported = ctx.seam.credentials.face()?.scopesSupported;
         for (const peer of ctx.peers) {
@@ -1201,7 +1201,7 @@ export const dispatchGlobalDaemonEvent = (
         }
         return;
     }
-    if (method !== "config/changed" && method !== "functionality/changed") return;
+    if (method !== "xyz.plurnk.config.changed" && method !== "xyz.plurnk.functionality.changed") return;
     const { seam, peers, optionSync, notifyPeerSession } = ctx;
     const workspaceIds = new Set<number>();
     for (const peer of peers) {
@@ -1210,7 +1210,7 @@ export const dispatchGlobalDaemonEvent = (
         }
     }
     if (workspaceIds.size === 0) return;
-    if (method === "config/changed") {
+    if (method === "xyz.plurnk.config.changed") {
         if (!isConfigChanged(params)) return;
         for (const wsId of workspaceIds) {
             optionSync.recordConfigUpdate(

@@ -102,9 +102,6 @@ export interface PlurnkSchemeContext {
     // test fixtures) — the write helpers fail-hard if a write is attempted
     // without it rather than silently storing 0.
     readonly weigh?: (text: string) => number;
-    // {§tokenomics} {§binary-parity} (#1891): effective single-read / remaining-budget token ceiling
-    // for the current `read` dispatch, allowing O(1) byte-window short-circuiting before disk I/O.
-    readonly readTokenLimit?: () => Promise<number | null>;
     // A scheme's default channel — the manifest keys channels by addressable URI (note 4):
     // default → the bare entry path, non-default → path#channel. Engine wires the registry;
     // absent → "body" (correct for body-default entries, e.g. test ctxs without exec).
@@ -113,7 +110,7 @@ export interface PlurnkSchemeContext {
     // dialect answers from a complete index instead of refusing; absent in bare fixtures.
     readonly settleDerivations?: () => Promise<void>;
     // Push a transient Notice. The engine drains it into the next packet's
-    // Notices section and broadcasts it through `notice/event`.
+    // Notices section and broadcasts it through `xyz.plurnk.notice.event`.
     readonly pushNotice?: (notice: Notice) => void;
     // {§question-tool} — the asking session's face of the shared reserved tree. Absent in
     // bare fixtures, which register no interaction runtime to hide.

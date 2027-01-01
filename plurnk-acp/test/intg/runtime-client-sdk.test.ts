@@ -145,7 +145,7 @@ test(
             assert.equal(missingWsProblem?.status, 404);
             assert.ok(missingWsProblem?.type.endsWith("/workspace-not-found"));
 
-            // Turn 1: prompt with causal messageId -> reply + cursor_update + Watch session/replied
+            // Turn 1: prompt with causal messageId -> reply + cursor_update + Watch xyz.plurnk.session.replied
             await acpClient.prompt({
                 sessionId,
                 prompt: [{ type: "text", text: "Hello Turn 1" }],
@@ -156,8 +156,8 @@ test(
             await waitFor(() =>
                 watchEvents.some(
                     (e) =>
-                        e.event === "session/replied"
-                        && e.workspaceId === 1
+                        e.type === "xyz.plurnk.session.replied"
+                        && e.workspaceid === 1
                         && e.data.workspaceId === 1
                         && e.data.originMessageId === "tg-msg-1",
                 ),
@@ -208,8 +208,8 @@ test(
             await waitFor(() =>
                 watchEvents.some(
                     (e) =>
-                        e.event === "session/replied"
-                        && e.workspaceId === 1
+                        e.type === "xyz.plurnk.session.replied"
+                        && e.workspaceid === 1
                         && e.data.workspaceId === 1
                         && e.data.originMessageId === "tg-msg-2",
                 ),

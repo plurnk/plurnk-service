@@ -466,7 +466,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                         h.port.entryContents.set(`${streamTarget}#stderr`, "streamed err\n");
                         const idx = h.port.streams.findIndex((s) => s.target === streamTarget);
                         if (idx >= 0) h.port.streams.splice(idx, 1);
-                        h.port.emitEvent(1, "stream/concluded", {
+                        h.port.emitEvent(1, "xyz.plurnk.stream.concluded", {
                             entryId: 1,
                             sessionId: 999,
                             target: streamTarget,
@@ -879,7 +879,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
         }
     });
 
-    test("{§acp-event-translation} {§acp-proposal-resolve} {§acp-action-binding}: functionality/changed, session/policy (with persona), runtime/telemetry, and external loop/gate-settled push live updates across peers", async () => {
+    test("{§acp-event-translation} {§acp-proposal-resolve} {§acp-action-binding}: xyz.plurnk.functionality.changed, xyz.plurnk.session.policy (with persona), runtime/telemetry, and external xyz.plurnk.loop.gate-settled push live updates across peers", async () => {
         const h = await createHarness();
         try {
             let discoveredSkills = [{ alias: "audit", state: "active", detail: { description: "Audit code" } }];
@@ -994,7 +994,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                     peer1Updates.length = 0;
                     peer2Updates.length = 0;
 
-                    // 1. Workspace-scoped functionality/changed pushes available_commands_update and config_option_update
+                    // 1. Workspace-scoped xyz.plurnk.functionality.changed pushes available_commands_update and config_option_update
                     discoveredSkills = [
                         ...discoveredSkills,
                         { alias: "deploy", state: "active", detail: { description: "Deploy release" } },
@@ -1008,7 +1008,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                             source: "/workspace/alpha/.agents/personas/architect.md",
                         },
                     ];
-                    h.port.emitEvent(1, "functionality/changed", {
+                    h.port.emitEvent(1, "xyz.plurnk.functionality.changed", {
                         workspaceId: 1,
                         sessionId: null,
                         family: "skills",
@@ -1045,9 +1045,9 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                         "persona options include newly added persona",
                     );
 
-                    // Session-scoped functionality/changed updates only the targeted session
+                    // Session-scoped xyz.plurnk.functionality.changed updates only the targeted session
                     peer1Updates.length = 0;
-                    h.port.emitEvent(1, "functionality/changed", {
+                    h.port.emitEvent(1, "xyz.plurnk.functionality.changed", {
                         workspaceId: 1,
                         sessionId: 1,
                         family: "env",
@@ -1062,13 +1062,13 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                             (e) => e.sessionId === "1#helper" && SessionUpdate.isConfigOptionUpdate(e.update),
                         ),
                         false,
-                        "session-scoped functionality/changed does not broadcast to sibling sessions",
+                        "session-scoped xyz.plurnk.functionality.changed does not broadcast to sibling sessions",
                     );
 
-                    // Daemon-wide (workspaceId: null) and workspace-scoped config/changed refresh bound sessions
+                    // Daemon-wide (workspaceId: null) and workspace-scoped xyz.plurnk.config.changed refresh bound sessions
                     peer1Updates.length = 0;
                     peer2Updates.length = 0;
-                    h.port.emitEvent(null, "config/changed", {
+                    h.port.emitEvent(null, "xyz.plurnk.config.changed", {
                         workspaceId: null,
                         scope: "service",
                         key: "OPENROUTER_API_KEY",
@@ -1087,7 +1087,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                     );
                     peer1Updates.length = 0;
                     peer2Updates.length = 0;
-                    h.port.emitEvent(1, "config/changed", {
+                    h.port.emitEvent(1, "xyz.plurnk.config.changed", {
                         workspaceId: 1,
                         scope: "workspace",
                         key: "PLURNK_MODEL",
@@ -1137,10 +1137,10 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                         "session-scoped mode setConfigOption does not broadcast to sibling sessions",
                     );
 
-                    // 2. session/policy (including persona) pushes config_option_update to matching bound sessions
+                    // 2. xyz.plurnk.session.policy (including persona) pushes config_option_update to matching bound sessions
                     peer1Updates.length = 0;
                     peer2Updates.length = 0;
-                    h.port.emitEvent(1, "session/policy", {
+                    h.port.emitEvent(1, "xyz.plurnk.session.policy", {
                         sessionId: 1,
                         model: {
                             alias: "smart",
@@ -1188,7 +1188,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                             (e) => e.sessionId === "1#helper" && e.update.sessionUpdate === "config_option_update",
                         ),
                         false,
-                        "session/policy scopes config_option_update to matching sessionId",
+                        "xyz.plurnk.session.policy scopes config_option_update to matching sessionId",
                     );
 
                     // 3. Direct runtime/telemetry on subscribeToRuntimeStream emits _plurnk_telemetry
@@ -1209,9 +1209,9 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                         ),
                     );
 
-                    // 3b. storage/changed fans out _plurnk_telemetry with storage payload
+                    // 3b. xyz.plurnk.storage.changed fans out _plurnk_telemetry with storage payload
                     peer1Updates.length = 0;
-                    h.port.emitEvent(null, "storage/changed", {
+                    h.port.emitEvent(null, "xyz.plurnk.storage.changed", {
                         state: "pressure",
                         usedBytes: 850,
                         quotaBytes: 1000,
@@ -1230,7 +1230,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                         ),
                     );
 
-                    // 4. External loop/gate-settled (kind: "interaction" and kind: "proposal") cancels open gates cleanly
+                    // 4. External xyz.plurnk.loop.gate-settled (kind: "interaction" and kind: "proposal") cancels open gates cleanly
                     peer1Updates.length = 0;
                     completedElicitations.length = 0;
                     const interaction: ClientInteractionProjection = {
@@ -1251,12 +1251,12 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                         },
                     };
                     h.port.interactions.push(interaction);
-                    h.port.emitEvent(1, "loop/interaction", interaction);
+                    h.port.emitEvent(1, "xyz.plurnk.loop.interaction", interaction);
                     const createdReq = await elicitationSeen.promise;
                     assert.ok("toolCallId" in createdReq);
                     assert.equal(createdReq.toolCallId, "int:777");
 
-                    // Resolve externally via ApplicationPort (emits loop/gate-settled kind: "interaction")
+                    // Resolve externally via ApplicationPort (emits xyz.plurnk.loop.gate-settled kind: "interaction")
                     await h.port.resolveClientInteraction(
                         777,
                         { action: "accept", content: { ok: true } },
@@ -1284,7 +1284,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                         ),
                     );
 
-                    // Also verify external proposal settlement via loop/gate-settled cancels open requestPermission
+                    // Also verify external proposal settlement via xyz.plurnk.loop.gate-settled cancels open requestPermission
                     const proposal: ProposalProjection = {
                         logEntryId: 888,
                         sessionId: 1,
@@ -1301,7 +1301,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                         subject: { type: "command", command: "echo external", cwd: "/workspace/alpha" },
                     };
                     h.port.proposals.push(proposal);
-                    h.port.emitEvent(1, "loop/proposal", proposal);
+                    h.port.emitEvent(1, "xyz.plurnk.loop.proposal", proposal);
                     await permissionSeen.promise;
                     await h.port.resolveProposal(
                         888,
@@ -1611,7 +1611,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
         }
     });
 
-    test("{§storage-quota} {§acp-action-binding}: service.storage.{status,reclaim}, workspace.delete, /storage slash command, and workspace/deleted session pruning", async () => {
+    test("{§storage-quota} {§acp-action-binding}: service.storage.{status,reclaim}, workspace.delete, /storage slash command, and xyz.plurnk.workspace.deleted session pruning", async () => {
         const h = await createHarness();
         try {
             const storageStatusPayload = {
@@ -1712,7 +1712,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
             h.port.deleteWorkspace = async (args) => {
                 deletedWorkspaces.push(args);
                 const payload = { id: args.workspaceId, name: "alpha", deletedFiles: args.deleteFiles ?? false, reclaimedBytes: 4096 };
-                h.port.emitEvent(null, "workspace/deleted", payload);
+                h.port.emitEvent(null, "xyz.plurnk.workspace.deleted", payload);
                 return payload;
             };
 

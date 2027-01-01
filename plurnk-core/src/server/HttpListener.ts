@@ -465,7 +465,6 @@ export default class HttpListener implements HttpHost {
                 allowOrigin: "",
                 listener: this.httpAddress(),
                 domain: "http",
-                codePrefix: "http",
             });
             if (!browserOrigin.ok) {
                 HttpListener.#answer(res, browserOrigin.problem);

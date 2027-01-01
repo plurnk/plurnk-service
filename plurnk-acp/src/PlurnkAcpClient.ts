@@ -1,6 +1,6 @@
 // {§acp-daemon-client} {§acp-proposal-resolve} {§acp-history-window} Runtime-neutral ACP v2 daemon client
 // supporting Streamable HTTP and WebSocket (`?passive=1`), typed `_plurnk/action` calls, bound-session
-// `_plurnk_cursor` resume across reconnects, GateController handles, and `service/hibernating` awareness.
+// `_plurnk_cursor` resume across reconnects, GateController handles, and `xyz.plurnk.service.hibernating` awareness.
 import {
     NotificationsClient,
     resolveClientRequestHeaders,
@@ -313,7 +313,7 @@ export interface PlurnkWatchSubscription {
 
 export type ScheduleWatchListener = (
     event: ScheduleChangedNotification,
-    envelope: Extract<DaemonNotification, { readonly event: "schedule/changed" }>,
+    envelope: Extract<DaemonNotification, { readonly type: "xyz.plurnk.schedule.changed" }>,
 ) => void | Promise<void>;
 
 export interface PlurnkScheduleWatchOptions
@@ -477,19 +477,13 @@ const toAcpHttpUrl = (
     return parsed.toString();
 };
 
-const CREDENTIAL_PROBLEM_CODES = new Set([
-    "acp/http/bearer-token-invalid",
-    "bearer-token-invalid",
-]);
-
 const CREDENTIAL_PROBLEM_TYPES = new Set([
     "https://problems.plurnk.xyz/acp/http/bearer-token-invalid",
     "https://problems.plurnk.xyz/acp/bearer-token-invalid",
 ]);
 
 const isCredentialProblemRecord = (rec: Readonly<Record<string, unknown>>): boolean =>
-    (typeof rec.code === "string" && CREDENTIAL_PROBLEM_CODES.has(rec.code))
-    || (typeof rec.type === "string" && CREDENTIAL_PROBLEM_TYPES.has(rec.type));
+    typeof rec.type === "string" && CREDENTIAL_PROBLEM_TYPES.has(rec.type);
 
 export const classifyPreFlightDisconnect = (
     err: unknown,
@@ -637,11 +631,7 @@ const sleepWithSignal = (waitMs: number, signal?: AbortSignal | null): Promise<b
 
 const isStartupStartingProblem = (problem: ProblemDetails): boolean =>
     problem.status === 503
-    && (problem.stage === "startup"
-        || problem.code === "service-starting"
-        || problem.code === "http/service-starting"
-        || problem.code === "acp/service-starting"
-        || problem.type.endsWith("/service-starting"));
+    && (problem.stage === "startup" || problem.type.endsWith("/service-starting"));
 
 export const normalizeWebSocketError = (raw: unknown, fallbackUrl?: string): Error => {
     if (raw instanceof Error) {
@@ -961,7 +951,7 @@ export class PlurnkAcpClient {
                 return this.watch({
                     ...(targetWorkspace !== undefined ? { workspace: targetWorkspace } : {}),
                     ...(watchOptions.cwd !== undefined ? { cwd: watchOptions.cwd } : {}),
-                    events: ["schedule/changed"],
+                    events: ["xyz.plurnk.schedule.changed"],
                     sinceNow: watchOptions.sinceNow ?? true,
                     ...(watchOptions.passive !== undefined ? { passive: watchOptions.passive } : {}),
                     ...(watchOptions.initialLastEventId !== undefined
@@ -984,7 +974,7 @@ export class PlurnkAcpClient {
                         : {}),
                     ...(watchOptions.onError !== undefined ? { onError: watchOptions.onError } : {}),
                     onNotification: (notification) => {
-                        if (notification.event !== "schedule/changed") return;
+                        if (notification.type !== "xyz.plurnk.schedule.changed") return;
                         void Promise.resolve(listener(notification.data, notification)).catch((err) => {
                             watchOptions.onError?.(err);
                         });

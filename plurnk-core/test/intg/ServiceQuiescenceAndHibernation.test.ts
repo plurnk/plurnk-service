@@ -349,13 +349,10 @@ describe("Daemon.service-quiescence", () => {
             });
             const unauth = await fetch(`${baseUrl}/quiescence`);
             assert.equal(unauth.status, 401);
-            const queryAttempt = await fetch(`${baseUrl}/quiescence?access_token=secret-quiescence-token`);
-            assert.equal(queryAttempt.status, 401, "GET /quiescence refuses query-string bearer tokens");
             const authed = await getQuiescence(baseUrl, { authorization: "Bearer secret-quiescence-token" });
             assert.equal(authed.status, 200);
             assert.equal(authed.body.idle, true);
             assert.equal((await fetch(`${baseUrl}/storage`)).status, 401);
-            assert.equal((await fetch(`${baseUrl}/storage?access_token=secret-quiescence-token`)).status, 401);
             assert.equal(
                 (await fetch(`${baseUrl}/storage`, { headers: { authorization: "Bearer secret-quiescence-token" } })).status,
                 200,
@@ -424,7 +421,7 @@ def spawn_daemon():
     )
 
 # Incarnation 1: boot via LISTEN_FDS=1, attach a live ?passive=1 SSE observer, inspect /quiescence,
-# verify event: service/hibernating arrives before EOF, and let it self-hibernate cleanly!
+# verify event: xyz.plurnk.service.hibernating arrives before EOF, and let it self-hibernate cleanly!
 d1 = spawn_daemon()
 ready1 = d1.stdout.readline().strip()
 assert f"acp=http://127.0.0.1:{port}/acp" in ready1, ready1
@@ -455,7 +452,7 @@ err1 = d1.stderr.read()
 assert rc1 == 0, f"expected exit 0 under passive cold-wake linger, got {rc1}: {err1}"
 assert "idle for 1s" in err1 and "hibernating" in err1, err1
 joined_sse = "".join(sse_frames)
-assert "event: service/hibernating\\n" in joined_sse, f"missing service/hibernating in SSE: {joined_sse!r}"
+assert "event: xyz.plurnk.service.hibernating\\n" in joined_sse, f"missing xyz.plurnk.service.hibernating in SSE: {joined_sse!r}"
 
 # Verify WAL was truncated/checkpointed cleanly on hibernate
 wal_path = os.path.join(scratch, "data", "plurnk", "plurnk.db-wal")
@@ -607,7 +604,7 @@ await client.schedule.add({{
     run: [{{ server: "plurnk", tool: "note", arguments: {{ text: "done!" }} }}],
 }});
 
-// Attach passive schedule.watch(?cwd=...&event=schedule/changed&since=now&passive=1)
+// Attach passive schedule.watch(?cwd=...&event=xyz.plurnk.schedule.changed&since=now&passive=1)
 const sub = client.schedule.watch(
     (ev) => scheduleChanges.push(ev.alias + ":" + ev.status),
     {{
@@ -634,7 +631,7 @@ assert.equal(q.nextWakeAt, null);
 
 console.log("CLIENT_READY_FOR_HIBERNATE");
 
-// Wait for both WebSocket and ?cwd/?event=schedule/changed watcher to transition to hibernated!
+// Wait for both WebSocket and ?cwd/?event=xyz.plurnk.schedule.changed watcher to transition to hibernated!
 for (let i = 0; i < 400 && (sub.state !== "hibernated" || hibEvents.length === 0); i += 1) {{
     await delay(20);
 }}
@@ -687,7 +684,7 @@ assert line2 == "CLIENT_OBSERVED_HIBERNATED", f"unexpected client line2: {line2!
 
 # CRITICAL INVARIANT: Across a 600ms quiet sleep window while hibernated, ZERO connections may arrive on sock!
 spurious, _, _ = select.select([sock], [], [], 0.6)
-assert not spurious, "WAKE LOOP DETECTED: passive client or schedule.watch reconnected to socket after service/hibernating!"
+assert not spurious, "WAKE LOOP DETECTED: passive client or schedule.watch reconnected to socket after xyz.plurnk.service.hibernating!"
 
 # Trigger cold wake #2 from client while NO daemon process exists!
 client_proc.stdin.write("WAKE\\n")

@@ -31,7 +31,7 @@ The package root and `@plurnk/plurnk-acp/module` export the daemon server module
 | Export (`@plurnk/plurnk-acp/client`) | Purpose |
 | --- | --- |
 | `PlurnkAcpClient`, `PlurnkClientHttpError` | Streamable HTTP and WebSocket (`?passive=1`) client with cookie affinity, bearer `onUnauthorized` refresh, typed `action(kind, params, target?)`, `readMessages`, `entryUrl`/`readEntry`/`writeEntry`/`deleteEntry`, `actors.*`, `schedule.*`, `ensureSession`, and `_plurnk_cursor` reconnect delta replay. |
-| `PlurnkActorSession`, `createActorSession`, `reduceActorThreadMessages` | Multiplexed per-actor thread controller (`history`, deduplicated `send` turn correlation, per-actor `subscribe` + `targetActor` elicitation routing, and zero-churn `service/hibernating` pause). |
+| `PlurnkActorSession`, `createActorSession`, `reduceActorThreadMessages` | Multiplexed per-actor thread controller (`history`, deduplicated `send` turn correlation, per-actor `subscribe` + `targetActor` elicitation routing, and zero-churn `xyz.plurnk.service.hibernating` pause). |
 | `PermissionGateController`, `ElicitationGateController` | Deduplicated gate controllers for `session/request_permission` and `elicitation/create`, auto-settling on `$/cancel_request`, `elicitation/complete`, and disconnect. |
 | `MemoryAcpCookieStore`, `normalizeAcpUrl`, `toAcpWebSocketUrl`, `classifyPreFlightDisconnect` | Endpoint normalization, session-cookie affinity, and pre-flight disconnect / `401` classification. |
 | `PlurnkActionMap`, `PlurnkActionName`, `PlurnkActionParams`, `PlurnkActionResult` | Typed parameter and result contracts for `_plurnk/action` and `_meta.plurnk` projections. |

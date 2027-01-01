@@ -1,6 +1,7 @@
 import { isRecord, isSafeInteger, type LineMarker, type ReadStatement } from "@plurnk/plurnk-contracts";
 import { binaryInputMaximum, MimetypeInputLimitError, type Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import type {
+    ByteSource,
     EntryReadResult,
     MatchEvidence,
     StoredEntryData,
@@ -8,10 +9,7 @@ import type {
 import { Slicer } from "@plurnk/plurnk-schemes";
 import type { SchemeManifest, PlurnkSchemeContext } from "../schemes/scheme-types.ts";
 import Results from "../sql/results.ts";
-import { contentWeight } from "../sql/content-weight.ts";
 import LineAnchors from "./line-anchors.ts";
-import BodyPreview from "./body-preview.ts";
-import ByteView, { type ByteSource } from "./byte-view.ts";
 import MimetypeBinary from "./mimetype-binary.ts";
 import ReadResolve from "./read-resolve.ts";
 import Matcher from "./matcher.ts";
@@ -62,7 +60,6 @@ export interface AnchoredReadResult extends EntryReadResult {
     readonly lineAnchors?: readonly string[];
     readonly lineNumberWidth?: number;
     readonly nativeContentHash?: string;
-    readonly unmaterializedByteWindow?: readonly [number, number];
 }
 
 interface ReadProjectionOptions {
@@ -74,7 +71,6 @@ interface ReadProjectionOptions {
     readonly representation: StoredEntryData;
     readonly mimetypes: Mimetypes | undefined;
     readonly context?: PlurnkSchemeContext;
-    readonly readTokenLimit?: () => Promise<number | null>;
     readonly bytes?: ByteSource;
     readonly visibleLines?: Readonly<Record<string, readonly number[]>>;
     readonly retainNative?: (bytes: Uint8Array) => Promise<string>;
@@ -114,103 +110,6 @@ export default class ReadProjector {
         }
     }
 
-    // {§binary-parity} — one hexadecimal octet per line under the text coordinate algebra: without a
-    // scope the first page of bytes ({§packet}), `<a,b>` selects bytes, `<1,-1>` is everything.
-    // The source is sized, then only the window is read; the source mimetype is never relabelled.
-    static async #projectBytes(
-        statement: ReadStatement,
-        target: string,
-        source: ByteSource,
-        sourceMimetype: string,
-        channel: string | null,
-        failure: (code: string, status: number, detail: string, fields?: Readonly<Record<string, unknown>>, extensions?: Readonly<Record<string, unknown>>) => EntryReadResult,
-        fitOpts?: Pick<ReadProjectionOptions, "context" | "readTokenLimit" | "weigh">,
-    ): Promise<AnchoredReadResult> {
-        if (LineAnchors.hasAnchor(statement.lineMarker)) {
-            return failure(
-                "line-anchor-unsupported",
-                400,
-                `The byte view of ${target} publishes no anchors.`,
-                {},
-                { target, recovery: 'Use byte coordinates: `range: "first,last"`.', retryable: false },
-            );
-        }
-        const total = await source.size();
-        if (total === null) return failure("entry-not-found", 404, `No bytes exist at ${target}.`);
-        if (statement.matcher !== null) {
-            if (statement.lineMarker !== null) {
-                const bounds = Slicer.window(statement.lineMarker, total, "byte");
-                if (bounds.status !== 200) return { ...bounds, content: null, mimetype: sourceMimetype, channel };
-            }
-            const loaded = await ByteView.load(source, target);
-            if (!("bytes" in loaded)) return { ...loaded, content: null, mimetype: sourceMimetype, channel };
-            const match = await ByteView.match(statement.matcher, loaded.bytes);
-            if (match.status >= 400) return { status: match.status, problem: match.problem, content: null, mimetype: sourceMimetype, channel };
-            const matches = match.matches ?? [];
-            const visibleLines = PatternEdits.lines(matches, { from: 1, to: total });
-            const projected = await ReadResolve.resolve({
-                content: ByteView.hexLines(loaded.bytes), mimetype: "text/plain",
-                lineMarker: statement.lineMarker, visibleLines,
-            });
-            return {
-                ...projected, mimetype: sourceMimetype, channel, projection: ByteView.PROJECTION,
-                ...(projected.range === undefined ? {} : { range: { ...projected.range, unit: "byte" } }),
-                matched: statement.lineMarker === null ? visibleLines.length : (projected.lineOrdinals?.length ?? 0),
-                matches: PatternEdits.visible(matches, projected.lineOrdinals ?? []),
-            };
-        }
-        const marker: LineMarker = statement.lineMarker ?? BodyPreview.firstPage();
-        const window = Slicer.window(marker, total, "byte");
-        if (window.status !== 200) {
-            return {
-                ...window,
-                content: null,
-                mimetype: sourceMimetype,
-                channel,
-            };
-        }
-        if (window.start === null || window.start === undefined || window.end === null || window.end === undefined) {
-            return { status: 204, content: "", mimetype: sourceMimetype, channel, range: window.range };
-        }
-        const requestedBytes = window.end - window.start + 1;
-        const ceiling = binaryInputMaximum();
-        if (ceiling >= 0 && requestedBytes > ceiling) {
-            return failure(
-                "bytes-too-large",
-                413,
-                `'${target}' selection holds ${requestedBytes} bytes; the byte read ceiling is ${ceiling}.`,
-                {},
-                { target, requestedBytes, total, ceiling, retryable: false },
-            );
-        }
-        const readTokenLimit = fitOpts?.readTokenLimit ?? fitOpts?.context?.readTokenLimit;
-        const tokenLimit = fitOpts?.weigh === contentWeight && readTokenLimit !== undefined
-            ? await readTokenLimit()
-            : null;
-        if (tokenLimit !== null && Math.ceil(ByteView.renderedHexBodyChars(window.start, window.end) / 2) > tokenLimit) {
-            return {
-                status: 200,
-                content: "00",
-                unmaterializedByteWindow: [window.start, window.end],
-                mimetype: sourceMimetype,
-                channel,
-                startLine: window.start,
-                range: window.range,
-                projection: ByteView.PROJECTION,
-            };
-        }
-        const content = ByteView.hexLines(await source.read(window.start, window.end));
-        return {
-            status: content === "" ? 204 : 200,
-            content,
-            mimetype: sourceMimetype,
-            channel,
-            startLine: window.start,
-            range: window.range,
-            projection: ByteView.PROJECTION,
-        };
-    }
-
     static async project(opts: ReadProjectionOptions): Promise<AnchoredReadResult> {
         const marker = opts.statement.lineMarker;
         const normalization = marker === null || LineAnchors.hasAnchor(marker)
@@ -236,7 +135,7 @@ export default class ReadProjector {
         const mimetype = projected ?? opts.representation.channels[opts.manifest.defaultChannel]?.mimetype;
         const native = mimetype?.startsWith("image/") || mimetype?.startsWith("audio/") || mimetype === "application/pdf";
         const selected = opts.statement.target?.fragment ?? opts.manifest.defaultChannel;
-        const mediaView = selected === opts.manifest.defaultChannel || selected === ByteView.CHANNEL || selected === "readable";
+        const mediaView = selected === opts.manifest.defaultChannel || selected === "readable";
         let content: Uint8Array | null = null;
         let bytes = opts.bytes;
         if (native && mediaView && bytes !== undefined) {
@@ -267,7 +166,10 @@ export default class ReadProjector {
         const defaultRepresentation = representation.channels[manifest.defaultChannel];
         const binary = mimetypes !== undefined && defaultRepresentation !== undefined
             && await MimetypeBinary.isBinaryMimetype(defaultRepresentation.mimetype, mimetypes);
-        const projection = binary && bytes !== undefined && (selected === manifest.defaultChannel || selected === ByteView.CHANNEL || selected === "readable")
+        const sourceProjectionOverLimit = isRecord(representation.attributes?.sourceProjection)
+            && representation.attributes.sourceProjection.disposition === "input-limit";
+        const projection = binary && !sourceProjectionOverLimit && bytes !== undefined
+            && (selected === manifest.defaultChannel || selected === "readable")
             ? await mimetypes.projectReadableStream(ReadProjector.#chunks(bytes), defaultRepresentation.mimetype)
             : null;
         const attributes = projection === null ? representation.attributes
@@ -296,28 +198,6 @@ export default class ReadProjector {
         // scheme's own fields, as the failure builder lays them out.
         ): EntryReadResult => Results.failure(`scheme:${manifest.name}`, code, status, detail, { content: null, mimetype: null, channel, ...fields }, extensions);
 
-        // {§binary-parity} — `#bytes` is the raw view of any resource whose scheme supplies bytes.
-        if (selected === ByteView.CHANNEL && !Object.hasOwn(manifest.channels, selected)) {
-            if (bytes === undefined) {
-                return failure(
-                    "bytes-unavailable",
-                    501,
-                    `The representation at ${target} supplies no bytes.`,
-                    {},
-                    { target, retryable: false },
-                );
-            }
-            const sourceMimetype = representation.channels[manifest.defaultChannel]?.mimetype ?? "application/octet-stream";
-            return ReadProjector.#producerResult(withAttachmentFacts(await ReadProjector.#projectBytes(
-                statement,
-                target,
-                bytes,
-                sourceMimetype,
-                ByteView.CHANNEL,
-                failure,
-                { context: opts.context, readTokenLimit: opts.readTokenLimit, weigh: opts.weigh },
-            )), defaultRepresentation);
-        }
         let selectedRepresentation = Object.hasOwn(representation.channels, selected)
             ? representation.channels[selected]
             : selected === "readable"
@@ -352,22 +232,12 @@ export default class ReadProjector {
 
         const originalMimetype = selectedRepresentation.mimetype;
         let mediaProjected = false;
-        const rawMarker = statement.lineMarker;
-        const wholeResourceRead = rawMarker !== null
-            && rawMarker.marks.length === 2
-            && rawMarker.marks[0] === 1
-            && rawMarker.marks[1] === -1;
-        const hasReadableSibling = Object.hasOwn(representation.channels, "readable");
-        const sourceProjectionOverLimit = isRecord(representation.attributes?.sourceProjection)
-            && representation.attributes.sourceProjection.disposition === "input-limit";
         if (
             selected === manifest.defaultChannel
             && statement.matcher === null
-            && !sourceProjectionOverLimit
-            && ((!hasReadableSibling && (rawMarker === null || wholeResourceRead)) || (hasReadableSibling && wholeResourceRead))
             && await MimetypeBinary.isBinaryMimetype(selectedRepresentation.mimetype, mimetypes)
         ) {
-            const binarySummary = projection !== null
+            const binarySummary = !sourceProjectionOverLimit && projection !== null
                 ? projection.content
                 : bytes !== undefined
                     ? `${selectedRepresentation.mimetype}, ${(await bytes.size()) ?? 0} bytes`
@@ -383,18 +253,6 @@ export default class ReadProjector {
         }
 
         if (await MimetypeBinary.isBinaryMimetype(selectedRepresentation.mimetype, mimetypes)) {
-            // {§binary-parity} — a binary channel reads as its bytes; readable text is a separate channel.
-            if (bytes !== undefined) {
-                return ReadProjector.#producerResult(withAttachmentFacts(await ReadProjector.#projectBytes(
-                    statement,
-                    target,
-                    bytes,
-                    selectedRepresentation.mimetype,
-                    channel,
-                    failure,
-                    { context: opts.context, readTokenLimit: opts.readTokenLimit, weigh: opts.weigh },
-                )), selectedRepresentation, manifest.channels[selected] === "text/stream");
-            }
             return failure(
                 "binary-read-unsupported",
                 415,

@@ -187,7 +187,6 @@ export const createConnectionAgent = (
                             401,
                             "The bearer token is invalid, expired, or not authorized for this resource.",
                             {
-                                code: "acp/http/bearer-token-invalid",
                                 stage: "authorization",
                                 retryable: false,
                             },
@@ -204,7 +203,6 @@ export const createConnectionAgent = (
                         throw toRequestError({
                             problem: createInsufficientScopeRefusal({
                                 domain: "acp",
-                                codePrefix: "acp",
                                 requiredScopes: evaluated.requiredScopes,
                             }).problem,
                         });
@@ -221,7 +219,6 @@ export const createConnectionAgent = (
                                 throw toRequestError({
                                     problem: createInsufficientScopeRefusal({
                                         domain: "acp",
-                                        codePrefix: "acp",
                                         requiredScopes: ["acp"],
                                     }).problem,
                                 });
@@ -230,7 +227,6 @@ export const createConnectionAgent = (
                             throw toRequestError({
                                 problem: createInsufficientScopeRefusal({
                                     domain: "acp",
-                                    codePrefix: "acp",
                                     requiredScopes: ["acp"],
                                 }).problem,
                             });

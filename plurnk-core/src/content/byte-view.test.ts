@@ -1,15 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import ByteView from "./byte-view.ts";
-import PacketBodyFormat from "../packet/packet-body-format.ts";
 import type { LineMarker } from "@plurnk/plurnk-contracts";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-test("{§binary-parity} one hexadecimal octet per line: coordinate = line = byte", () => {
-    assert.equal(ByteView.hexLines(PNG), "89\n50\n4e\n47\n0d\n0a\n1a\n0a");
+test("{§binary-parity} hex encodes byte slices as lowercase hexadecimal", () => {
     assert.equal(ByteView.hex(PNG.subarray(1, 4)), "504e47");
-    assert.equal(ByteView.hexLines(new Uint8Array()), "");
+    assert.equal(ByteView.hex(new Uint8Array()), "");
 });
 
 test("{§binary-parity} the Latin-1 view is one character per byte, newlines included", () => {
@@ -66,17 +64,4 @@ test("{§binary-parity} invalid byte scopes and overlapping splices leave the so
     assert.equal(overlap.result.status, 409);
     assert.match(String(overlap.result.problem?.type), /\/move-region-overlap$/);
     assert.deepEqual([...original], [0, 1, 2, 3]);
-});
-
-test("{§binary-parity} {§tokenomics} renderedHexBodyChars matches exact PacketBodyFormat numbering across decimal width boundaries (#1891)", () => {
-    for (const [start, end] of [[1, 1], [1, 8], [8, 12], [95, 105], [998, 1004]] as const) {
-        const count = end - start + 1;
-        const sample = Uint8Array.from({ length: count }, (_, idx) => (start + idx) & 0xff);
-        const hexBody = ByteView.hexLines(sample);
-        const ordinals = Array.from({ length: count }, (_, idx) => idx + 1);
-        const rendered = PacketBodyFormat.renderContentBody(hexBody, start, null, null, String(end).length, ordinals, null);
-        assert.equal(ByteView.renderedHexBodyChars(start, end), rendered.length, `range [${start},${end}]`);
-    }
-    assert.equal(ByteView.renderedHexBodyChars(0, 5), 0);
-    assert.equal(ByteView.renderedHexBodyChars(5, 4), 0);
 });

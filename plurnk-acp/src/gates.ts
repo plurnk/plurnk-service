@@ -838,7 +838,6 @@ export class GateTracker {
             const isAlreadySettled =
                 problem !== null &&
                 (problem.status === 409 ||
-                    (typeof problem.code === "string" && problem.code.endsWith("not-pending")) ||
                     (typeof problem.type === "string" && problem.type.endsWith("not-pending")));
             if (isAlreadySettled) {
                 gate.settled = true;

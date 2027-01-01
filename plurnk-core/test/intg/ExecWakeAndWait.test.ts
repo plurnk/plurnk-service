@@ -48,7 +48,7 @@ test("{§session-causal-admission}: a person's operation can cancel a workspace 
     await withDaemon(mock, async (db, daemon, addr) => {
         const ws = await connect(addr);
         const entries = subscribeNotifications(ws, "log/entry");
-        const terminated = subscribeNotifications(ws, "loop/terminated");
+        const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
         const { workspaceId } = await daemon.createWorkspace({ name: "cancel-stream-not-session" });
         const sessionId = await namedModelSession(daemon, workspaceId, "main");
         const lifecycle = new LoopLifecycle(db);
@@ -93,7 +93,7 @@ test("{§notifications}: a pending completion wake is not reported as an execute
     ] });
     await withDaemon(provider, async (db, daemon, addr) => {
         const ws = await connect(addr);
-        const conclusions = subscribeNotifications(ws, "stream/concluded");
+        const conclusions = subscribeNotifications(ws, "xyz.plurnk.stream.concluded");
         const { workspaceId } = await daemon.createWorkspace({ name: "pending-wake-publication" });
         const sessionId = await namedModelSession(daemon, workspaceId, "main");
         const unobserve = daemon.drains.observe({
@@ -162,7 +162,7 @@ test("{§session-model-selection}: an async wake resumes with the loop's durable
             const ws = await connect(addr);
             try {
                 await rpcCall(ws, 1, "workspace.create", { name: "exec-wake-provider-identity" });
-                const terminated = subscribeNotifications(ws, "loop/terminated");
+                const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
                 const started = await rpcCall(ws, 2, "loop.run", {
                     prompt: "run on B, park, wake on B, park, then switch to mocktest",
                     selector: "wakeb",
@@ -348,7 +348,7 @@ test("{§session-model-selection}: a parked loop retains its provider across dae
         second = new Daemon({ db, provider: boot });
         const terminated: Array<{ loopId: number; result: { status: number } }> = [];
         second.subscribeToEvents((_workspaceId, method, params) => {
-            if (method === "loop/terminated") terminated.push(params as { loopId: number; result: { status: number } });
+            if (method === "xyz.plurnk.loop.terminated") terminated.push(params as { loopId: number; result: { status: number } });
         });
         await second.start();
         await waitFor(
@@ -394,8 +394,8 @@ test("{§session-wait-timing} wake-on-completion: a slept (202) loop resumes IN 
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "exec-wake-dormant" });
-            const concludedEvents = subscribeNotifications(ws, "stream/concluded");
-            const terminatedEvents = subscribeNotifications(ws, "loop/terminated");
+            const concludedEvents = subscribeNotifications(ws, "xyz.plurnk.stream.concluded");
+            const terminatedEvents = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
 
             // loop.run ACCEPTS and returns immediately (100 + loopId) — it never blocks on
             // the loop's lifecycle. A parked loop awaits an external event (here the spawn's
@@ -425,20 +425,20 @@ test("{§session-wait-timing} wake-on-completion: a slept (202) loop resumes IN 
                 wakeAction: string;
                 loopSeq?: number; turnSeq?: number; sequence?: number;
             }>;
-            assert.ok(concluded.length >= 1, `expected >=1 stream/concluded event, got ${concluded.length}`);
+            assert.ok(concluded.length >= 1, `expected >=1 xyz.plurnk.stream.concluded event, got ${concluded.length}`);
             const wake = concluded.find((c) => c.scheme === "exec");
             assert.ok(wake, "exec stream concluded");
             assert.equal(wake.result.status, 200);
-            assert.match(wake.target, /^exec:\/\/\/sh\//, "stream/concluded carries the canonical target URI");
+            assert.match(wake.target, /^exec:\/\/\/sh\//, "xyz.plurnk.stream.concluded carries the canonical target URI");
             assert.match(wake.summary, /^exec:\/\/\/sh\/[a-f0-9]{8} completed \(exit 0\)/,
                 "summary references the workspace-stable stream address");
             assert.equal(wake.wakeAction, "wake-pending", "the conclusion reports scheduling, not execution");
             assert.deepEqual(Object.keys(wake).toSorted(), ["entryId", "loopSeq", "result", "scheme", "sequence", "sessionId", "subscriptionId", "summary", "target", "turnSeq", "wakeAction", "workspaceId"]);
 
             assert.deepEqual([wake.loopSeq, wake.turnSeq, wake.sequence], [1, 2, 3],
-                "stream/concluded carries causal coordinates independently of its output URI");
+                "xyz.plurnk.stream.concluded carries causal coordinates independently of its output URI");
 
-            // The loop's TRUE outcome arrives via loop/terminated — the resumed loop ends 200,
+            // The loop's TRUE outcome arrives via xyz.plurnk.loop.terminated — the resumed loop ends 200,
             // never through loop.session's (already-returned) result.
             const terminated = terminatedEvents() as Array<{ loopId: number; result: { status: number } }>;
             assert.ok(terminated.some((t) => t.loopId === parkedLoop && t.result.status === 200),
@@ -461,7 +461,7 @@ test("{§session-wait-timing} wake-on-completion preserves the durable loop's cu
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "exec-wake-max-turns" });
-            const terminatedEvents = subscribeNotifications(ws, "loop/terminated");
+            const terminatedEvents = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             const accepted = await rpcCall(ws, 2, "loop.run", {
                 prompt: "run once, park, and exhaust the durable loop ceiling",
                 maxTurns: 1,
@@ -507,7 +507,7 @@ test("{§session-causal-admission} wake-on-completion: active loop → daemon do
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "exec-wake-active" });
-            const concludedEvents = subscribeNotifications(ws, "stream/concluded");
+            const concludedEvents = subscribeNotifications(ws, "xyz.plurnk.stream.concluded");
 
             await runLoopToTerminal(ws, 2, { prompt: "stay active during exec" });
             // Event-driven: wait for the exec to conclude (it finishes while the loop is
@@ -547,8 +547,8 @@ test("{§session-causal-admission} wake-on-completion: streaming spawn outlives 
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "exec-wake-streaming" });
-            const concludedEvents = subscribeNotifications(ws, "stream/concluded");
-            const terminatedEvents = subscribeNotifications(ws, "loop/terminated");
+            const concludedEvents = subscribeNotifications(ws, "xyz.plurnk.stream.concluded");
+            const terminatedEvents = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
 
             const startedAt = Date.now();
             const firstResp = await rpcCall(ws, 2, "loop.run", { prompt: "stream while I leave" });
@@ -606,7 +606,7 @@ test("{§session-loop-lifecycle} wake-on-completion: loop.cancel mid-spawn → d
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "exec-wake-cancelled" });
             const streamEvents = subscribeNotifications(ws, "stream/event");
-            const concludedEvents = subscribeNotifications(ws, "stream/concluded");
+            const concludedEvents = subscribeNotifications(ws, "xyz.plurnk.stream.concluded");
 
             const loopPromise = rpcCall(ws, 2, "loop.run", { prompt: "cancel mid-stream" });
             // Wait for stdout from the spawned shell before cancelling so cancellation
@@ -658,7 +658,7 @@ test("{§executor-subprocess} loop.cancel preserves partial stdout on the 499 co
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "exec-cancel-partial" });
             const streamEvents = subscribeNotifications(ws, "stream/event");
-            const concludedEvents = subscribeNotifications(ws, "stream/concluded");
+            const concludedEvents = subscribeNotifications(ws, "xyz.plurnk.stream.concluded");
 
             const loopPromise = rpcCall(ws, 2, "loop.run", { prompt: "cancel after partial output" });
 
@@ -716,7 +716,7 @@ test("{§session-causal-admission} teardown hard-kills a SIGHUP/SIGTERM-ignoring
             const ws = await connect(addr);
             try {
                 await rpcCall(ws, 1, "workspace.create", { name: "exec-stubborn-reap" });
-                const concluded = subscribeNotifications(ws, "stream/concluded");
+                const concluded = subscribeNotifications(ws, "xyz.plurnk.stream.concluded");
                 const run = await rpcCall(ws, 2, "loop.run", { prompt: "spawn a stubborn exec then park" });
                 const loopId = (run.result as { loopId: number }).loopId;
 
@@ -1002,7 +1002,7 @@ test("{§operation-results} cancelling a parked loop releases its undelivered fe
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "cancel-wait-feedback" });
             const notices = subscribeNotifications(ws, "runtime/telemetry");
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             const response = await rpcCall(ws, 2, "loop.run", { prompt: "go" });
             const { loopId } = response.result as { loopId: number };
             await waitFor(() => notices() as Array<{ loopId: number; notice: { kind: string; status?: number } }>,

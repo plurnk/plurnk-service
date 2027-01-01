@@ -1376,7 +1376,7 @@ test("{§session-scheme} ping/pong: WORK spawns a session once, then WORK to the
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "ping-pong" });
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             const { finalStatus, modelSessionId, turnIds } = await runLoopToTerminal(ws, 2, { prompt: "play ping pong with a session named pong, twice" });
             assert.equal(finalStatus, 200, "the parent concluded after both answers");
             assert.equal(mock.remaining, 0, "every scripted turn ran, in causal order");
