@@ -803,8 +803,7 @@ test("{§reno} {§emission-admission} mutating @hash,1 / N,1 inserts and cold in
                                 arguments: JSON.stringify({
                                     server: "plurnk",
                                     tool: "describe",
-                                    asid: "discover available tools",
-                                    arguments: {},
+                                    arguments: { comment: "discover available tools" },
                                 }),
                             },
                             {
@@ -813,8 +812,7 @@ test("{§reno} {§emission-admission} mutating @hash,1 / N,1 inserts and cold in
                                 arguments: JSON.stringify({
                                     server: "plurnk",
                                     tool: "ls",
-                                    asid: "list workspace entries",
-                                    arguments: { path: "workspace:///" },
+                                    arguments: { path: "workspace:///", reason: "list workspace entries" },
                                 }),
                             },
                             {
@@ -880,7 +878,7 @@ test("{§reno} {§emission-admission} mutating @hash,1 / N,1 inserts and cold in
         assert.match(
             opsTurn1.content,
             /plurnk\.read\(\{"path":"mcp:\/\/\/plurnk\.md"\}\) \/\/ discover available tools/u,
-            "ops:// reflects plurnk.describe + asid canonically as plurnk.read mcp:///plurnk.md",
+            "ops:// reflects plurnk.describe + comment canonically as plurnk.read mcp:///plurnk.md",
         );
         const thirdPacket = JSON.parse(provider.packets[2]) as Array<{
             role: string;
@@ -899,7 +897,7 @@ test("{§reno} {§emission-admission} mutating @hash,1 / N,1 inserts and cold in
                 && c.aside === "list workspace entries"
                 && JSON.stringify(c.arguments) === JSON.stringify({ path: "workspace:///*" })
                 && JSON.stringify(Object.keys(c)) === JSON.stringify(["server", "tool", "aside", "arguments"])),
-            "ls + asid normalized and replayed canonically as plurnk.find workspace:///* with aside ahead of arguments",
+            "ls + reason normalized and replayed canonically as plurnk.find workspace:///* with aside ahead of arguments",
         );
         assert.ok(
             replayedCalls.some((c) =>
