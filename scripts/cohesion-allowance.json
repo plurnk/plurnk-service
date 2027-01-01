@@ -40,8 +40,6 @@
         "plurnk-digest/src/Atif.ts": 1403,
         "plurnk-mcp/src/client.ts": 1876,
         "plurnk-mcp/src/McpResources.ts": 1045,
-        "plurnk-mcp/src/McpServerModule.ts": 1236,
-        "plurnk-mcp/src/Module.ts": 1857,
         "plurnk-mcp/src/server/EventsSurface.ts": 1430,
         "plurnk-mcp/src/server/ToolDispatch.ts": 1485,
         "plurnk-mcp/src/serverCard.ts": 1200,

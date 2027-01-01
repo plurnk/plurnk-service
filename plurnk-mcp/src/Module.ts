@@ -16,11 +16,9 @@ import {
     type FunctionalityFamilyHandle,
     type FunctionalityIdentity,
     type FunctionalityOrigin,
-    type FunctionalityOutcome,
     type FunctionalityPreparation,
     type FunctionalityPrepared,
     type McpServerDefinition,
-    type JsonSchema,
     type WorkspaceCapabilityIdentity,
 } from "@plurnk/plurnk-contracts";
 import type { RuntimeRegistration } from "@plurnk/plurnk-execs";
@@ -29,13 +27,11 @@ import type { ContainedConfiguration, DaemonModule, FunctionalitySeam, ModuleQui
 import { ConfigurationError, collectConfigurationFailures } from "@plurnk/plurnk-meta";
 
 import type ServerConnection from "./client.ts";
-import type { ServerConnectionOptions } from "./client.ts";
 import type * as ClientRuntimeModule from "./client-runtime.ts";
 import type { StdioWatchdog } from "./stdioWatchdog.ts";
 import {
     SERVER_NAME,
     configuredDefinitions,
-    connectTimeoutMs,
     httpsOnly,
     maxResponseBytes,
     mcpHosts,
@@ -44,43 +40,30 @@ import {
     retryDelayMs,
     retryPacing,
     registrySettings,
-    serverSettings,
-    tracePropagation,
     workspaceTransports,
-    type ToolPolicy,
 } from "./config.ts";
 import {
     OpenWorkCoordinator,
     assertWorkspaceDefinitionScope,
     matchesWorkspaceBinding,
-    resolveServerBinding,
-    withSyntheticEnv,
-    type ServerBinding,
     type StartSeam,
 } from "./openWork.ts";
 import McpFamilyResources from "./McpFamilyResources.ts";
 import type McpResources from "./McpResources.ts";
 import type { PassiveStreamSink } from "./McpResources.ts";
 import GrantStore from "./grantStore.ts";
-import SecretStore, { computeSecretDigest } from "./secretStore.ts";
+import SecretStore from "./secretStore.ts";
 import {
     FAMILY,
     OWNER,
     ModuleActionError,
     actionError,
-    activeDetail,
-    assertActionKeys,
     attachmentConnection,
     bindingOf,
     errorsOf,
-    isDeterministicMcpFailure,
     objectOf,
-    requiredString,
-    sameBinding,
     statusOf,
-    workspaceIdentityOf,
     type Attachment,
-    type ConnectedAttachment,
     type McpBinding,
     type PendingAuthorization,
     type Snapshot,
@@ -89,10 +72,7 @@ import type { ContinuationHost, PendingServiceAuthorization, ServiceContinuation
 import { GrantCoordinator, createServiceContinuationHost } from "./oauthHosts.ts";
 import {
     assertWorkspaceDefinitionPolicy,
-    canonicalQueryJson,
     discoverRegistryCandidates,
-    executeDeclaredSkillsAction,
-    executeSkillsAction,
     startResidentWorkspaces,
     type Registry,
 } from "./moduleHelpers.ts";
@@ -100,86 +80,18 @@ import {
     readAdmissionSecrets,
     readSecretsPatch,
     resolveServerSecrets,
-    serviceSecretsList,
-    serviceSecretsSet,
-    serviceSecretsUnset,
-    workspaceSecretsList,
-    workspaceSecretsSet,
-    workspaceSecretsUnset,
     type McpSecretsHost,
 } from "./secretsActions.ts";
 import { resolveServerCardDefinitionInput } from "./serverCard.ts";
-
-const NONEMPTY_STRING = { type: "string", minLength: 1 } as const;
-const OPEN_OBJECT = { type: "object", additionalProperties: true } as const;
-const MCP_DEFINITION = { $ref: "https://schemas.plurnk.xyz/v0/McpServerDefinition.json" } as const;
-const actionInput = (
-    properties: Readonly<Record<string, JsonSchema>>,
-    required: readonly string[] = [],
-): JsonSchema => ({
-    type: "object",
-    additionalProperties: false,
-    properties,
-    ...(required.length === 0 ? {} : { required: [...required] }),
-});
+import { BackgroundEventWatchers, type BackgroundEventWatcher } from "./BackgroundEventWatchers.ts";
+import { MCP_DEFINITION, SECRETS_MAP_SCHEMA, registerMcpModuleActions } from "./ModuleActions.ts";
+import { prepareMcpAttachment, prepareMcpWorkspace, type McpPreparationHost } from "./ModulePreparation.ts";
 
 export interface ModuleOptions {
     readonly env?: NodeJS.ProcessEnv;
 }
 
-interface BackgroundEventWatcher {
-    readonly key: string;
-    readonly workspaceId: number;
-    readonly server: string;
-    readonly event: string;
-    readonly queryKey: string;
-    readonly target: string;
-    readonly connection: ServerConnection;
-    readonly abort: AbortController;
-}
 
-const DECLARED_SKILLS_OUTPUT: JsonSchema = {
-    type: "object",
-    additionalProperties: false,
-    required: ["skills"],
-    properties: {
-        skills: {
-            type: "array",
-            items: {
-                type: "object",
-                additionalProperties: false,
-                required: ["alias", "server", "source", "origin", "provenance"],
-                properties: {
-                    alias: NONEMPTY_STRING,
-                    server: NONEMPTY_STRING,
-                    source: NONEMPTY_STRING,
-                    sha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
-                    origin: { type: "string", enum: ["host", "service", "workspace", "session"] },
-                    provenance: {
-                        type: "object",
-                        additionalProperties: false,
-                        required: ["kind", "source"],
-                        properties: {
-                            kind: NONEMPTY_STRING,
-                            source: NONEMPTY_STRING,
-                            reference: NONEMPTY_STRING,
-                        },
-                    },
-                },
-            },
-        },
-    },
-};
-
-const EVENTS_WATCH_OUTPUT: JsonSchema = {
-    type: "object",
-    additionalProperties: false,
-    required: ["watching", "target"],
-    properties: {
-        watching: { type: "boolean" },
-        target: NONEMPTY_STRING,
-    },
-};
 
 // {§module-seam-slices} — the slices this module uses.
 type SetupSeam = Pick<ModuleSetupSeam,
@@ -228,8 +140,11 @@ export default class Module implements DaemonModule<SetupSeam> {
     readonly #retainWorkspace = new Map<number, () => () => void>();
     readonly #residentLeases = new Map<number, () => void>();
     readonly #operatorDefinitions = new Map<number, ReadonlyMap<string, McpServerDefinition>>();
-    readonly #backgroundEventWatchers = new Map<string, BackgroundEventWatcher>();
-    readonly #passiveAppendQueues = new Map<string, Promise<void>>();
+    readonly #eventWatchers = new BackgroundEventWatchers({
+        isClosed: () => this.#closed,
+        attachments: this.#attachments,
+        passiveStreamSink: () => this.#passiveStreamSink(),
+    });
     readonly #openWork = new OpenWorkCoordinator();
     #credentials: ModuleSetupSeam["credentials"] | undefined;
     #workloadIdentity: ModuleSetupSeam["workloadIdentity"];
@@ -322,15 +237,6 @@ export default class Module implements DaemonModule<SetupSeam> {
                 ? {}
                 : { serviceStateDirectory: (owner) => seam.serviceStateDirectory!(owner) }),
         });
-        const secretsMapSchema: JsonSchema = {
-            type: "object",
-            minProperties: 1,
-            additionalProperties: { type: "string" },
-        };
-        const secretKeysArraySchema: JsonSchema = {
-            type: "array",
-            items: NONEMPTY_STRING,
-        };
         const registry = this.#registry === null
             ? null
             : {
@@ -346,7 +252,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             summary: "List or manage MCP servers.",
             aliasPattern: SERVER_NAME,
             definitionSchema: MCP_DEFINITION,
-            actionAddProperties: { secrets: secretsMapSchema },
+            actionAddProperties: { secrets: SECRETS_MAP_SCHEMA },
             example: { alias: "example-server", type: "stdio", command: "npx", args: ["-y", "example-mcp-server@1.0.0"] },
             docsDir: fileURLToPath(new URL("..", import.meta.url)),
             scheme: new McpFamilyResources(() => this.#handleOrThrow()),
@@ -379,175 +285,18 @@ export default class Module implements DaemonModule<SetupSeam> {
         // Protocol continuations beneath the common grammar.
         const continuation = this.#continuationHost();
         const serviceContinuation = this.#serviceContinuationHost();
-        seam.registerModuleAction({
-            name: "service.mcp.oauth.begin",
-            scope: "daemon",
-            residency: "none",
-            inputSchema: actionInput({ alias: NONEMPTY_STRING, redirectUrl: NONEMPTY_STRING }, ["alias", "redirectUrl"]),
-            outputSchema: { $ref: "https://schemas.plurnk.xyz/v0/McpOAuthBeginResult.json" },
-            handler: async (params, context) => {
-                if (context.scope !== "daemon") throw new Error("service.mcp.oauth.begin requires a daemon-scoped context.");
-                return (await this.#loadClientRuntime()).beginServiceOAuth(serviceContinuation, params);
-            },
-        });
-        seam.registerModuleAction({
-            name: "service.mcp.oauth.complete",
-            scope: "daemon",
-            residency: "none",
-            inputSchema: actionInput({ alias: NONEMPTY_STRING, callbackUrl: NONEMPTY_STRING }, ["alias", "callbackUrl"]),
-            outputSchema: { $ref: "https://schemas.plurnk.xyz/v0/McpOAuthCompletionResult.json" },
-            handler: async (params, context) => {
-                if (context.scope !== "daemon") throw new Error("service.mcp.oauth.complete requires a daemon-scoped context.");
-                return (await this.#loadClientRuntime()).completeServiceOAuth(serviceContinuation, params);
-            },
-        });
-        seam.registerModuleAction({
-            name: "workspace.mcp.oauth.begin",
-            scope: "workspace",
-            residency: "required",
-            inputSchema: actionInput({ alias: NONEMPTY_STRING, redirectUrl: NONEMPTY_STRING }, ["alias", "redirectUrl"]),
-            outputSchema: { $ref: "https://schemas.plurnk.xyz/v0/McpOAuthBeginResult.json" },
-            handler: async (params, context) =>
-                (await this.#loadClientRuntime()).beginOAuth(
-                    continuation,
-                    workspaceIdentityOf(context),
-                    params,
-                    this.#resolveWorkspaceOAuthSubject(context),
-                ),
-        });
-        seam.registerModuleAction({
-            name: "workspace.mcp.oauth.complete",
-            scope: "workspace",
-            residency: "required",
-            inputSchema: actionInput({ alias: NONEMPTY_STRING, callbackUrl: NONEMPTY_STRING }, ["alias", "callbackUrl"]),
-            outputSchema: { $ref: "https://schemas.plurnk.xyz/v0/McpOAuthCompletionResult.json" },
-            handler: async (params, context) =>
-                (await this.#loadClientRuntime()).completeOAuth(
-                    continuation,
-                    workspaceIdentityOf(context),
-                    params,
-                    this.#resolveWorkspaceOAuthSubject(context),
-                ),
-        });
-        seam.registerModuleAction({
-            name: "workspace.mcp.complete",
-            scope: "workspace",
-            residency: "required",
-            inputSchema: actionInput({
-                server: NONEMPTY_STRING,
-                ref: OPEN_OBJECT,
-                argument: OPEN_OBJECT,
-                context: OPEN_OBJECT,
-            }, ["server", "ref", "argument"]),
-            outputSchema: OPEN_OBJECT,
-            handler: async (params, context) => (await this.#loadClientRuntime()).completePromptOrResource(continuation, workspaceIdentityOf(context).workspaceId, params),
-        });
         const secretsHost = this.#secretsHost();
-        seam.registerModuleAction({
-            name: "workspace.mcp.skills",
-            scope: "workspace",
-            residency: "none",
-            inputSchema: actionInput({
-                server: NONEMPTY_STRING,
-                skill: NONEMPTY_STRING,
-                includeFiles: { type: "boolean" },
-                includeManifest: { type: "boolean" },
-                readPath: NONEMPTY_STRING,
-                verify: { type: "boolean" },
-            }, ["server"]),
-            outputSchema: OPEN_OBJECT,
-            handler: (params, context) => executeSkillsAction({
-                workspaceId: workspaceIdentityOf(context).workspaceId,
-                params,
-                withServerConnection: (wsId, srv, fn) => this.#withServerConnection(wsId, srv, fn),
-                loadClientRuntime: () => this.#loadClientRuntime(),
-            }),
-        });
-        // {§mcp-declarative-skills}
-        seam.registerModuleAction({
-            name: "workspace.mcp.declaredSkills",
-            scope: "workspace",
-            residency: "none",
-            inputSchema: actionInput({}),
-            outputSchema: DECLARED_SKILLS_OUTPUT,
-            handler: (params, context) => executeDeclaredSkillsAction({
-                workspaceId: workspaceIdentityOf(context).workspaceId,
-                params,
-                env: this.#env,
-                workspacePaths: (wsId) => this.#paths(wsId),
-                invokeList: (identity) => this.#handleOrThrow().invoke("list", {}, identity),
-            }),
-        });
-        // {§mcp-event-watch}
-        seam.registerModuleAction({
-            name: "workspace.mcp.events.watch",
-            scope: "workspace",
-            residency: "required",
-            inputSchema: actionInput({
-                server: NONEMPTY_STRING,
-                event: NONEMPTY_STRING,
-                query: OPEN_OBJECT,
-                unwatch: { type: "boolean" },
-            }, ["server", "event"]),
-            outputSchema: EVENTS_WATCH_OUTPUT,
-            handler: (params, context) => this.#watchEvents(workspaceIdentityOf(context).workspaceId, params),
-        });
-        seam.registerModuleAction({
-            name: "service.mcp.secrets.list",
-            scope: "daemon",
-            residency: "none",
-            inputSchema: actionInput({ alias: NONEMPTY_STRING }),
-            outputSchema: OPEN_OBJECT,
-            handler: (params, context) => {
-                if (context.scope !== "daemon") throw new Error("service.mcp.secrets.list requires a daemon-scoped context.");
-                return serviceSecretsList(secretsHost, params);
-            },
-        });
-        seam.registerModuleAction({
-            name: "service.mcp.secrets.set",
-            scope: "daemon",
-            residency: "none",
-            inputSchema: actionInput({ alias: NONEMPTY_STRING, secrets: secretsMapSchema }, ["alias", "secrets"]),
-            outputSchema: OPEN_OBJECT,
-            handler: (params, context) => {
-                if (context.scope !== "daemon") throw new Error("service.mcp.secrets.set requires a daemon-scoped context.");
-                return serviceSecretsSet(secretsHost, params);
-            },
-        });
-        seam.registerModuleAction({
-            name: "service.mcp.secrets.unset",
-            scope: "daemon",
-            residency: "none",
-            inputSchema: actionInput({ alias: NONEMPTY_STRING, keys: secretKeysArraySchema }, ["alias"]),
-            outputSchema: OPEN_OBJECT,
-            handler: (params, context) => {
-                if (context.scope !== "daemon") throw new Error("service.mcp.secrets.unset requires a daemon-scoped context.");
-                return serviceSecretsUnset(secretsHost, params);
-            },
-        });
-        seam.registerModuleAction({
-            name: "workspace.mcp.secrets.list",
-            scope: "workspace",
-            residency: "none",
-            inputSchema: actionInput({ alias: NONEMPTY_STRING }),
-            outputSchema: OPEN_OBJECT,
-            handler: (params, context) => workspaceSecretsList(secretsHost, workspaceIdentityOf(context).workspaceId, params),
-        });
-        seam.registerModuleAction({
-            name: "workspace.mcp.secrets.set",
-            scope: "workspace",
-            residency: "none",
-            inputSchema: actionInput({ alias: NONEMPTY_STRING, secrets: secretsMapSchema }, ["alias", "secrets"]),
-            outputSchema: OPEN_OBJECT,
-            handler: (params, context) => workspaceSecretsSet(secretsHost, workspaceIdentityOf(context).workspaceId, params),
-        });
-        seam.registerModuleAction({
-            name: "workspace.mcp.secrets.unset",
-            scope: "workspace",
-            residency: "none",
-            inputSchema: actionInput({ alias: NONEMPTY_STRING, keys: secretKeysArraySchema }, ["alias"]),
-            outputSchema: OPEN_OBJECT,
-            handler: (params, context) => workspaceSecretsUnset(secretsHost, workspaceIdentityOf(context).workspaceId, params),
+        registerMcpModuleActions(seam.registerModuleAction.bind(seam), {
+            env: this.#env,
+            continuation,
+            serviceContinuation,
+            secretsHost,
+            loadClientRuntime: () => this.#loadClientRuntime(),
+            resolveWorkspaceOAuthSubject: (context) => this.#resolveWorkspaceOAuthSubject(context),
+            withServerConnection: (wsId, srv, fn) => this.#withServerConnection(wsId, srv, fn),
+            workspacePaths: (wsId) => this.#paths(wsId),
+            handleOrThrow: () => this.#handleOrThrow(),
+            watchEvents: (wsId, params) => this.#eventWatchers.watch(wsId, isRecord(params) ? params : {}),
         });
     }
 
@@ -801,147 +550,7 @@ export default class Module implements DaemonModule<SetupSeam> {
     }
 
     #abortBackgroundWatchers(predicate: (watcher: BackgroundEventWatcher) => boolean): void {
-        const affectedTargets = new Map<string, { readonly workspaceId: number; readonly target: string }>();
-        for (const [key, watcher] of [...this.#backgroundEventWatchers]) {
-            if (!predicate(watcher)) continue;
-            this.#backgroundEventWatchers.delete(key);
-            watcher.abort.abort(new Error("MCP background event watch stopped."));
-            affectedTargets.set(`${watcher.workspaceId}\0${watcher.target}`, {
-                workspaceId: watcher.workspaceId,
-                target: watcher.target,
-            });
-        }
-        const sink = this.#passiveStreamSink();
-        for (const [targetKey, { workspaceId, target }] of affectedTargets) {
-            const stillWatched = [...this.#backgroundEventWatchers.values()].some(
-                (w) => w.workspaceId === workspaceId && w.target === target,
-            );
-            if (!stillWatched) {
-                this.#passiveAppendQueues.delete(targetKey);
-                if (sink !== undefined) {
-                    void sink.close({ workspaceId, target }).catch(() => undefined);
-                }
-            }
-        }
-    }
-
-    // {§mcp-event-watch} Idempotent passive background SEP-3415 event watcher feeding passiveStreams.append.
-    async #watchEvents(
-        workspaceId: number,
-        params: Readonly<Record<string, unknown>>,
-    ): Promise<{ readonly watching: boolean; readonly target: string }> {
-        assertActionKeys(params, ["server", "event", "query", "unwatch"]);
-        const server = requiredString(params, "server");
-        const event = requiredString(params, "event");
-        if (params.query !== undefined && !isRecord(params.query)) {
-            throw actionError("parameters-invalid", 400, "'query' must be a JSON object.", {
-                field: "query",
-                retryable: false,
-            });
-        }
-        if (params.unwatch !== undefined && typeof params.unwatch !== "boolean") {
-            throw actionError("parameters-invalid", 400, "'unwatch' must be a boolean.", {
-                field: "unwatch",
-                retryable: false,
-            });
-        }
-        const target = `${server}:///events/${encodeURIComponent(event)}`;
-        if (params.unwatch === true) {
-            if (params.query === undefined) {
-                this.#abortBackgroundWatchers(
-                    (w) => w.workspaceId === workspaceId && w.server === server && w.event === event,
-                );
-            } else {
-                const queryKey = canonicalQueryJson(params.query);
-                this.#abortBackgroundWatchers(
-                    (w) =>
-                        w.workspaceId === workspaceId
-                        && w.server === server
-                        && w.event === event
-                        && w.queryKey === queryKey,
-                );
-            }
-            return { watching: false, target };
-        }
-        if (this.#closed) return { watching: false, target };
-        const attachment = this.#attachments.get(workspaceId)?.get(server);
-        if (attachment === undefined || attachment.kind !== "active") {
-            return { watching: false, target };
-        }
-        const connection = attachment.connection;
-        const queryObj = isRecord(params.query) ? params.query : undefined;
-        const queryKey = canonicalQueryJson(queryObj ?? {});
-        const key = `${workspaceId}\0${server}\0${event}\0${queryKey}`;
-        const existing = this.#backgroundEventWatchers.get(key);
-        if (existing !== undefined) {
-            if (existing.connection === connection && !existing.abort.signal.aborted) {
-                return { watching: true, target };
-            }
-            this.#backgroundEventWatchers.delete(key);
-            existing.abort.abort(new Error("MCP background event watch replaced."));
-        }
-        let descriptor = (attachment.executor.catalog.events ?? []).find((ev) => ev.name === event);
-        if (descriptor === undefined) {
-            descriptor = (await connection.listEvents().catch(() => [])).find((ev) => ev.name === event);
-        }
-        if (descriptor === undefined || this.#closed) {
-            return { watching: false, target };
-        }
-        const raced = this.#backgroundEventWatchers.get(key);
-        if (raced !== undefined && raced.connection === connection && !raced.abort.signal.aborted) {
-            return { watching: true, target };
-        }
-        const abort = new AbortController();
-        const watcher: BackgroundEventWatcher = {
-            key,
-            workspaceId,
-            server,
-            event,
-            queryKey,
-            target,
-            connection,
-            abort,
-        };
-        this.#backgroundEventWatchers.set(key, watcher);
-        const targetQueueKey = `${workspaceId}\0${target}`;
-        const eventArgs = queryObj !== undefined && Object.keys(queryObj).length > 0 ? queryObj : undefined;
-        void connection.driveEvent({
-            descriptor,
-            ...(eventArgs === undefined ? {} : { arguments: eventArgs }),
-            signal: abort.signal,
-            passive: true,
-            onEvent: async (occurrence) => {
-                if (abort.signal.aborted) return;
-                const sink = this.#passiveStreamSink();
-                if (sink === undefined) return;
-                const line = `${JSON.stringify(occurrence)}\n`;
-                const prev = this.#passiveAppendQueues.get(targetQueueKey) ?? Promise.resolve();
-                const next = prev
-                    .catch(() => undefined)
-                    .then(async () => {
-                        if (abort.signal.aborted) return;
-                        await sink.append({
-                            workspaceId,
-                            target,
-                            content: line,
-                            mimetype: "application/x-ndjson",
-                            mode: "append",
-                        });
-                    });
-                this.#passiveAppendQueues.set(targetQueueKey, next);
-                await next;
-            },
-            onTerminated: () => {
-                if (this.#backgroundEventWatchers.get(key) === watcher) {
-                    this.#abortBackgroundWatchers((w) => w === watcher);
-                }
-            },
-        }).catch(() => {
-            if (this.#backgroundEventWatchers.get(key) === watcher) {
-                this.#backgroundEventWatchers.delete(key);
-            }
-        });
-        return { watching: true, target };
+        this.#eventWatchers.abortMatching(predicate);
     }
 
     async #closeOwned(connections: readonly ServerConnection[]): Promise<void> {
@@ -967,8 +576,45 @@ export default class Module implements DaemonModule<SetupSeam> {
         if (errors.length > 0) throw new AggregateError(errors, "MCP connection shutdown failed");
     }
 
-    // The attachment keeps the exact symbolic definition; resolved launch values never enter state.
-    async #prepareAttachment(
+    #preparationHost(): McpPreparationHost {
+        return {
+            env: this.#env,
+            isClosed: () => this.#closed,
+            assertOpen: () => this.#assertOpen(),
+            loadClientRuntime: () => this.#loadClientRuntime(),
+            workspaceEnvironment: (wsId) => this.#workspaceEnvironment(wsId),
+            operatorEnvironment: (src) => this.#operatorEnvironment(src),
+            stateDirectory: (wsId, owner) => this.#stateDirectory(wsId, owner),
+            workspacePaths: (wsId) => this.#paths(wsId),
+            isOperatorDefinition: (wsId, alias, def) => this.#isOperatorDefinition(wsId, alias, def),
+            secretsFor: (wsId, binding, staged) => this.#secretsFor(wsId, binding, staged),
+            isAuthActive: () => this.#isAuthActive(),
+            grantCoord: this.#grantCoord,
+            startSeam: () => this.#startSeam,
+            watchdogFor: (wsId, rt) => this.#watchdogFor(wsId, rt),
+            workloadIdentity: () => this.#workloadIdentity,
+            openWork: this.#openWork,
+            resourceSchemes: this.#resourceSchemes,
+            connections: this.#connections,
+            pendingKey: (wsId, name, sub) => this.#pendingKey(wsId, name, sub),
+            dirty: this.#dirty,
+            challenged: this.#challenged,
+            scheduleCatalogRefresh: (wsId, name, attempt) => this.#scheduleCatalogRefresh(wsId, name, attempt),
+            clearCatalogRefresh: (key) => this.#clearCatalogRefresh(key),
+            retain: (wsId) => this.#retain(wsId),
+            passiveStreamSink: () => this.#passiveStreamSink(),
+            closeOwned: (conns) => this.#closeOwned(conns),
+            identities: this.#identities,
+            retainWorkspace: this.#retainWorkspace,
+            attachments: this.#attachments,
+            pending: this.#pending,
+            residentLeases: this.#residentLeases,
+            secretStore: this.#secretStore,
+            abortBackgroundWatchers: (pred) => this.#abortBackgroundWatchers(pred),
+        };
+    }
+
+    #prepareAttachment(
         workspaceId: number,
         binding: McpBinding,
         connection?: ServerConnection,
@@ -977,595 +623,22 @@ export default class Module implements DaemonModule<SetupSeam> {
         stagedWorkspaceSecrets?: Readonly<Record<string, string>>,
         oauthSubject?: string,
     ): Promise<Attachment> {
-        const { alias, definition } = binding;
-        signal?.throwIfAborted();
-        this.#assertOpen();
-        // {§mcp-configuration} — the operator's settings for this alias; a bad one isolates this server.
-        let settings: ToolPolicy;
-        try {
-            settings = serverSettings(alias, this.#env);
-        } catch (cause) {
-            throw actionError("server-settings-invalid", 422, `MCP server '${alias}' has invalid operator settings: ${cause instanceof Error ? cause.message : String(cause)}`, {
-                server: alias, retryable: false,
-            }, cause);
-        }
-        const rt = await this.#loadClientRuntime();
-        let candidate = connection;
-        let redactValues: string[] = [];
-        const started = performance.now();
-        try {
-            const environment = await this.#workspaceEnvironment(workspaceId);
-            signal?.throwIfAborted();
-            this.#assertOpen();
-            // {§mcp-module} — a configured server inherits the operator's environment beneath the
-            // workspace layer, as every MCP client launches one; the model's command ceiling is not its base.
-            const needsDefaultCwd = candidate === undefined && definition.type === "stdio" && definition.cwd === undefined;
-            const symbolic = JSON.stringify(definition);
-            const needsStateDir = needsDefaultCwd || (
-                candidate === undefined
-                && (symbolic.includes("${PLURNK_STATE_DIR}") || symbolic.includes("${env:PLURNK_STATE_DIR}"))
-            );
-            const stateDir = needsStateDir ? await this.#stateDirectory(workspaceId, `${OWNER}/${alias}`) : undefined;
-            const cwd = needsDefaultCwd ? stateDir : undefined;
-            signal?.throwIfAborted();
-            this.#assertOpen();
-            const { projectRoot, workspaceName = "default" } = await this.#paths(workspaceId);
-            signal?.throwIfAborted();
-            this.#assertOpen();
-            const operatorScoped = binding.origin !== undefined
-                ? binding.origin === "host" && this.#isOperatorDefinition(workspaceId, alias, definition)
-                : this.#isOperatorDefinition(workspaceId, alias, definition);
-            // {§mcp-configuration} {§mcp-secrets} Host-origin operator definitions expand `${NAME}`
-            // against the operator environment overlaid with workspace/service runtime env; non-host
-            // definitions (`service`, `workspace`, `.agents/mcp.json`) isolate `PLURNK_*` and model provider
-            // credentials via `operatorEnvironment(this.#env)`. Per-server encrypted MCP secrets overlay both
-            // `<alias>`'s stdio launch environment and `${NAME}` expansion with workspace > service precedence
-            // (service secrets never enter workspace-masked or `.agents/mcp.json` definitions).
-            const serverSecrets = await this.#secretsFor(workspaceId, binding, stagedWorkspaceSecrets);
-            const secretDigest = computeSecretDigest(serverSecrets);
-            signal?.throwIfAborted();
-            this.#assertOpen();
-            const launchBaseEnv = environment(this.#operatorEnvironment(this.#env));
-            const baseExpansionEnv = operatorScoped ? environment(this.#env) : launchBaseEnv;
-            const effectiveLaunchBaseEnv = Object.keys(serverSecrets).length === 0
-                ? launchBaseEnv
-                : { ...launchBaseEnv, ...serverSecrets };
-            const expansionEnv = Object.keys(serverSecrets).length === 0
-                ? baseExpansionEnv
-                : { ...baseExpansionEnv, ...serverSecrets };
-            redactValues = [
-                ...Object.values(serverSecrets),
-                ...Object.entries(expansionEnv).flatMap(([name, value]) =>
-                    value !== undefined && (symbolic.includes(`\${${name}}`) || symbolic.includes(`\${env:${name}}`)) ? [value] : []),
-            ];
-            if (!operatorScoped) {
-                await assertWorkspaceDefinitionPolicy(this.#env, alias, definition);
-            }
-            let enforcePublicOnly = false;
-            let enforceHttpsOnly = false;
-            let allowedHosts: readonly string[] | null = null;
-            if (!operatorScoped) {
-                try {
-                    enforcePublicOnly = publicOnly(this.#env);
-                    enforceHttpsOnly = httpsOnly(this.#env);
-                    allowedHosts = mcpHosts(this.#env);
-                } catch (cause) {
-                    if (!(cause instanceof ConfigurationError)) throw cause;
-                    enforcePublicOnly = true;
-                    enforceHttpsOnly = true;
-                    allowedHosts = [];
-                }
-            }
-            let serverBinding: ServerBinding;
-            try {
-                serverBinding = resolveServerBinding({
-                    alias,
-                    definition,
-                    workspaceSettings: settings,
-                    operatorSettings: settings,
-                    operatorScoped,
-                    workspaceName,
-                    expansionEnv,
-                });
-            } catch (cause) {
-                if (cause instanceof ModuleActionError) throw cause;
-                throw actionError("server-settings-invalid", 422, `MCP server '${alias}' has invalid binding settings: ${cause instanceof Error ? cause.message : String(cause)}`, {
-                    server: alias, retryable: false,
-                }, cause);
-            }
-            const syntheticContext = {
-                workspaceName,
-                sessionName: serverBinding.defaultSession,
-                projectRoot,
-                stateDir,
-            };
-            const authActive = this.#isAuthActive();
-            const resolvedGrant =
-                oauthRedirectUrl === undefined
-                    ? await this.#grantCoord.resolveForWorkspace(workspaceId, binding, {
-                          credentialsRequired: authActive,
-                          ...(oauthSubject === undefined ? {} : { subject: oauthSubject }),
-                      })
-                    : undefined;
-            const grant = resolvedGrant?.grant;
-            const subjectScopedOAuth = authActive && resolvedGrant?.isServiceGrant !== true;
-            const effectiveGrantSubject = oauthSubject ?? resolvedGrant?.grantSubject;
-            const runtimeSession =
-                workspaceId > 0 && this.#startSeam !== undefined
-                    ? await this.#startSeam.readSession({ workspaceId, identity: { name: "_plurnk" } }).catch(() => null)
-                    : null;
-            const defaultWorkloadSubject =
-                runtimeSession !== null &&
-                typeof runtimeSession.workloadSubject === "string" &&
-                runtimeSession.workloadSubject.length > 0
-                    ? runtimeSession.workloadSubject
-                    : workspaceId > 0
-                      ? `agent/workspace-${workspaceId}`
-                      : "agent/service";
-            signal?.throwIfAborted();
-            this.#assertOpen();
-            const launchEnv = withSyntheticEnv(effectiveLaunchBaseEnv, syntheticContext);
-            const resolvedExpansionEnv = withSyntheticEnv(expansionEnv, syntheticContext);
-            candidate ??= new rt.ServerConnection(definition, this.#env, {
-                alias,
-                ...(oauthRedirectUrl === undefined ? {} : { oauthRedirectUrl }),
-                ...(grant === undefined ? {} : { oauthGrant: grant }),
-                ...(effectiveGrantSubject === undefined ? {} : { oauthGrantSubject: effectiveGrantSubject }),
-                ...(authActive ? { requireCallerPrincipal: true } : {}),
-                ...(subjectScopedOAuth
-                    ? {
-                          subjectScopedOAuth: true,
-                          resolveSubjectOAuthGrant: (sub: string) =>
-                              this.#grantCoord.loadFromScope(workspaceId, binding, sub),
-                      }
-                    : {}),
-                ...(cwd === undefined ? {} : { cwd }),
-                ...(enforcePublicOnly ? { publicOnly: true } : {}),
-                ...(enforceHttpsOnly ? { httpsOnly: true } : {}),
-                ...(allowedHosts === null ? {} : { allowedHosts }),
-                tracePropagation:
-                    settings.tracePropagation !== undefined
-                        ? settings.tracePropagation
-                        : definition.type === "stdio"
-                          ? true
-                          : tracePropagation(this.#env),
-                ...(definition.type === "stdio" ? { watchdog: this.#watchdogFor(workspaceId, rt) } : {}),
-                workloadIdentity: () => this.#workloadIdentity?.face() ?? null,
-                defaultWorkloadSubject,
-                resident: serverBinding.resident,
-                ...(serverBinding.resident
-                    ? {
-                          sample: ((params, reqSignal) =>
-                              this.#openWork.sample({
-                                  server: alias,
-                                  binding: serverBinding,
-                                  params,
-                                  signal: reqSignal,
-                              })) satisfies NonNullable<ServerConnectionOptions["sample"]>,
-                      }
-                    : {}),
-                onResourceUpdated: (uri) => {
-                    void this.#resourceSchemes.get(candidate!)?.notifyResourceUpdated(uri);
-                },
-                environment: launchEnv,
-                expansionEnv: resolvedExpansionEnv,
-                onCatalogChanged: (error) => {
-                    if (error !== null) {
-                        console.error(`MCP server '${alias}' catalog refresh failed:`, error);
-                        return;
-                    }
-                    if (this.#closed) return;
-                    this.#dirty.set(this.#pendingKey(workspaceId, alias), Symbol());
-                    this.#scheduleCatalogRefresh(workspaceId, alias);
-                },
-                onInfrastructureError: (error) => {
-                    console.error(`MCP server '${alias}' infrastructure failure:`, error);
-                },
-                onAuthorizationRequired: () => {
-                    const key = this.#pendingKey(workspaceId, alias);
-                    if (this.#closed || this.#challenged.has(key)) return;
-                    this.#challenged.add(key);
-                    this.#dirty.set(key, Symbol());
-                    this.#scheduleCatalogRefresh(workspaceId, alias);
-                },
-            });
-            this.#connections.add(candidate);
-            const callerContext = (wsId: number, sessId: number) =>
-                this.#openWork.resolveCallerContext(wsId, sessId, workspaceName);
-            const executor = new rt.McpExecutor(
-                { runtime: alias, glyph: "🔌" },
-                candidate,
-                () => this.#retain(workspaceId),
-                { tools: settings.tools },
-                callerContext,
-            );
-            const availability = await executor.requireAvailable(signal);
-            signal?.throwIfAborted();
-            const passiveStreams = this.#passiveStreamSink();
-            const scheme = new rt.McpResources(
-                alias,
-                candidate,
-                executor.catalog,
-                callerContext,
-                serverBinding.resident,
-                this.#resourceSchemes.get(candidate),
-                passiveStreams,
-            );
-            this.#resourceSchemes.set(candidate, scheme);
-            return {
-                alias,
-                ...(binding.origin === undefined ? {} : { origin: binding.origin }),
-                ...(secretDigest.length === 0 ? {} : { secretDigest }),
-                kind: "active",
-                definition,
-                connection: candidate,
-                executor,
-                resident: serverBinding.resident,
-                runtime: {
-                    namespaceOwner: OWNER,
-                    decl: rt.runtimeDecl(
-                        alias,
-                        rt.runtimeServerSummary(alias, executor.catalog),
-                        rt.runtimeDetails(alias, executor.catalog),
-                    ),
-                    executor,
-                    availability,
-                    scheme,
-                },
-            };
-        } catch (cause) {
-            const elapsedMs = Math.round(performance.now() - started);
-            const fallbackDigest = computeSecretDigest(await this.#secretsFor(workspaceId, binding).catch(() => ({})));
-            if (!signal?.aborted && cause instanceof rt.AuthorizationRequiredError && candidate !== undefined) {
-                return {
-                    alias,
-                    ...(binding.origin === undefined ? {} : { origin: binding.origin }),
-                    ...(fallbackDigest.length === 0 ? {} : { secretDigest: fallbackDigest }),
-                    kind: "authorization-required",
-                    definition,
-                    connection: candidate,
-                    authorizationUrl: cause.authorizationUrl,
-                };
-            }
-            let closeCause: unknown;
-            if (connection === undefined && candidate !== undefined) {
-                try {
-                    await this.#closeOwned([candidate]);
-                } catch (error) {
-                    closeCause = error;
-                }
-            }
-            if (signal?.aborted) {
-                if (closeCause !== undefined) throw new AggregateError([signal.reason, closeCause], "MCP preparation cancellation and cleanup failed.");
-                throw signal.reason;
-            }
-            if (cause instanceof ModuleActionError && closeCause === undefined) throw cause;
-            throw rt.preparationError(alias, definition, definition.type === "streamable-http" ? definition.authorization : undefined, cause, closeCause, {
-                elapsedMs,
-                timeoutMs: connectTimeoutMs(this.#env),
-                ...(rt.isClientCredentialsRejection(cause)
-                    ? {}
-                    : (candidate?.preparationDiagnostic(cause) ?? rt.describePreparationCause(cause, redactValues))),
-            });
-        }
+        return prepareMcpAttachment(
+            this.#preparationHost(),
+            workspaceId,
+            binding,
+            connection,
+            oauthRedirectUrl,
+            signal,
+            stagedWorkspaceSecrets,
+            oauthSubject,
+        );
     }
 
-    // {§functionality-adapter} two-phase preparation: reuse unchanged live
-    // attachments, prepare the rest, and hand the coordinator runtimes and
-    // outcomes; commit adopts the set and closes what it no longer uses, abort
-    // closes only what this attempt opened.
-    async #prepare(preparation: FunctionalityPreparation<McpServerDefinition, Snapshot>): Promise<FunctionalityPrepared<RuntimeRegistration, Snapshot>> {
-        preparation.signal.throwIfAborted();
-        this.#assertOpen();
-        const { workspaceId, enabled, failure, force, signal } = preparation;
-        this.#identities.set(workspaceId, { workspaceId });
-        this.#retainWorkspace.set(workspaceId, preparation.retain);
-        const previous = preparation.previous ?? new Map<string, Attachment>();
-        const stagedSecretsByAlias = new Map<string, Readonly<Record<string, string>>>();
-        for (const admission of preparation.admissions) {
-            const patch = readAdmissionSecrets(admission.preparation);
-            if (patch !== undefined) stagedSecretsByAlias.set(admission.alias, patch);
-        }
-        const nextSecretDigests = new Map<string, string>();
-        for (const [name, value] of enabled) {
-            const binding = bindingOf(name, value);
-            const secrets = await this.#secretsFor(workspaceId, binding, stagedSecretsByAlias.get(name)).catch(() => ({}));
-            nextSecretDigests.set(name, computeSecretDigest(secrets));
-        }
-        for (const [name, attachment] of previous) {
-            const next = enabled.get(name);
-            const nextDefinition = next === undefined ? undefined : bindingOf(name, next);
-            const secretChanged = (attachment.secretDigest ?? "") !== (nextSecretDigests.get(name) ?? "");
-            if (nextDefinition === undefined || force === name || !sameBinding(attachment, nextDefinition) || secretChanged) {
-                const activeRequests = attachmentConnection(attachment)?.activeRequests ?? 0;
-                if (activeRequests > 0) throw actionError(
-                    "server-busy", 409,
-                    `MCP server '${name}' has ${activeRequests} active request(s).`,
-                    { server: name, activeRequests, retryable: true },
-                );
-            }
-        }
-        const next = new Map<string, Attachment>();
-        const outcomes = new Map<string, FunctionalityOutcome>();
-        const fresh: ConnectedAttachment[] = [];
-        const consumedPending = new Map<string, PendingAuthorization>();
-        const refreshed = new Map<string, symbol | undefined>();
-        // {§mcp-host-composition} The aliases this preparation connects afresh or signs in, which answer any refusal.
-        const answered = new Set<string>();
-        try {
-            // {§mcp-setup} — every server that needs a connection or a catalog is prepared at once, so a
-            // workspace waits for its slowest server, not for the sum of them.
-            const plans = [...enabled].map(([name, value]) => {
-                const key = this.#pendingKey(workspaceId, name);
-                const binding = bindingOf(name, value);
-                const secretDigest = nextSecretDigests.get(name) ?? "";
-                const existing = previous.get(name);
-                const pending = this.#pending.get(key);
-                const heldConnection = existing === undefined ? undefined : attachmentConnection(existing);
-                const settledBinding = existing !== undefined && force !== name && sameBinding(existing, binding)
-                    && (existing.secretDigest ?? "") === secretDigest
-                    && pending?.prepared === undefined && pending?.authorized !== true;
-                // {§mcp-host-composition} A server that refused a call for want of a sign-in awaits one on the connection
-                // it holds, whatever its catalog still lists.
-                const mode = settledBinding && this.#challenged.has(key) && existing?.kind === "active" && heldConnection !== undefined ? "challenged"
-                    : settledBinding && !this.#dirty.has(key) && (existing?.kind !== "unavailable" || failure === "reject") ? "reuse"
-                        : pending?.prepared !== undefined && sameBinding(pending, binding) && (pending.prepared.secretDigest ?? "") === secretDigest ? "pending"
-                            : settledBinding && existing.kind === "active" && heldConnection !== undefined ? "catalog"
-                                : "connect";
-                if (mode === "pending" || mode === "connect") answered.add(key);
-                const authorized = mode === "connect" && pending?.authorized === true && sameBinding(pending, binding);
-                return { name, key, invalidation: this.#dirty.get(key), binding, secretDigest, existing, pending, heldConnection, mode, authorized };
-            });
-            const preparing = new Set(plans.filter(({ mode }) => mode === "catalog" || mode === "connect").map(({ name }) => name));
-            const reportPreparing = (): void => preparation.progress(plans.map(({ name }) => name).filter((name) => preparing.has(name)));
-            if (preparing.size > 0) reportPreparing();
-            const settled = await Promise.allSettled(plans.map(async (plan): Promise<Attachment> => {
-                signal.throwIfAborted();
-                if (plan.mode === "reuse") return plan.existing!;
-                if (plan.mode === "pending") return plan.pending!.prepared!;
-                if (plan.mode === "challenged") {
-                    return {
-                        ...plan.binding,
-                        ...(plan.secretDigest.length === 0 ? {} : { secretDigest: plan.secretDigest }),
-                        kind: "authorization-required",
-                        connection: plan.heldConnection!,
-                        authorizationUrl: undefined,
-                    };
-                }
-                try {
-                    if (plan.mode === "catalog") {
-                        // {§mcp-setup} — only the catalog is dirty: the executor is
-                        // rebuilt on the connection the alias already holds. No second process is
-                        // spawned, so neither abort nor commit has anything of this alias to close
-                        // (#429).
-                        try {
-                            return await this.#prepareAttachment(
-                                workspaceId,
-                                plan.binding,
-                                plan.heldConnection,
-                                undefined,
-                                signal,
-                                stagedSecretsByAlias.get(plan.name),
-                            );
-                        } catch (cause) {
-                            if (signal.aborted) throw cause;
-                            this.#assertOpen();
-                            if (isDeterministicMcpFailure(cause)) {
-                                refreshed.set(plan.key, plan.invalidation);
-                            }
-                            console.error(`MCP server '${plan.name}' catalog refresh failed; the current catalog stays in service:`, cause);
-                            return plan.existing!;
-                        }
-                    }
-                    try {
-                        return await this.#prepareAttachment(
-                            workspaceId,
-                            plan.binding,
-                            plan.authorized ? plan.pending!.connection : undefined,
-                            undefined,
-                            signal,
-                            stagedSecretsByAlias.get(plan.name),
-                        );
-                    } catch (cause) {
-                        if (signal.aborted) throw cause;
-                        this.#assertOpen();
-                        if (failure === "reject") throw cause;
-                        const rt = await this.#loadClientRuntime();
-                        const refusal = cause instanceof ModuleActionError ? cause : rt.preparationError(plan.name, plan.binding.definition, undefined, cause);
-                        console.error(`MCP server '${plan.name}' unavailable: ${refusal.problem.detail}`, refusal.cause ?? refusal);
-                        return {
-                            ...plan.binding,
-                            ...(plan.secretDigest.length === 0 ? {} : { secretDigest: plan.secretDigest }),
-                            kind: "unavailable",
-                            problem: structuredClone(refusal.problem),
-                        };
-                    }
-                } finally {
-                    preparing.delete(plan.name);
-                    if (preparing.size > 0 && !signal.aborted) reportPreparing();
-                }
-            }));
-            // Preserve each failure after joining all aliases; one cancellation must not hide another's cleanup failure.
-            const rejections = new Set<unknown>();
-            for (const [index, plan] of plans.entries()) {
-                const result = settled[index];
-                if (result.status === "rejected") {
-                    rejections.add(result.reason);
-                    continue;
-                }
-                const attachment = result.value;
-                if (plan.mode === "pending") consumedPending.set(plan.name, plan.pending!);
-                if (plan.mode === "connect") {
-                    // Only a connection this attempt opened is the attempt's to close on abort.
-                    if (plan.authorized) consumedPending.set(plan.name, plan.pending!);
-                    else if (attachment.kind !== "unavailable") fresh.push(attachment);
-                }
-                next.set(plan.name, attachment);
-                if (attachment !== plan.existing) refreshed.set(plan.key, plan.invalidation);
-            }
-            if (rejections.size === 1) throw rejections.values().next().value;
-            if (rejections.size > 1) throw new AggregateError(rejections, "MCP workspace preparation failed.");
-        } catch (cause) {
-            const cleanup = [...await Promise.allSettled(fresh.map(({ connection }) => this.#closeOwned([connection])))];
-            const failures = cleanup.flatMap((result) => result.status === "rejected" ? errorsOf(result.reason) : []);
-            if (failures.length > 0) throw new AggregateError([cause, ...failures], "MCP workspace preparation and cleanup failed.");
-            throw cause;
-        }
-        for (const [name, attachment] of next) {
-            switch (attachment.kind) {
-                case "active": outcomes.set(name, { state: "active", detail: activeDetail(attachment) }); break;
-                case "unavailable": outcomes.set(name, { state: "unavailable", problem: attachment.problem }); break;
-                case "authorization-required": outcomes.set(name, {
-                    state: "authorization-required",
-                    authorization: attachment.authorizationUrl === undefined ? {} : { url: attachment.authorizationUrl },
-                }); break;
-            }
-        }
-        const needsUnavailableHelper = [...next.values()].some((attachment) => attachment.kind !== "active");
-        const rt = needsUnavailableHelper ? await this.#loadClientRuntime() : undefined;
-        const runtimes = [...next.values()].map((attachment) => attachment.kind === "active" ? attachment.runtime : rt!.unavailableRuntime(attachment));
-        const published: {
-            removed: Array<{ key: string; pending: PendingAuthorization; registered: boolean }>;
-            added: Array<{ key: string; pending: PendingAuthorization }>;
-        } = { removed: [], added: [] };
-        return {
-            runtimes,
-            documents: [],
-            outcomes,
-            snapshot: next,
-            // {§functionality-coordinator} The connected set and the pending register go live together,
-            // synchronously; the undo restores both if the registry rolls back.
-            publish: () => {
-                const before = this.#attachments.get(workspaceId);
-                this.#attachments.set(workspaceId, next);
-                for (const [name, pending] of consumedPending) {
-                    const key = this.#pendingKey(workspaceId, name);
-                    const registered = this.#pending.get(key) === pending;
-                    if (registered) this.#pending.delete(key);
-                    published.removed.push({ key, pending, registered });
-                }
-                // {§oauth-continuation} A client's challenge is independent of the published connection.
-                for (const [key, pending] of this.#pending) {
-                    if (!key.startsWith(`${workspaceId}:`)) continue;
-                    const rest = key.slice(`${workspaceId}:`.length);
-                    const subSep = rest.indexOf("\0");
-                    const name = subSep >= 0 ? rest.slice(0, subSep) : rest;
-                    const current = next.get(name);
-                    if (subSep >= 0 && current !== undefined && sameBinding(current, pending) && force !== name) {
-                        continue;
-                    }
-                    if (current !== undefined && current.kind !== "active" && sameBinding(current, pending)
-                        && (force !== name || (current.kind === "authorization-required" && current.authorizationUrl === undefined))) continue;
-                    this.#pending.delete(key);
-                    published.removed.push({ key, pending, registered: true });
-                }
-                for (const [name, attachment] of next) {
-                    if (attachment.kind !== "authorization-required" || attachment.authorizationUrl === undefined) continue;
-                    const key = this.#pendingKey(workspaceId, name);
-                    if (this.#pending.has(key)) continue;
-                    const pending: PendingAuthorization = {
-                        alias: attachment.alias,
-                        ...(attachment.origin === undefined ? {} : { origin: attachment.origin }),
-                        definition: attachment.definition,
-                        connection: attachment.connection,
-                        releaseWorkspace: this.#retain(workspaceId),
-                    };
-                    this.#pending.set(key, pending);
-                    published.added.push({ key, pending });
-                }
-                const wantsResidentLease = [...next.values()].some(
-                    (attachment) => attachment.kind === "active" && attachment.resident === true,
-                );
-                let acquiredResidentLease: (() => void) | undefined;
-                if (wantsResidentLease && !this.#residentLeases.has(workspaceId)) {
-                    acquiredResidentLease = this.#retain(workspaceId);
-                    this.#residentLeases.set(workspaceId, acquiredResidentLease);
-                }
-                return () => {
-                    if (acquiredResidentLease !== undefined) {
-                        if (this.#residentLeases.get(workspaceId) === acquiredResidentLease) {
-                            this.#residentLeases.delete(workspaceId);
-                        }
-                        acquiredResidentLease();
-                    }
-                    for (const { key, pending } of published.added) {
-                        if (this.#pending.get(key) === pending) this.#pending.delete(key);
-                        pending.releaseWorkspace();
-                    }
-                    for (const { key, pending, registered } of published.removed) if (registered) this.#pending.set(key, pending);
-                    published.added = [];
-                    published.removed = [];
-                    if (before === undefined) this.#attachments.delete(workspaceId);
-                    else this.#attachments.set(workspaceId, before);
-                };
-            },
-            commit: async () => {
-                for (const [alias, patch] of stagedSecretsByAlias) {
-                    await this.#secretStore.set(workspaceId, alias, patch, null);
-                }
-                const wantsResidentLease = [...next.values()].some(
-                    (attachment) => attachment.kind === "active" && attachment.resident === true,
-                );
-                if (!wantsResidentLease) {
-                    const release = this.#residentLeases.get(workspaceId);
-                    if (release !== undefined) {
-                        this.#residentLeases.delete(workspaceId);
-                        release();
-                    }
-                }
-                // {§mcp-setup} A published snapshot acknowledges only
-                // its captured invalidation, never a newer notification or an aborted candidate.
-                for (const [key, invalidation] of refreshed) {
-                    if (this.#dirty.get(key) === invalidation) this.#clearCatalogRefresh(key);
-                }
-                for (const key of this.#dirty.keys()) {
-                    if (key.startsWith(`${workspaceId}:`) && !next.has(key.slice(`${workspaceId}:`.length))) {
-                        this.#clearCatalogRefresh(key);
-                    }
-                }
-                // {§mcp-host-composition} A fresh connection or an accepted sign-in answers a refusal; withdrawal forgets it.
-                for (const key of [...this.#challenged]) {
-                    if (key.startsWith(`${workspaceId}:`) && (answered.has(key) || !next.has(key.slice(`${workspaceId}:`.length)))) {
-                        this.#challenged.delete(key);
-                    }
-                }
-                // {§mcp-event-watch} Retire passive background event watchers when their server disconnects, re-prepares, or drops the event.
-                this.#abortBackgroundWatchers((w) => {
-                    if (w.workspaceId !== workspaceId) return false;
-                    const current = next.get(w.server);
-                    if (current === undefined || current.kind !== "active" || current.connection !== w.connection) {
-                        return true;
-                    }
-                    return !(current.executor.catalog.events ?? []).some((ev) => ev.name === w.event);
-                });
-                const retained = new Set([...next.values()].flatMap((attachment) => attachmentConnection(attachment) ?? []));
-                const pendingConnections = new Set([...this.#pending.values()].map(({ connection }) => connection));
-                const obsolete = [...previous.values()]
-                    .flatMap((attachment) => attachmentConnection(attachment) ?? [])
-                    .filter((connection) => !retained.has(connection) && !pendingConnections.has(connection));
-                for (const { pending } of published.removed) {
-                    pending.releaseWorkspace();
-                    if (!retained.has(pending.connection)) obsolete.push(pending.connection);
-                }
-                published.removed = [];
-                if (obsolete.length > 0) {
-                    try {
-                        await this.#closeOwned(obsolete);
-                    } catch (cause) {
-                        throw actionError(
-                            "obsolete-connection-close-failed",
-                            500,
-                            "The MCP capability change committed, but an obsolete connection did not close cleanly.",
-                            { workspaceId, committed: true, retryable: false },
-                            cause,
-                        );
-                    }
-                }
-            },
-            abort: async () => {
-                await this.#closeOwned(fresh.map(({ connection }) => connection));
-            },
-        };
+    #prepare(
+        preparation: FunctionalityPreparation<McpServerDefinition, Snapshot>,
+    ): Promise<FunctionalityPrepared<RuntimeRegistration, Snapshot>> {
+        return prepareMcpWorkspace(this.#preparationHost(), preparation);
     }
 
     async #teardown(snapshot: Snapshot, identity: WorkspaceCapabilityIdentity): Promise<void> {
@@ -1827,8 +900,7 @@ export default class Module implements DaemonModule<SetupSeam> {
 
     async #stop(): Promise<void> {
         this.#closed = true;
-        this.#abortBackgroundWatchers(() => true);
-        this.#passiveAppendQueues.clear();
+        this.#eventWatchers.clear();
         this.#openWork.close();
         for (const timer of this.#refreshTimers.values()) clearTimeout(timer);
         this.#refreshTimers.clear();
