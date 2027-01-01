@@ -671,3 +671,238 @@ test(
         }
     },
 );
+
+test(
+    "{§acp-session-owner} {§acp-proposal-resolve} {§acp-daemon-client}: sibling sessions with interactive, non-interactive+request_approval, and unattended postures coexist in one workspace without clobbering acp://operator and survive reconnect (#1890)",
+    { timeout: 30_000 },
+    async () => {
+        await import(join(SERVICE, "test/setup.ts"));
+        const [
+            { default: Daemon },
+            { makeMockResponse },
+            { waitForDb },
+            { Mock },
+            { PlurnkAcpClient },
+        ] = await Promise.all([
+            import(join(SERVICE, "src/server/Daemon.ts")),
+            import(join(SERVICE, "test/intg/_mock.ts")),
+            import(join(SERVICE, "test/intg/_rpc.ts")),
+            import("@plurnk/plurnk-providers"),
+            import("../../src/client.ts"),
+        ]);
+        const db = await openTestDatabase();
+        const http = await bindListener();
+        const daemon = new Daemon({
+            db,
+            http,
+            nodeModulesPath: join(SERVICE, "node_modules"),
+            provider: new Mock({
+                contextWindow: 32768,
+                responses: [
+                    // 1. `#inline` (`interactive: false`) runs `sh` -> fails immediately with 400 `no_review_channel`
+                    makeMockResponse('await plurnk.sh({ command: "echo inline-blocked" });'),
+                    makeMockResponse('await plurnk.done({ text: "Inline rejected fast." });'),
+                    // 2. `#room` (`interactive: false, tools: ["request_approval"]`) runs `sh` (approved via permission gate) + `question` (501 interaction-unsupported)
+                    makeMockResponse('await plurnk.sh({ command: "echo room-approved" });'),
+                    makeMockResponse(
+                        'await plurnk.question({"message":"Room form?","requestedSchema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}});',
+                    ),
+                    makeMockResponse('await plurnk.done({ text: "Room completed." });'),
+                    // 3. `#dm` (`interactive: true`) STILL has both `request_approval` AND `question` intact (even after auxiliary `interactive: false` attach!)
+                    makeMockResponse('await plurnk.sh({ command: "echo dm-approved" });'),
+                    makeMockResponse(
+                        'await plurnk.question({"message":"DM form?","requestedSchema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}});',
+                    ),
+                    makeMockResponse('await plurnk.done({ text: "DM completed." });'),
+                    // 4. `#room` after WebSocket disconnect + auto-reconnect STILL delivers `session/request_permission`
+                    makeMockResponse('await plurnk.sh({ command: "echo room-after-reconnect" });'),
+                    makeMockResponse('await plurnk.done({ text: "Room reconnected ok." });'),
+                ],
+            }),
+        });
+
+        const openedRoomSockets: Array<{ close: () => void }> = [];
+        const RoomWs = function (
+            this: unknown,
+            url: string,
+            protocols?: string | string[],
+        ) {
+            const sock = new (WsConstructor as unknown as new (u: string, p?: string | string[]) => { close: () => void })(
+                url,
+                protocols,
+            );
+            openedRoomSockets.push(sock);
+            return sock;
+        } as unknown as typeof WsConstructor;
+
+        let dmPermissions = 0;
+        let dmElicitations = 0;
+        let roomPermissions = 0;
+        let roomElicitations = 0;
+
+        const baseUrl = `http://127.0.0.1:${http.httpAddress().port}/acp`;
+        const dmClient = new PlurnkAcpClient({
+            url: baseUrl,
+            transport: "websocket",
+            WebSocket: WsConstructor,
+            onPermissionRequest: async () => {
+                dmPermissions += 1;
+                return { outcome: { outcome: "selected", optionId: "allow_once" } };
+            },
+            onElicitationRequest: async () => {
+                dmElicitations += 1;
+                return { action: "accept", content: { ok: true } };
+            },
+        });
+        const roomClient = new PlurnkAcpClient({
+            url: baseUrl,
+            transport: "websocket",
+            WebSocket: RoomWs,
+            onPermissionRequest: async () => {
+                roomPermissions += 1;
+                return { outcome: { outcome: "selected", optionId: "allow_once" } };
+            },
+            onElicitationRequest: async () => {
+                roomElicitations += 1;
+                return { action: "accept", content: { ok: true } };
+            },
+        });
+        const auxClient = new PlurnkAcpClient({
+            url: baseUrl,
+            transport: "websocket",
+            WebSocket: WsConstructor,
+        });
+
+        try {
+            await daemon.start();
+
+            const dm = await dmClient.ensureSession({
+                cwd: "/tmp/owner-isolation-1890",
+                workspaceName: "plurnkbot",
+                sessionName: "dm",
+                interactive: true,
+            });
+            const room = await roomClient.ensureSession({
+                cwd: "/tmp/owner-isolation-1890",
+                workspaceName: "plurnkbot",
+                sessionName: "room",
+                interactive: false,
+                tools: ["request_approval"],
+            });
+            const inline = await auxClient.ensureSession({
+                cwd: "/tmp/owner-isolation-1890",
+                workspaceName: "plurnkbot",
+                sessionName: "inline",
+                interactive: false,
+            });
+
+            const [workspace] = await daemon.listWorkspaces();
+            assert.ok(workspace);
+
+            // Step 1: `#inline` fails `review` proposal immediately with `400 no_review_channel`
+            await auxClient.prompt({
+                sessionId: inline.sessionId,
+                prompt: [{ type: "text", text: "Run unattended inline task." }],
+            });
+            const inlineRow = await daemon.readSession({ workspaceId: workspace.id, identity: { name: "inline" } });
+            assert.ok(inlineRow);
+            assert.equal(inlineRow.owner, "acp://operator/noninteractive");
+            await waitForDb(
+                () => daemon.listSessionLoops({ workspaceId: workspace.id, sessionId: inlineRow.id }),
+                (loops: Array<{ terminalResult: { status: number } | null }>) =>
+                    loops.some(({ terminalResult }) => terminalResult?.status === 200),
+            );
+            const inlineLogs: Array<{ op: string; statusRx: number }> = await daemon.readLog({
+                workspaceId: workspace.id,
+                sessionId: inlineRow.id,
+            });
+            assert.equal(
+                inlineLogs.find((e) => e.op === "sh")?.statusRx,
+                400,
+                "unattended #inline rejects review proposal fast with 400 no_review_channel",
+            );
+
+            // Step 2: `#room` approves `sh` via `session/request_permission` while `question` fails fast with `501`
+            await roomClient.prompt({
+                sessionId: room.sessionId,
+                prompt: [{ type: "text", text: "Run room task." }],
+            });
+            const roomRow = await daemon.readSession({ workspaceId: workspace.id, identity: { name: "room" } });
+            assert.ok(roomRow);
+            assert.equal(roomRow.owner, "acp://operator/noninteractive?tools=request_approval");
+            await waitForDb(
+                () => daemon.listSessionLoops({ workspaceId: workspace.id, sessionId: roomRow.id }),
+                (loops: Array<{ terminalResult: { status: number } | null }>) =>
+                    loops.some(({ terminalResult }) => terminalResult?.status === 200),
+            );
+            assert.equal(roomPermissions, 1, "#room received and approved session/request_permission");
+            assert.equal(roomElicitations, 0, "#room suppressed mid-turn elicitation/create");
+            const roomLogs: Array<{ op: string; statusRx: number }> = await daemon.readLog({
+                workspaceId: workspace.id,
+                sessionId: roomRow.id,
+            });
+            assert.equal(roomLogs.find((e) => e.op === "sh")?.statusRx, 200);
+            assert.equal(
+                roomLogs.some((e) => e.statusRx === 501),
+                true,
+                "#room fails plurnk.question fast with 501 interaction-unsupported",
+            );
+
+            // Step 3: Auxiliary `ensureSession({ sessionId: dm.sessionId, interactive: false })` on `auxClient`
+            //         does NOT clobber `#dm` while `dmClient` remains connected!
+            await auxClient.ensureSession({
+                cwd: "/tmp/owner-isolation-1890",
+                sessionId: dm.sessionId,
+                interactive: false,
+            });
+            await auxClient.setSessionTitle({
+                sessionId: dm.sessionId,
+                title: "Owner DM",
+            });
+            const dmRow = await daemon.readSession({ workspaceId: workspace.id, identity: { name: "dm" } });
+            assert.ok(dmRow);
+            assert.equal(dmRow.owner, "acp://operator");
+
+            await dmClient.prompt({
+                sessionId: dm.sessionId,
+                prompt: [{ type: "text", text: "Run interactive DM task." }],
+            });
+            await waitForDb(
+                () => daemon.listSessionLoops({ workspaceId: workspace.id, sessionId: dmRow.id }),
+                (loops: Array<{ terminalResult: { status: number } | null }>) =>
+                    loops.some(({ terminalResult }) => terminalResult?.status === 200),
+            );
+            assert.equal(dmPermissions, 1, "#dm still received session/request_permission");
+            assert.equal(dmElicitations, 1, "#dm still received elicitation/create");
+
+            // Step 4: Drop `roomClient`'s WebSocket and prompt again — `#reconnectTrackedSessions` preserves
+            //         `tools: ["request_approval"]` so `#room` still reviews `sh` proposals after reconnect!
+            let disconnected = false;
+            roomClient.onDisconnect(() => {
+                disconnected = true;
+            });
+            openedRoomSockets[0]?.close();
+            await waitForDb(
+                async () => disconnected,
+                (d: boolean) => d,
+            );
+            await roomClient.prompt({
+                sessionId: room.sessionId,
+                prompt: [{ type: "text", text: "Run room task after reconnect." }],
+            });
+            await waitForDb(
+                () => daemon.listSessionLoops({ workspaceId: workspace.id, sessionId: roomRow.id }),
+                (loops: Array<{ terminalResult: { status: number } | null }>) =>
+                    loops.length >= 2 && loops.every(({ terminalResult }) => terminalResult?.status === 200),
+            );
+            assert.equal(roomPermissions, 2, "#room still received session/request_permission after auto-reconnect");
+        } finally {
+            auxClient.close();
+            roomClient.close();
+            dmClient.close();
+            await daemon.stop();
+            await http.close();
+            await db.close();
+        }
+    },
+);

@@ -159,6 +159,7 @@ export interface EnsureSessionOptions {
     readonly attenuate?: boolean;
     readonly control?: boolean;
     readonly interactive?: boolean;
+    readonly tools?: readonly string[];
     readonly activate?: boolean;
     readonly bodies?: "inline" | "link";
     readonly reasoning?: "inline" | "link";
@@ -1690,9 +1691,13 @@ export class PlurnkAcpClient {
             ...existing?.plurnkMeta,
         };
         if (isRecord(rawMeta) && isRecord(rawMeta.plurnk)) {
+            if (rawMeta.plurnk.interactive !== undefined && rawMeta.plurnk.tools === undefined) {
+                delete nextPlurnk.tools;
+            }
             for (const key of [
                 "control",
                 "interactive",
+                "tools",
                 "bodies",
                 "reasoning",
                 "projection",
@@ -1702,7 +1707,8 @@ export class PlurnkAcpClient {
                 "descendants",
             ]) {
                 if (rawMeta.plurnk[key] !== undefined) {
-                    nextPlurnk[key] = rawMeta.plurnk[key];
+                    const val = rawMeta.plurnk[key];
+                    nextPlurnk[key] = Array.isArray(val) ? [...val] : val;
                 }
             }
         }
@@ -1787,6 +1793,7 @@ export class PlurnkAcpClient {
             ...(options.attenuate !== undefined ? { attenuate: options.attenuate } : {}),
             ...(options.control !== undefined ? { control: options.control } : {}),
             ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
+            ...(options.tools !== undefined ? { tools: [...options.tools] } : {}),
             ...(options.activate !== undefined ? { activate: options.activate } : {}),
             ...(options.bodies !== undefined ? { bodies: options.bodies } : {}),
             ...(options.reasoning !== undefined ? { reasoning: options.reasoning } : {}),
@@ -1919,10 +1926,27 @@ export class PlurnkAcpClient {
         params: PromptRequest,
         options?: { readonly retryOnMidFlightAbort?: boolean },
     ): Promise<PromptResponse> {
-        return await this.#withAutoReconnect(
+        const res = await this.#withAutoReconnect(
             (conn) => conn.agent.request(methods.agent.session.prompt, params),
             options,
         );
+        if (isRecord(params._meta) && isRecord(params._meta.plurnk) && params._meta.plurnk.control !== false) {
+            const p = params._meta.plurnk;
+            if (p.interactive !== undefined || p.tools !== undefined) {
+                const canonicalId = this.#resolveTrackedSessionId(params.sessionId);
+                const tracked = this.#boundSessions.get(canonicalId);
+                if (tracked !== undefined) {
+                    this.#trackBoundSession(canonicalId, tracked.cwd, {
+                        plurnk: {
+                            ...(p.control !== undefined ? { control: p.control } : {}),
+                            ...(p.interactive !== undefined ? { interactive: p.interactive } : {}),
+                            ...(p.tools !== undefined ? { tools: p.tools } : {}),
+                        },
+                    });
+                }
+            }
+        }
+        return res;
     }
 
     async cancelSession(params: CancelSessionNotification): Promise<void> {

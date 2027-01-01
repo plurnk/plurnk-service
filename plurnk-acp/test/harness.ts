@@ -162,6 +162,15 @@ export interface Harness {
             readonly value: unknown;
         }>;
         readonly workspaceEnvOverrides: Map<number, Record<string, string>>;
+        readonly sessionOwners: Map<
+            string,
+            {
+                readonly workspaceId: number;
+                readonly address: string;
+                readonly tools: readonly string[];
+                readonly interactive: boolean;
+            }
+        >;
         readonly proposals: ProposalProjection[];
         readonly resolvedProposals: Array<{ logEntryId: number; resolution: ProposalResolution }>;
         readonly interactions: ClientInteractionProjection[];
@@ -189,8 +198,12 @@ export interface Harness {
         readonly entryContents: Map<string, string>;
         readonly entryMimetypes: Map<string, string>;
         readonly sessions: Array<
-            Omit<ApplicationSessionProjection, "archivedAt" | "title" | "capabilityScope" | "visibility"> & {
+            Omit<
+                ApplicationSessionProjection,
+                "owner" | "archivedAt" | "title" | "capabilityScope" | "visibility"
+            > & {
                 workspaceId: number;
+                owner: string;
                 archivedAt: string | null;
                 title?: string | null;
                 capabilityScope?: readonly string[] | null;
@@ -433,6 +446,17 @@ export const createHarness = async (options?: {
     const moduleEntries = new Map<string, { value: unknown; updatedAt: string }>();
     const moduleEntryWrites: Harness["port"]["moduleEntryWrites"] = [];
     const workspaceEnvOverrides = new Map<number, Record<string, string>>();
+    const sessionOwners: Harness["port"]["sessionOwners"] = new Map([
+        [
+            "1\0acp://operator",
+            {
+                workspaceId: 1,
+                address: "acp://operator",
+                tools: ["request_approval", "question", "mcp_input_required"],
+                interactive: true,
+            },
+        ],
+    ]);
 
     const port: Harness["port"] = {
         workspaces,
@@ -451,6 +475,7 @@ export const createHarness = async (options?: {
         entryMimetypes,
         moduleEntryWrites,
         workspaceEnvOverrides,
+        sessionOwners,
         registerToken(token, claims) {
             customTokens.set(token, claims);
         },
@@ -505,12 +530,49 @@ export const createHarness = async (options?: {
             return { host: "127.0.0.1", port: portNum };
         },
         credentials,
-        registerSessionOwner: async () => {},
-        claimSessionOwner: async ({ owner }) => ({
-            address: owner,
-            tools: ["request_approval", "question", "mcp_input_required"],
-            interactive: true,
-        }),
+        registerSessionOwner: async (workspaceId, owner) => {
+            sessionOwners.set(`${workspaceId}\0${owner.address}`, {
+                workspaceId,
+                address: owner.address,
+                tools: [...owner.tools],
+                interactive: owner.interactive,
+            });
+        },
+        claimSessionOwner: async ({ workspaceId, sessionId, owner }) => {
+            const subtree = new Set<number>([sessionId]);
+            let changed = true;
+            while (changed) {
+                changed = false;
+                for (const s of sessions) {
+                    if (
+                        s.workspaceId === workspaceId &&
+                        s.parentSessionId !== null &&
+                        subtree.has(s.parentSessionId) &&
+                        !subtree.has(s.id)
+                    ) {
+                        subtree.add(s.id);
+                        changed = true;
+                    }
+                }
+            }
+            for (const s of sessions) {
+                if (s.workspaceId === workspaceId && subtree.has(s.id)) {
+                    s.owner = owner;
+                }
+            }
+            for (let i = 0; i < interactions.length; i += 1) {
+                const item = interactions[i];
+                if (item !== undefined && subtree.has(item.sessionId)) {
+                    interactions[i] = { ...item, recipient: owner };
+                }
+            }
+            const registered = sessionOwners.get(`${workspaceId}\0${owner}`);
+            return {
+                address: owner,
+                tools: registered !== undefined ? [...registered.tools] : ["request_approval", "question", "mcp_input_required"],
+                interactive: registered?.interactive ?? true,
+            };
+        },
         configurationNotices: () => [],
         listClientDisplayCapabilities: async () => [],
         listModuleActions: () => [
@@ -1809,7 +1871,7 @@ export const createHarness = async (options?: {
                 sourceSessionId: donorId,
             };
         },
-        createSession: async ({ workspaceId, name, capabilityScope }) => {
+        createSession: async ({ workspaceId, name, owner, capabilityScope }) => {
             if (name === "_plurnk") {
                 const err: ProblemError = new Error("Reserved session name");
                 err.problem = {
@@ -1829,7 +1891,7 @@ export const createHarness = async (options?: {
                 name: name ?? `session-${sessions.length + 1}`,
                 createdAt: "2026-10-25T00:00:00.000Z",
                 origin: "model",
-                owner: "acp://operator",
+                owner: owner ?? "acp://operator",
                 parentSessionId: null,
                 kind: "root",
                 lifecycle: "idle",

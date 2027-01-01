@@ -1138,6 +1138,19 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             });
             const sessionName = forked.sessionName ?? forkedSession?.name ?? String(forked.sessionId);
             const newSessionId = formatSessionId(parent.workspaceId, sessionName);
+            const forkOwnerMeta = {
+                ...(parent.control === true && parent.ownerInteractive !== undefined
+                    ? { interactive: parent.ownerInteractive }
+                    : parent.control === false
+                      ? { control: false }
+                      : {}),
+                ...(parent.control === true && parent.ownerTools !== undefined
+                    ? { tools: [...parent.ownerTools] }
+                    : {}),
+                ...(plurnkMeta.control !== undefined ? { control: plurnkMeta.control } : {}),
+                ...(plurnkMeta.interactive !== undefined ? { interactive: plurnkMeta.interactive } : {}),
+                ...(plurnkMeta.tools !== undefined ? { tools: [...plurnkMeta.tools] } : {}),
+            };
             const forkedBound = await resolveSessionBinding(
                 seam,
                 httpOrigin(),
@@ -1145,7 +1158,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 newSessionId,
                 ctx.params.cwd,
                 false,
-                undefined,
+                Object.keys(forkOwnerMeta).length > 0 ? { plurnk: forkOwnerMeta } : undefined,
                 opts.historyPageChars,
                 activeScopes,
                 bindingOptions(),

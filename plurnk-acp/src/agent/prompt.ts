@@ -31,10 +31,11 @@ import {
 } from "../session-commands.ts";
 import {
     assertPeerSessionCeiling,
+    computeEffectiveSessionOwnerPosture,
     evaluatePeerCapabilities,
     extractPlurnkMeta,
     parseRequestedSessionScope,
-    registerAcpSessionOwner,
+    resolveAcpOwnerPosture,
     resolveCallerIdentity,
     resolveSessionBinding,
     throwAcpInsufficientScope,
@@ -221,9 +222,40 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                 !actorOnly &&
                 existingBound !== undefined &&
                 plurnkMeta.control !== false &&
-                (plurnkMeta.interactive !== undefined || plurnkMeta.tools !== undefined)
+                (plurnkMeta.interactive !== undefined ||
+                    plurnkMeta.tools !== undefined ||
+                    existingBound.control !== true)
             ) {
-                await registerAcpSessionOwner(seam, bound.workspaceId, plurnkMeta);
+                const priorFallback =
+                    existingBound.control === true &&
+                    existingBound.ownerInteractive !== undefined &&
+                    existingBound.ownerTools !== undefined
+                        ? {
+                              interactive: existingBound.ownerInteractive,
+                              tools: existingBound.ownerTools,
+                          }
+                        : undefined;
+                const peerPosture = resolveAcpOwnerPosture(plurnkMeta, priorFallback);
+                existingBound.control = true;
+                existingBound.ownerInteractive = peerPosture.interactive;
+                existingBound.ownerTools = peerPosture.tools;
+                const effectivePosture = computeEffectiveSessionOwnerPosture(
+                    peerPosture,
+                    peer,
+                    bound.workspaceId,
+                    bound.sessionId,
+                    peers,
+                );
+                await seam.registerSessionOwner(bound.workspaceId, {
+                    address: effectivePosture.address,
+                    tools: [...effectivePosture.tools],
+                    interactive: effectivePosture.interactive,
+                });
+                await seam.claimSessionOwner({
+                    workspaceId: bound.workspaceId,
+                    sessionId: bound.sessionId,
+                    owner: effectivePosture.address,
+                });
             }
             const callerIdentity = resolveCallerIdentity(
                 seam,
