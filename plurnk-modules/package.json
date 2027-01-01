@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-modules",
-    "version": "14.12.0",
+    "version": "14.12.1",
     "description": "The Plurnk daemon module contract: the lifecycle a module implements and the base seam it receives.",
     "keywords": [
         "plurnk",

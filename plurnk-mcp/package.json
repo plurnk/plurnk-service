@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-mcp",
-    "version": "14.12.0",
+    "version": "14.12.1",
     "description": "Model Context Protocol (MCPv2) outbound host and inbound /mcp Streamable HTTP server module for Plurnk, with OAuth 2.1, WAG, tasks, and SEP-2640 skills.",
     "keywords": [
         "plurnk",

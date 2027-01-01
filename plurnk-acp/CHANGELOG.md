@@ -1,5 +1,13 @@
 # @plurnk/plurnk-acp
 
+## 14.12.1
+
+### Patch Changes
+
+- aace167: Isolate per-session ACP owner interactivity across sibling sessions and
+  concurrent control peers, and forward and preserve `tools` in
+  `PlurnkAcpClient` and `PlurnkActorSession` across reconnects (#1890).
+
 ## 14.12.0
 
 ### Patch Changes

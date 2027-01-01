@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-mimetypes-application-sarif",
-    "version": "14.12.0",
+    "version": "14.12.1",
     "description": "application/sarif+json (OASIS SARIF 2.1.0) mimetype handler for plurnk-service. Finding triage Markdown, run/finding symbols, and source-located JSONPath/XPath queries.",
     "keywords": [
         "plurnk",
