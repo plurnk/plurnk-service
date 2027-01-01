@@ -256,7 +256,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 for (const proto of protocols) {
                     if (!proto.toLowerCase().startsWith("bearer.")) return proto;
                 }
-                return false;
+                return protocols.values().next().value ?? false;
             },
         });
         this.#acpServer = new AcpServer({
