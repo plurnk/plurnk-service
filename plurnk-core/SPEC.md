@@ -258,7 +258,7 @@ flowchart LR
 | Disk source | Durable body and materialization rule |
 | --- | --- |
 | Text within `PLURNK_SERVICE_FILE_MATERIALIZE_MAX_BYTES` (`-1` unlimited, or positive integer) | Verbatim Unicode under the detected textual mimetype; READ and EDIT use the snapshot. |
-| Binary with or without readable projection | Bounded by {§mimetype-binary-input}: readable projections store derived `text/markdown` (EDIT returns 415); unprojectable binaries store an empty marker under the binary mimetype (READ uses {§binary-parity}, EDIT returns 415). |
+| Binary with or without readable projection | Bounded by {§mimetype-binary-input}: readable projections store derived `text/markdown` (EDIT returns 415); unprojectable binaries store an empty marker under the binary mimetype (READ projects a concise binary summary via {§binary-parity}, EDIT returns 415). |
 | Oversized or failed acquisition | Remains a member with an empty body channel carrying a durable 413/failure producer result; stat-gated until policy or file metadata changes, while whole-file KILL streams a digest without materializing the body. |
 
 Search maintenance deduplicates by hashing the representation's `content_hash` ({§tokenomics}), mimetype, reader identity, and `PLURNK_SERVICE_SEARCH_EXCLUDE` pattern without loading unchanged channel bodies into the process:
@@ -465,7 +465,7 @@ Core enforces `manifest.writableBy` before invoking mutation handlers (returning
 | Boundary | Contract |
 | --- | --- |
 | Write-time detection vs. projection | Scheme writes resolve mimetypes via `PathMimetype` / `mimetypes.detect` and invoke handlers only to derive a sibling `#readable` Markdown channel when eligible ({§channel-selection}) — never invoking structural queries at write time. |
-| Binary classification & source projection | `MimetypeBinary` uses `mimetypes.classify` to govern UTF-8 decoding, binary `EDIT` refusals (`415`), raw byte `READ` slicing ({§binary-parity}), and search exclusion. Binary files with a readable handler (e.g., PDF facts) persist derived Unicode and refresh when `projectionIdentity(mimetype)` changes; over-limit or unprojectable binary sources record `sourceProjection.disposition` (`"input-limit"` or `"unavailable"`) and remain byte-readable. |
+| Binary classification & source projection | `MimetypeBinary` uses `mimetypes.classify` to govern UTF-8 decoding, binary `EDIT` refusals (`415`), concise binary `READ` summaries ({§binary-parity}), and search exclusion. Binary files with a readable handler (e.g., PDF facts) persist derived Unicode and refresh when `projectionIdentity(mimetype)` changes; over-limit or unprojectable binary sources record `sourceProjection.disposition` (`"input-limit"` or `"unavailable"`) and project concise `<mimetype>, <N> bytes` summaries on `READ`. |
 
 ---
 
@@ -559,12 +559,12 @@ mcp({ server: "plurnk", tool: "read", arguments: { path: "<target>", range: "<sc
 | Glob / folder target, `<pattern>` (with optional `<scope>`) | Fans out into one exact pattern `READ` receipt per matching resource in `FIND` order (with `attrs.fanout`), or one `204` receipt on the glob when none match. |
 | Glob / folder target, no pattern | Fans out into one ordinary preview `READ` receipt per matched resource. |
 
-### §binary-parity Binary parity and byte views
+### §binary-parity Binary parity
 
 Binary resources participate in `READ`, `FIND`, `COPY`, `MOVE`, and `KILL` without base64 text corruption:
 
-- **Storage & transfer**: DB entries store binary channels as base64 in `content` with their binary `mimetype`; `COPY` and `MOVE` transfer exact bytes (whole, by 1-indexed byte range `<B1,B2>`, by byte- insertion `<B>`, or by regex/glob/FTS byte pattern) across files and entries. Textual anchors (`@xxxxx`) and 4-position character spans on binary targets fail `416`.
-- **Concise binary summary vs. byte view (`#bytes`)**: Patternless fragment-less default-channel `READ` on any binary channel (when not marked `sourceProjection.disposition === "input-limit"`) — unscoped when no `#readable` sibling channel exists, or whole-resource `range: "1,-1"` — projects concise `text/markdown` facts (the installed binary handler's readable summary when available, else `"<mimetype>, <N> bytes"`, preserving `sourceMimetype`, suppressing line anchors, and attaching native media for `image/*`, `audio/*`, and `application/pdf` under {§log-wire-format}); `#bytes`, byte-pattern `READ`s, explicit byte sub-ranges `<B1,B2>`, and `input-limit` fallbacks project one lowercase hex octet per line (`1:89\n2:50...`) with `unit: "byte"` while preserving the source `mimetype`. Patternless byte-window `READ`s enforce `PLURNK_MIMETYPES_BINARY_INPUT_MAX_BYTES` (`413 bytes-too-large`) on the requested byte window `[B1, B2]` and pre-check {§tokenomics} single-read and remaining-budget limits from deterministic hex-line geometry before reading `ByteSource` bytes.
+- **Storage & transfer**: DB entries store binary channels as base64 in `content` with their binary `mimetype`; `COPY` and `MOVE` transfer exact bytes (whole, by 1-indexed byte range `<B1,B2>`, by byte insertion `<B>`, or by regex/glob byte pattern) across files and entries. Textual anchors (`@xxxxx`) and 4-position character spans on binary targets fail `416`.
+- **Concise binary `READ` summaries**: Patternless default-channel `READ` on any binary channel projects concise `text/markdown` facts — the installed binary handler's readable summary when within {§mimetype-binary-input} (attaching native media for `image/*`, `audio/*`, and `application/pdf` under {§log-wire-format}), else `"<mimetype>, <N> bytes"` using only `ByteSource.size()` without loading disk bytes — preserving `sourceMimetype` and suppressing line anchors. Binary pattern `READ`s and non-default binary channels refuse `415 binary-read-unsupported`; byte-level inspection runs through workspace executors (`python3`, `js`, `sh`).
 - **Binary `FIND`**: searches raw decoded bytes for regex/glob byte runs and never indexes or matches base64 text.
 
 ## §log-history-projection The Log

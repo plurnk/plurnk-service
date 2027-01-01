@@ -25,7 +25,7 @@ Read and modify web resources through addressable http, https, ws, wss, and sse 
 | `text/event-stream` (SSE, any method) | One `application/jsonl` `{event?, id?, data}` line per event after `102` | Initial response in `#header` |
 | Configured textual response | Complete decoded text under its declared type and charset | Status and headers in `#header` |
 | Origin HTTP `4xx`/`5xx` | Preserve available origin text or bytes | Exact `http-response-status` Problem on origin-backed channels; `#header` remains readable |
-| Binary response | Original bytes (shown as hex in `#bytes`, native media attached when supported) | Facts/text in `#readable` when available; evidence in `#header` |
+| Binary response | Original bytes (concise summary on `read`; native media attached when supported) | Facts/text in `#readable` when available; evidence in `#header` |
 
 - `422 no-readable-projection` on `#readable` means the local reader produced no readable text; `413 projection-input-limit` means the response exceeded the byte ceiling; `404 channel-not-found` lists the available channels.
 - For SSE (`text/event-stream` from GET, POST, PUT, or PATCH), opening returns `102` while events stream as `application/jsonl` lines (`{"event":"tick","id":"7","data":"payload"}`); while open, `read` (for example `"range": "-10,-1"`) and `find` (for example `"pattern": "$[?(@.event == 'tick')]"`) inspect the live channel in place (`409` if conflicting `headers` are supplied), and origin close settles at `200` (`499` on cancellation, `502` on transfer failure).

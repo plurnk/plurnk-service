@@ -372,7 +372,7 @@ test("{§scheme-operation-dispatch} bytes declared as text retain exact UTF-8 ra
     } finally { await db.close(); }
 });
 
-test("{§binary-parity} a binary entry stores its bytes base64, projects concise facts on default READ across media and non-media binaries, and READs back as the hex byte view on #bytes (#1696, #1891)", async () => {
+test("{§binary-parity} a binary entry stores its bytes base64, projects concise facts on default READ across media and non-media binaries, and refuses #bytes with 404 (#1898)", async () => {
     const db = await openMigrated();
     try {
         const workspaceId = await insertWorkspace(db, `binentry-read-${crypto.randomUUID()}`);
@@ -391,12 +391,8 @@ test("{§binary-parity} a binary entry stores its bytes base64, projects concise
         assert.equal(mediaRead.sourceMimetype, "image/png");
         assert.match(mediaRead.content ?? "", /PNG image, 1×1 px, \d+ bytes/u);
 
-        const read = await readThroughScheme("workspace", null, binaryReadStmt("stash.png", "bytes"), ctx);
-        assert.equal(read.status, 200, "a #bytes READ of the binary entry succeeds");
-        assert.equal(read.mimetype, "image/png", "the byte view never relabels the source mimetype");
-        assert.equal(read.projection, "hex", "it projects as the hex byte view");
-        assert.equal(read.startLine, 1, "the byte window starts at byte 1");
-        assert.match(read.content ?? "", /^89\n50\n4e\n47\n/, "one hex octet per line, opening on the PNG signature 89 50 4e 47");
+        const missingBytes = await readThroughScheme("workspace", null, binaryReadStmt("stash.png", "bytes"), ctx);
+        assert.equal(missingBytes.status, 404, "retired #bytes channel returns 404 channel-not-found");
 
         const rawBin = await EntryCrud.writeEntry({ authority: "", pathname: "/stash.bin" }, { channels: { body: { content: "", bytes: PNG, mimetype: "application/octet-stream" } } }, ctx, "workspace");
         assert.equal(rawBin.status, 201);
@@ -405,15 +401,10 @@ test("{§binary-parity} a binary entry stores its bytes base64, projects concise
         assert.equal(binSummary.mimetype, "text/markdown");
         assert.equal(binSummary.sourceMimetype, "application/octet-stream");
         assert.equal(binSummary.content, `application/octet-stream, ${PNG.length} bytes`);
-        const binBytes = await readThroughScheme("workspace", null, binaryReadStmt("stash.bin", "bytes"), ctx);
-        assert.equal(binBytes.status, 200);
-        assert.equal(binBytes.mimetype, "application/octet-stream");
-        assert.equal(binBytes.projection, "hex");
-        assert.match(binBytes.content ?? "", /^89\n50\n4e\n47\n/);
     } finally { await db.close(); }
 });
 
-test("{§binary-parity} a READ pattern selects source bytes, retaining byte coordinates and exact evidence", async () => {
+test("{§binary-parity} a binary pattern READ refuses with 415 binary-read-unsupported (#1898)", async () => {
     await using db = await openMigrated();
     const workspaceId = await insertWorkspace(db, `binpattern-${crypto.randomUUID()}`);
     const sessionId = await insertSession(db, workspaceId);
@@ -421,18 +412,8 @@ test("{§binary-parity} a READ pattern selects source bytes, retaining byte coor
     await EntryCrud.writeEntry({ authority: "", pathname: "/stash.png" }, { channels: { body: { content: "", bytes: PNG, mimetype: "image/png" } } }, ctx, "workspace");
     const statement: ReadStatement = { ...binaryReadStmt("stash.png"), matcher: { dialect: "regex", raw: "/\\r/", pattern: "\\r", flags: "" }, lineMarker: { marks: [1, 8] } };
     const read = await readThroughScheme("workspace", null, statement, ctx);
-    assert.equal(read.status, 200, JSON.stringify(read));
-    assert.equal(read.content, "0d\n");
-    assert.equal(read.projection, "hex");
-    assert.equal(read.mimetype, "image/png");
-    assert.deepEqual(read.lineOrdinals, [5]);
-    assert.deepEqual(read.range, { unit: "byte", total: PNG.length, requested: [1, 8], returned: [5, 5] });
-    assert.deepEqual(read.matches, [{ region: { startLine: 5, startColumn: 1, endLine: 5, endColumn: 3 }, matched: "0d" }]);
-    const empty = await readThroughScheme("workspace", null, { ...statement, lineMarker: { marks: [6, 8] } }, ctx);
-    assert.equal(empty.status, 204);
-    assert.equal(empty.content, "");
-    assert.equal(empty.matched, 0);
-    assert.deepEqual(empty.matches, []);
+    assert.equal(read.status, 415, JSON.stringify(read));
+    assert.equal(read.problem?.type, "https://problems.plurnk.xyz/scheme/workspace/binary-read-unsupported");
 });
 
 // FIND treats a binary entry as bytes, never as its base64 text: a byte run in the entry's bytes is

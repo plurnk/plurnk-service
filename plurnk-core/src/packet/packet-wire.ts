@@ -16,7 +16,6 @@ import LogEntryProjection from "../content/LogEntryProjection.ts";
 import LogVisibility from "../content/LogVisibility.ts";
 import type { PacketSectionDraft } from "@plurnk/plurnk-schemes";
 import { LineAnchors } from "../content/index.ts";
-import ByteView from "../content/byte-view.ts";
 import { contentWeight } from "../sql/content-weight.ts";
 // {§log-wire-format} — the attachment kinds and their readout weights live in one table.
 import { audioWeight, imageWeight, pdfWeight } from "./attachments.ts";
@@ -538,60 +537,6 @@ export default class PacketWire {
         const [row] = PacketWire.#renderLogEntries([view], weighContent, options);
         if (row === undefined) throw new Error("rowTokens: one view renders one row");
         return row.curationTarget?.tokens ?? 0;
-    }
-
-    // {§tokenomics} {§binary-parity} (#1891) — exact converged row tokens for a `[start, end]` hex
-    // byte-view slice without materializing `end - start + 1` lines.
-    static byteWindowRowTokens(
-        view: LogEntryView,
-        start: number,
-        end: number,
-        weighContent: WeighContent,
-        options: RenderLogOptions = {},
-    ): number {
-        if (weighContent !== contentWeight) {
-            throw new TypeError("PacketWire.byteWindowRowTokens requires the canonical contentWeight ruler.");
-        }
-        const op = typeof view.op === "string" && view.op.length > 0 ? view.op : null;
-        const body = LogBody.resolve({
-            op,
-            attrs: view.attrs,
-            tx: view.tx,
-            rx: view.rx,
-            mimetypeTx: typeof view.mimetype_tx === "string" ? view.mimetype_tx : undefined,
-            mimetypeRx: typeof view.mimetype_rx === "string" ? view.mimetype_rx : undefined,
-        });
-        const bodyVisibility = PacketBodyFormat.visibleBody(view, body);
-        const identity = PacketRowFacts.rowIdentity(view, options);
-        const parsedRx = typeof view.rx === "string" ? PacketRowFacts.safeParse(view.rx) : view.rx;
-        const rx = isRecord(parsedRx) ? parsedRx : null;
-        PacketRowFacts.rowResultFacts(identity, view, rx, body);
-        const { meta, coordinate, path, target } = identity;
-        const nativeCandidate = op === "read" && typeof view.status === "number" && view.status >= 200 && view.status < 300
-            ? PacketWire.#attachmentOf(view.rx, view.target, coordinate, target) : null;
-        const native = nativeCandidate !== null && (options.acceptedAttachmentKinds?.has(nativeCandidate.kind) ?? true)
-            ? nativeCandidate : null;
-        const unfit = PacketRowFacts.attrsOf(view).unfit;
-        if (unfit !== null && typeof unfit === "object") meta.size = unfit;
-        const unfolded = !(bodyVisibility.totalLines > 0 && bodyVisibility.fullyFolded);
-        const part = unfolded ? native : null;
-        const bodyChars = unfolded ? ByteView.renderedHexBodyChars(start, end) : 0;
-        if (part !== null) meta.tokensAttachment = part.weight;
-        else delete meta.tokensAttachment;
-        const renderHead = (tokens: number): string => {
-            const lines = [`### ${path}${identity.description === null ? "" : ` ${identity.description}`} · ${tokens}`];
-            if (Object.keys(meta).length > 0) lines.push(PacketWire.#canonicalJson(meta));
-            return lines.join("\n");
-        };
-        let tokens = 0;
-        for (let pass = 0; pass < 8; pass += 1) {
-            const headChars = renderHead(tokens).length;
-            const totalChars = bodyChars > 0 ? headChars + 1 + bodyChars : headChars;
-            const next = Math.ceil(totalChars / 2) + (part?.weight ?? 0) + (options.paired?.get(String(view.coordinate))?.tokens ?? 0);
-            if (next === tokens) return tokens;
-            tokens = next;
-        }
-        throw new Error("packet log row accounting did not converge");
     }
 
     // The row's native attachment, a landed-unfit arrival's size, and the accounting field that

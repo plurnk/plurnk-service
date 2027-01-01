@@ -44,7 +44,7 @@ for (const modalities of [["audio"], []] as InputModality[][]) {
         const bytes = wav();
         await writeFile(join(root, "clip.wav"), bytes);
         const provider = new Mock({ contextWindow: viableWindow(), inputModalities: modalities, responses: [
-            turn(`await plurnk.read({"path":"clip.wav#bytes","range":"1,4"});
+            turn(`await plurnk.read({"path":"clip.wav"});
 
 ${next}`),
             turn(`await plurnk.kill({"path":"clip.wav"});
@@ -84,7 +84,7 @@ ${next}`),
                 assert.ok(Buffer.from(part.data).equals(bytes), "native input retains the complete bytes beside a scoped READ");
             }
             const packet = provider.received[1].map(chatMessageText).join("\n");
-            assert.match(packet, /1:52\n2:49\n3:46\n4:46/u);
+            assert.match(packet, /WAVE audio.*, \d+ bytes/u);
             if (modalities.length) assert.match(packet, /"tokensAttachment":32/u);
             else assert.doesNotMatch(packet, /tokensAttachment/u);
         } finally { await rm(root, { recursive: true, force: true }); }
@@ -145,7 +145,7 @@ const setup = async () => {
     return { root, db, ctx };
 };
 
-test("{§binary-parity} a binary member projects concise default facts and reads raw hex lines on #bytes and byte sub-ranges", async () => {
+test("{§binary-parity} a binary member projects concise default facts, refuses #bytes with 404, and refuses binary pattern READ with 415", async () => {
     const { root, db, ctx } = await setup();
     try {
         const summary = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin"), ctx);
@@ -158,45 +158,13 @@ test("{§binary-parity} a binary member projects concise default facts and reads
         assert.equal(wholeSummary.status, 200);
         assert.equal(wholeSummary.content, "application/octet-stream, 40 bytes");
 
-        const head = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", undefined, "bytes"), ctx);
-        assert.equal(head.status, 200, JSON.stringify(head.problem));
-        assert.equal(head.content, ByteView.hexLines(BLOB), "without a scope, #bytes returns the first page of bytes: 40 fit it ({§packet})");
-        assert.equal(head.startLine, 1);
-        assert.equal(head.mimetype, "application/octet-stream", "the source mimetype is never relabelled");
-        assert.deepEqual(head.range, { unit: "byte", total: 40, requested: [1, PAGE], returned: [1, 40] });
-        assert.equal((head as { projection?: string }).projection, "hex");
+        const missingBytes = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", undefined, "bytes"), ctx);
+        assert.equal(missingBytes.status, 404);
+        assert.equal(missingBytes.problem?.type, "https://problems.plurnk.xyz/scheme/file/channel-not-found");
 
-        const tail = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", { marks: [17, -1] }), ctx);
-        assert.equal(tail.status, 200);
-        assert.equal(tail.startLine, 17);
-        assert.equal(tail.content, ByteView.hexLines(BLOB.subarray(16)));
-        assert.deepEqual(tail.range?.returned, [17, 40]);
-
-        const all = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", { marks: [1, -1] }, "bytes"), ctx);
-        assert.equal(all.content?.split("\n").length, 40, "<1,-1> on #bytes is the whole byte view");
-
-        const word = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", { marks: [9, 18] }), ctx);
-        assert.equal(word.content, ByteView.hexLines(Buffer.from("testword02")), "a byte window pastes straight from FIND evidence");
-
-        const beyond = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", { marks: [41, 50] }), ctx);
-        assert.equal(beyond.status, 416, "past the last byte is not satisfiable");
-        assert.equal(beyond.range?.total, 40);
-    } finally {
-        await db.close();
-        await rm(root, { recursive: true, force: true });
-    }
-});
-
-test("{§binary-parity} #bytes is the raw view of any member the scheme can supply, text included", async () => {
-    const { root, db, ctx } = await setup();
-    try {
-        const raw = await readThroughScheme("file", null, bytesReadStmt(root, "notes.md", { marks: [1, 5] }, "bytes"), ctx);
-        assert.equal(raw.status, 200, JSON.stringify(raw.problem));
-        assert.equal(raw.channel, "bytes");
-        assert.equal(raw.content, ByteView.hexLines(Buffer.from("hello")));
-        assert.equal(raw.mimetype, "text/markdown");
-        const body = await readThroughScheme("file", null, bytesReadStmt(root, "notes.md"), ctx);
-        assert.equal(body.content, "hello\nworld\n", "the text body is untouched by the byte view");
+        const missingTextBytes = await readThroughScheme("file", null, bytesReadStmt(root, "notes.md", undefined, "bytes"), ctx);
+        assert.equal(missingTextBytes.status, 404);
+        assert.equal(missingTextBytes.problem?.type, "https://problems.plurnk.xyz/scheme/file/channel-not-found");
     } finally {
         await db.close();
         await rm(root, { recursive: true, force: true });
@@ -234,9 +202,6 @@ test("{§packet} a retrieval without a scope is its first page, whatever its uni
             await writeFile(join(root, `page${n}.md`), "findable\n");
             await EntryCrud.writeEntry({ authority: "", pathname: `page${n}.md` }, { channels: { body: { content: "findable\n", mimetype: "text/markdown" } } }, ctx, "file");
         }
-
-        const bytes = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", undefined, "bytes"), ctx);
-        assert.deepEqual(bytes.range, { unit: "byte", total: 40, requested: [1, PAGE], returned: [1, 40] }, "the first page of a byte view, in bytes");
 
         const found = await new File().find(bytesFindStmt("page*.md", "findable"), ctx);
         assert.equal(found.status, 200, JSON.stringify(found.problem));
@@ -544,26 +509,6 @@ test("{§log-wire-format} a response-less network retry retains the same materia
     }
 });
 
-test("{§binary-parity} {§log-wire-format} a ranged byte READ returns its hex slice and the complete native image", async () => {
-    const requests = await runLoop(["image"], "await plurnk.read({\"path\":\"logo.png#bytes\",\"range\":\"1,16\"});");
-    const parts = nativeParts(requests[1]);
-    const packetText = userText(requests[1] ?? []);
-    const image = parts.find((part) => part.type === "file" && part.mediaType === "image/png");
-    assert.match(packetText, new RegExp(`"range":"<1,16> of ${PNG.length} bytes"`, "u"));
-    assert.match(packetText, /\n\s*1:\s*89\n/u, "the requested byte slice remains visible as hexadecimal");
-    assert.match(packetText, /\n16:\s*52(?:\n|$)/u, "the byte projection stops at the requested endpoint");
-    assert.ok(image?.type === "file" && Buffer.from(image.data).equals(PNG), "the full source image rides beside the slice");
-});
-
-test("{§binary-parity} {§log-wire-format} a ranged byte READ remains the same hex slice on a text-only route", async () => {
-    const requests = await runLoop([], "await plurnk.read({\"path\":\"logo.png#bytes\",\"range\":\"1,16\"});");
-    assert.ok(requests[1].every((message) => typeof message.content === "string"), "a text-only route receives no native part");
-    const text = userText(requests[1]);
-    assert.match(text, new RegExp(`"range":"<1,16> of ${PNG.length} bytes"`, "u"));
-    assert.match(text, /\n\s*1:\s*89\n/u);
-    assert.match(text, /\n16:\s*52(?:\n|$)/u);
-});
-
 test("{§log-wire-format} native content survives completed responses until scoped KILL retires its READ", async () => {
     const next = "await plurnk.note({\"text\":\"Inspect the picture.\"});";
     const requests = await runLoop(["image"], undefined, false, [
@@ -632,33 +577,6 @@ ${next}`),
     assert.equal(content.filter((part) => part.type === "file").length, 1);
     const image = content.find((part) => part.type === "file");
     assert.ok(image?.type === "file" && Buffer.from(image.data).equals(PNG), "an explicit historical READ reacquires original bytes, not the missing pathname");
-});
-
-test("{§log-kill-scope} a text-only route preserves ordinary scoped trimming of a media READ", async () => {
-    const next = "await plurnk.note({\"text\":\"Inspect bytes.\"});";
-    const requests = await runLoop([], undefined, false, [
-        mockTurn(`await plurnk.read({"path":"logo.png#bytes","range":"1,16"});
-
-${next}`),
-        mockTurn(`await plurnk.kill({"path":"log:///1/2/3/read","range":"1"});
-
-${next}`),
-        mockTurn("await plurnk.done({\"text\":\"Image inspection complete.\"});"),
-    ]);
-    assert.ok(requests[2].every((message) => typeof message.content === "string"));
-    const content = userText(requests[2]);
-    assert.match(content, /### log:\/\/\/1\/2\/3\/read \(logo\.png#bytes\) · \d+\n/, "the trimmed READ's receipt stays, naming its operand");
-    assert.ok(
-        requests[2].some((message) =>
-            message.role === "assistant"
-            && message.content === [
-                JSON.stringify({ id: "call_1_2_0", name: "mcp", arguments: { server: "plurnk", tool: "read", aside: "", arguments: { path: "logo.png#bytes", range: "1,16" } } }),
-                JSON.stringify({ id: "call_1_2_1", name: "mcp", arguments: { server: "plurnk", tool: "note", aside: "", arguments: { text: "Inspect bytes." } } }),
-            ].join("\n\n")),
-        "trimming the result leaves the READ's replay whole",
-    );
-    assert.doesNotMatch(content, /\n\s*1:89\n/u);
-    assert.match(content, /\n\s*2:50\n/u);
 });
 
 // The specimen exercises results after server admission, not interactive approval.
@@ -878,7 +796,7 @@ ${step("wait")}`),
             ...(form === "multipart" ? [turn(`await plurnk.read({"path":"$RESOURCE"});
 
 ${step("note")}`)] : []),
-            turn(`await plurnk.read({"path":"$RESOURCE${form === "inline" || form === "link" ? "#bytes" : ""}","range":"1,3"});
+            turn(`await plurnk.read({"path":"$RESOURCE"});
 
 ${step("note")}`),
             turn(step("note")),
@@ -921,7 +839,7 @@ ${step("note")}`),
             }
             assert.equal(parts[delivered + 1].length, modalities.length, "later turns retain the READ's native content");
             if (modalities.length) assert.ok(Buffer.from(parts[delivered + 1][0]!.data).equals(media.bytes), "later turns retain the exact original media");
-            if (form === "inline" || form === "link") assert.match(texts[delivered], media.hex, "byte scope still returns exactly the selected octets");
+            if (form === "inline" || form === "link") assert.match(texts[delivered], /bytes/u, "default binary READ projects concise markdown facts");
             assert.equal(resourceReads, form === "inline" || form === "embedded" ? 0 : 1, "embedded content needs no refetch; resource reads use the standard MCP cache");
             const rows = await db.test_log_entries_by_loop.all<{ op: string; scheme: string | null; pathname: string; status_rx: number }>({ loop_id: run.loopId });
             assert.ok(rows.some((row) => row.op === "read" && row.pathname.includes("/resources/") && row.status_rx === 200), "resource READ succeeded through the dispatcher");
@@ -964,7 +882,6 @@ test("{§read} {§binary-parity} {§log-wire-format} fragment-less range \"1,-1\
         responses: [
             turn(`await fixture.observe({});\n\n${step("wait")}`),
             turn(`await plurnk.read({"path":"$RESOURCE","range":"1,-1"});\n\n${step("note")}`),
-            turn(`await plurnk.read({"path":"$RESOURCE#bytes","range":"1,3"});\n\n${step("note")}`),
             turn(step("done")),
         ],
     });
@@ -986,15 +903,13 @@ test("{§read} {§binary-parity} {§log-wire-format} fragment-less range \"1,-1\
         const run = await daemon.runLoop({ ...identity, prompt: "Inspect the MCP image via range 1,-1." });
         const lifecycle = new LoopLifecycle(db);
         await waitForDb(() => lifecycle.status(run.loopId), (status) => status === 200, { timeoutMs: 10_000 });
-        assert.equal(provider.received.length, 4);
+        assert.equal(provider.received.length, 3);
         const afterWholeRead = provider.received[2].map(chatMessageText).join("\n");
         assert.match(afterWholeRead, /PNG image, 1×1 px, \d+ bytes/u, "range 1,-1 on MCP media projects concise markdown facts");
         assert.doesNotMatch(afterWholeRead, /1:\s*89\n2:\s*50/u, "range 1,-1 on MCP media never dumps hex octets");
         const attached = provider.received[2].flatMap((m) => Array.isArray(m.content) ? m.content.filter((p) => p.type === "file") : []);
         assert.equal(attached.length, 1, "native image attachment rides beside the range 1,-1 markdown summary");
         assert.ok(Buffer.from(attached[0]!.data).equals(PNG));
-        const afterBytesRead = provider.received[3].map(chatMessageText).join("\n");
-        assert.match(afterBytesRead, /1:89\n2:50\n3:4e/u, "explicit #bytes channel still projects raw hex octets");
     } finally {
         if (identity !== undefined) await daemon.cancelSession(identity);
         await daemon.stop();
@@ -1050,7 +965,7 @@ for (const modalities of [[media.kind], []] as InputModality[][]) {
             turn(`await plurnk.read({"path":"fixture:///prompts/inspect","range":"1,-1"});
 
 ${step("note")}`),
-            turn(`await plurnk.read({"path":"$RESOURCE#bytes","range":"1,3"});
+            turn(`await plurnk.read({"path":"$RESOURCE"});
 
 ${step("note")}`),
             turn(step("note")),
@@ -1096,7 +1011,7 @@ ${step("note")}`),
             const mediaRead = JSON.stringify({
                 id: "call_1_3_0",
                 name: "mcp",
-                arguments: { server: "plurnk", tool: "read", aside: "", arguments: { path: `${provider.resource}#bytes`, range: "1,3" } },
+                arguments: { server: "plurnk", tool: "read", aside: "", arguments: { path: `${provider.resource}` } },
             });
             const previousPrograms = [
                 [initProgram],
@@ -1121,7 +1036,7 @@ ${step("note")}`),
                 assert.equal(parts[2][0]!.mediaType, media.mimeType);
                 assert.ok(Buffer.from(parts[2][0]!.data).equals(media.bytes), "MCP prompt media retains the exact original bytes");
             }
-            assert.match(texts[2], media.hex);
+            assert.match(texts[2], /bytes/u);
             const raw = await db.test_get_channel_by_pathname_scheme.get<{ content: string }>({ pathname: "/prompts/inspect", scheme: "fixture", name: "json" });
             assert.equal(JSON.parse(raw?.content ?? "{}").messages.at(-1).content.data, media.bytes.toString("base64"));
         } finally {
@@ -1134,7 +1049,7 @@ ${step("note")}`),
 }
 });
 
-test("{§read} {§binary-parity} {§tokenomics} glob range \"1,-1\" across a multi-megabyte .tar.gz projects concise binary facts while explicit #bytes range \"1,-1\" short-circuits 413 without reading archive bytes (#1891)", { timeout: 20_000 }, async (t) => {
+test("{§read} {§binary-parity} {§tokenomics} glob range \"1,-1\" across a multi-megabyte .tar.gz projects concise binary facts while #bytes returns 404 channel-not-found (#1898)", { timeout: 20_000 }, async (t) => {
     serverProposals(t, "accept");
     const root = await mkdtemp(join(tmpdir(), "plurnk-tar-glob-1891-"));
     try {
@@ -1170,8 +1085,7 @@ test("{§read} {§binary-parity} {§tokenomics} glob range \"1,-1\" across a mul
             const turn2Text = provider.received[1].map(chatMessageText).join("\n");
             assert.match(turn2Text, /application\/octet-stream, 14000000 bytes/u, "default-channel glob read projects concise binary facts with zero error friction");
             assert.match(turn2Text, /0123456789abcdef {2}sqlite-fossil-release\.tar\.gz/u, "sibling .sha256 text file lands 200 in the same fanout");
-            assert.match(turn2Text, /result-exceeds-budget/u, "explicit #bytes range 1,-1 reports 413 result-exceeds-budget without OOM");
-            assert.match(turn2Text, /14000000 bytes \(\d+ tokens\) exceeds single-read limit/u);
+            assert.match(turn2Text, /channel-not-found/u, "retired #bytes channel returns 404 channel-not-found");
         });
     } finally {
         await rm(root, { recursive: true, force: true });

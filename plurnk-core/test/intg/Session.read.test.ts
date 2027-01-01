@@ -482,9 +482,6 @@ test("{§binary-parity} public entry writes retain bytes for ordinary byte READs
         const read = await readThroughScheme("notes", new Notes(), readStmt(parsePath("notes:///binary"), { marks: [1, -1] }), ctx);
         assert.equal(read.status, 200);
         assert.equal(read.content, "application/octet-stream, 4 bytes");
-        const readHex = await readThroughScheme("notes", new Notes(), readStmt(parsePath("notes:///binary#bytes"), { marks: [1, -1] }), ctx);
-        assert.equal(readHex.status, 200);
-        assert.equal(readHex.content, "00\nff\n80\n41");
         assert.equal((await caps.read("/binary")).entry?.channels.body.mimetype, "application/octet-stream");
     } finally { await db.close(); }
 });
@@ -777,18 +774,12 @@ test("{§skills-sources} live trees preserve authority isolation, pattern compos
         const unknownSummary = await dispatch(readStmt(parsePath("workspace:///copied.bin"), { marks: [1, -1] }));
         assert.equal(unknownSummary.status, 200);
         assert.equal(unknownSummary.content, "application/octet-stream, 3 bytes");
-        const unknownBytes = await dispatch(readStmt(parsePath("workspace:///copied.bin#bytes"), { marks: [1, -1] }));
-        assert.equal(unknownBytes.status, 200);
-        assert.equal(unknownBytes.content, "00\nff\n80", "{§copy} an untyped destination preserves every source byte");
         assert.equal((await find("workspace:///copied.bin"))[0]?.mimetype, "application/octet-stream");
         const copied = await dispatch(copyStmt(parsePath("skill://alpha/image.png")!, parsePath("workspace:///copied.png")!));
         assert.equal(copied.status, 201, JSON.stringify(copied));
         const mediaRead = await dispatch(readStmt(parsePath("workspace:///copied.png"), { marks: [1, -1] }));
         assert.equal(mediaRead.status, 200);
         assert.match(String(mediaRead.content), /PNG image, 1×1 px, \d+ bytes/u, "fragment-less media READ projects concise markdown facts (#1696)");
-        const bytes = await dispatch(readStmt(parsePath("workspace:///copied.png#bytes"), { marks: [1, -1] }));
-        assert.equal(bytes.status, 200);
-        assert.equal(bytes.content, [...PNG].map((byte) => byte.toString(16).padStart(2, "0")).join("\n"), "COPY preserves source bytes across schemes");
         assert.equal((await find("skill://alpha/binary.bin"))[0]?.mimetype, "application/octet-stream");
         await writeFile(join(root, ".agents", "skills", "alpha", "binary.bin"), "Now a textual source.\n");
         const changedType = (await find("skill://alpha/binary.bin"))[0];
@@ -878,7 +869,7 @@ test("{§skills-sources} {§log-wire-format} a sliced skill asset READ retains i
     await writeFile(join(dir, "SKILL.md"), "---\nname: sample\ndescription: Inspect an image\n---\nSee assets/image.png.\n");
     await writeFile(join(dir, "assets", "image.png"), PNG);
     const provider = new CapturingMock({ contextWindow: 32768, inputModalities: ["image"], responses: [
-        turn("await plurnk.read({\"path\":\"skill://sample/assets/image.png#bytes\",\"range\":\"1,3\"});"),
+        turn("await plurnk.read({\"path\":\"skill://sample/assets/image.png\"});"),
         turn(""),
         turn("", true),
     ] });
@@ -896,7 +887,7 @@ test("{§skills-sources} {§log-wire-format} a sliced skill asset READ retains i
         assert.equal(images[0]!.mediaType, "image/png");
         assert.deepEqual(Buffer.from(images[0]!.data), PNG);
     }
-    assert.match(userText(provider.received[1]), /1:89\n2:50\n3:4e/);
+    assert.match(userText(provider.received[1]), /PNG image, 1×1 px, \d+ bytes/u);
 });
 
 test("{§skills-module} a model discovers a skill and reads its original tree through the skill authority", async (t) => {
