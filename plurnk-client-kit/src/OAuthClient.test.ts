@@ -59,8 +59,6 @@ test("{§client-oauth-pkce} validates OAuth URLs, parses WWW-Authenticate, build
                     resource: "https://plurnk.example.com",
                     authorization_servers: ["https://idp.example.com/realms/dev"],
                     scopes_supported: ["openid", "profile"],
-                    client_id: "plurnk-cli",
-                    redirect_uri: "http://127.0.0.1/callback",
                 }),
                 { status: 200 },
             );
@@ -85,7 +83,7 @@ test("{§client-oauth-pkce} validates OAuth URLs, parses WWW-Authenticate, build
     };
 
     const resource = await discoverProtectedResourceMetadata("https://plurnk.example.com", fakeFetch);
-    assert.equal(resource.clientId, "plurnk-cli");
+    assert.deepEqual(resource.scopesSupported, ["openid", "profile"]);
     assert.deepEqual(resource.authorizationServers, ["https://idp.example.com/realms/dev"]);
 
     const asMeta = await discoverAuthorizationServerMetadata("https://idp.example.com/realms/dev", fakeFetch);
@@ -212,8 +210,6 @@ test("{§client-oauth-pkce} BrowserOAuthClient coordinates PKCE S256 login, /aut
             return new Response(JSON.stringify({
                 resource: "https://plurnk.example.com",
                 authorization_servers: ["https://idp.example.com"],
-                client_id: "plurnk-public",
-                redirect_uri: "https://plurnk.example.com/auth/callback",
                 scopes_supported: ["openid", "profile"],
             }), { status: 200 });
         }
@@ -262,6 +258,7 @@ test("{§client-oauth-pkce} BrowserOAuthClient coordinates PKCE S256 login, /aut
     const tabWeb = new BrowserOAuthClient({
         acpOrigin: "https://plurnk.example.com",
         webOrigin: "https://plurnk.example.com",
+        clientId: "plurnk-public",
         localStorage: sharedLocal,
         sessionStorage: tabASession,
         locks: sharedLocks,

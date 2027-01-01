@@ -17,8 +17,6 @@ export interface ProtectedResourceMetadata {
     readonly resource: string;
     readonly authorizationServers: readonly string[];
     readonly scopesSupported?: readonly string[];
-    readonly clientId?: string;
-    readonly redirectUri?: string;
 }
 
 export interface AuthorizationServerMetadata {
@@ -199,8 +197,6 @@ export const discoverProtectedResourceMetadata = async (
         resource: body.resource,
         authorizationServers: servers,
         ...(scopes === undefined ? {} : { scopesSupported: scopes }),
-        ...(typeof body.client_id === "string" && body.client_id.length > 0 ? { clientId: body.client_id } : {}),
-        ...(typeof body.redirect_uri === "string" && body.redirect_uri.length > 0 ? { redirectUri: body.redirect_uri } : {}),
     };
 };
 
@@ -990,8 +986,8 @@ export class BrowserOAuthClient {
                     if (issuer === undefined) return { status: "unavailable" };
                     const asMeta = await discoverAuthorizationServerMetadata(issuer, boundedDiscoveryFetch);
 
-                    const clientId = prm.clientId ?? this.#clientId;
-                    const redirectUri = prm.redirectUri ?? new URL("/auth/callback", this.webOrigin()).href;
+                    const clientId = this.#clientId;
+                    const redirectUri = new URL("/auth/callback", this.webOrigin()).href;
                     const scopes = prm.scopesSupported !== undefined && prm.scopesSupported.length > 0
                         ? prm.scopesSupported
                         : this.#scopes;

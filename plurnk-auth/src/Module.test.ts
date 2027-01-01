@@ -79,8 +79,6 @@ test("[{§auth-oauth}] {§auth-configuration} RFC 9728 protected-resource metada
         scopes_supported: ["openid", "profile", "email"],
         bearer_methods_supported: ["header"],
         resource_name: "Plurnk",
-        client_id: "plurnk-web-client",
-        redirect_uri: "https://plurnk.example.com/auth/callback",
     });
 
     const headRes = await fetch(`${hosted.base}/.well-known/oauth-protected-resource`, { method: "HEAD" });
@@ -157,9 +155,9 @@ test("[{§auth-oauth}] {§auth-configuration} RFC 9728 protected-resource metada
     const cbRes = await fetch(`${customCallback.base}/.well-known/oauth-protected-resource`);
     assert.equal(cbRes.status, 200);
     assert.equal(cbRes.headers.get("access-control-allow-origin"), null);
-    const cbJson = await cbRes.json() as { redirect_uri: string; client_id?: string };
-    assert.equal(cbJson.redirect_uri, "https://frontend.example.com/oauth/cb");
-    assert.equal(cbJson.client_id, undefined);
+    const cbJson = await cbRes.json() as Record<string, unknown>;
+    assert.equal("redirect_uri" in cbJson, false);
+    assert.equal("client_id" in cbJson, false);
 
     customCallback.module.stop();
     const stoppingRes = await fetch(`${customCallback.base}/.well-known/oauth-protected-resource`);
