@@ -592,7 +592,7 @@ describe("{§acp-actor-directory} {§acp-actor-isolation} plurnk-acp tenancy, SC
                                         },
                                     };
                                     h.port.interactions.push(aliceInteraction);
-                                    h.port.emitEvent(2, "loop/interaction", aliceInteraction);
+                                    h.port.emitEvent(2, "xyz.plurnk.loop.interaction", aliceInteraction);
                                     await waitFor(() => aliceElicitations.length === 1);
                                     assert.equal(bobElicitations.length, 0);
                                     const elicMeta = aliceElicitations[0]?._meta?.plurnk as
@@ -622,7 +622,7 @@ describe("{§acp-actor-directory} {§acp-actor-isolation} plurnk-acp tenancy, SC
                                         },
                                     };
                                     h.port.proposals.push(proposal);
-                                    h.port.emitEvent(2, "loop/proposal", proposal);
+                                    h.port.emitEvent(2, "xyz.plurnk.loop.proposal", proposal);
                                     await waitFor(() => stewardPermissions.length === 1);
                                     assert.equal(alicePermissions.length, 0);
                                     assert.equal(bobPermissions.length, 0);
@@ -1698,7 +1698,7 @@ describe("{§acp-actor-directory} {§acp-actor-isolation} plurnk-acp tenancy, SC
             });
             assert.equal(leoSelf304.status, 304);
 
-            // Existing `workspace.actors.list` action sees SCIM v2 mutations seamlessly (#1854)
+            // Existing `workspace.actors.list` action sees SCIM v2 mutations seamlessly
             const stewardClient = new PlurnkAcpClient({
                 url: h.baseUrl,
                 transport: "http",

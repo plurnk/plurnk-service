@@ -428,7 +428,7 @@ describe("Workspace Extended Storage entries, CAS revisions, downloads, and Watc
     );
 
     test(
-        "{§workspace-entries} {§notifications} workspace/entry-changed emits once per committed workspace:/// create, write, move, and delete across client and model sources",
+        "{§workspace-entries} {§notifications} xyz.plurnk.workspace.entry-changed emits once per committed workspace:/// create, write, move, and delete across client and model sources",
         async (t) => {
             const provider = new Mock({
                 contextWindow: viableWindow() * 4,
@@ -449,11 +449,11 @@ describe("Workspace Extended Storage entries, CAS revisions, downloads, and Watc
             const events: WorkspaceEntryChangedNotification[] = [];
             const off = daemon.subscribeToEvents(
                 (_ws, event, payload) => {
-                    if (event === "workspace/entry-changed") {
+                    if (event === "xyz.plurnk.workspace.entry-changed") {
                         events.push(payload as WorkspaceEntryChangedNotification);
                     }
                 },
-                { workspaceId, events: ["workspace/entry-changed"] },
+                { workspaceId, events: ["xyz.plurnk.workspace.entry-changed"] },
             );
             t.after(off);
 

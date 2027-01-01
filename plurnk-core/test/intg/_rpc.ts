@@ -114,10 +114,10 @@ export const waitForDb = async <T>(
 };
 
 // Model 3 — loop.run ACCEPTS and returns immediately (status 100 + loopId); a loop's real
-// outcome arrives via the loop/terminated event, never loop.session's return. A parked loop
+// outcome arrives via the xyz.plurnk.loop.terminated event, never loop.session's return. A parked loop
 // (WAIT) awaits an external event, so loop.run cannot block on it without deadlocking
 // the client that must send that event. This runs a loop to its true terminal the honest
-// way: fire loop.run, then await its loop/terminated. Returns the terminal status (+ the
+// way: fire loop.run, then await its xyz.plurnk.loop.terminated. Returns the terminal status (+ the
 // loopId and the `accepted` status, for callers that assert the 100).
 export const runLoopToTerminal = async (
     ws: SeamSocket, id: number, params: object,
@@ -128,7 +128,7 @@ export const runLoopToTerminal = async (
     hitMaxTurns?: boolean; turnIds?: number[]; attributions?: string[];
     usage?: LoopUsage;
 }> => {
-    const terminated = subscribeNotifications(ws, "loop/terminated");
+    const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
     const response = await rpcCall(ws, id, "loop.run", params);
     if (response.error !== undefined) {
         throw new Error(`loop.run RPC failed (${response.error.code}): ${response.error.message}`);

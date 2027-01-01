@@ -135,7 +135,7 @@ test("{§mcp-configuration} malformed files leave chat usable and normal turns p
     daemon.registerModule(McpModule.init({ env }), "@plurnk/plurnk-mcp");
     t.after(async () => { await daemon.stop(); await db.close(); });
     const ended: number[] = [];
-    const unsubscribe = daemon.subscribeToEvents((_w, method, params) => { if (method === "loop/terminated") ended.push((params as { loopId: number }).loopId); });
+    const unsubscribe = daemon.subscribeToEvents((_w, method, params) => { if (method === "xyz.plurnk.loop.terminated") ended.push((params as { loopId: number }).loopId); });
     t.after(unsubscribe);
     await daemon.start();
     const turn = async () => {
@@ -201,7 +201,7 @@ await plurnk.mcp();`),
     const sessionId = await insertSession(db, workspaceId, null, "repairer", "model");
     const finalStatuses: number[] = [];
     const unsubscribe = daemon.subscribeToEvents((_workspace, method, params) => {
-        if (method === "loop/terminated") finalStatuses.push((params as { result: { status: number } }).result.status);
+        if (method === "xyz.plurnk.loop.terminated") finalStatuses.push((params as { result: { status: number } }).result.status);
     });
     t.after(unsubscribe);
     await daemon.runLoop({ workspaceId, sessionId, prompt: "Repair the MCP file and verify its tool." });
@@ -296,7 +296,7 @@ test("{§functionality-inspection} changed baseline definitions publish at the n
     const states = async (): Promise<Listed[]> => ((await daemon.invokeModuleAction("workspace.mcp.list", {}, { scope: "workspace", workspaceId })) as { definitions: Listed[] }).definitions.map(({ alias, state }) => ({ alias, state }));
     const turn = async (): Promise<void> => {
         const started = await daemon.runLoop({ workspaceId, sessionId: model, prompt: "hotload" });
-        await waitFor(() => events.filter((e) => e.method === "loop/terminated" && (e.params as { loopId?: number }).loopId === started.loopId), (list) => list.length > 0, { timeoutMs: 20_000 });
+        await waitFor(() => events.filter((e) => e.method === "xyz.plurnk.loop.terminated" && (e.params as { loopId?: number }).loopId === started.loopId), (list) => list.length > 0, { timeoutMs: 20_000 });
     };
 
     await turn();

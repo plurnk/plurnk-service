@@ -373,7 +373,7 @@ export default class WorkspacePlaces {
 
     // {§methods-workspace-create}: the module owns protocol decoding; core validates the typed seam
     // inputs and owns the envelope, its reserved-name + name-uniqueness invariants,
-    // membership resolution and the workspace/created emit. No connection state
+    // membership resolution and the xyz.plurnk.workspace.created emit. No connection state
     // (which client is on which workspace) lives here — that's the module's.
     async createWorkspace(args: {
         name?: string;
@@ -428,7 +428,7 @@ export default class WorkspacePlaces {
                     await this.#writeWorkspaceSecrets?.(envelope.workspaceId, parsedConfig.secrets);
                 }
                 span.setAttribute("workspace.id", envelope.workspaceId);
-                this.#broadcast("all", "workspace/created", { id: envelope.workspaceId, name: envelope.workspaceName, projectRoot: envelope.projectRoot, projectLabel: envelope.projectLabel });
+                this.#broadcast("all", "xyz.plurnk.workspace.created", { id: envelope.workspaceId, name: envelope.workspaceName, projectRoot: envelope.projectRoot, projectLabel: envelope.projectLabel });
                 return envelope;
             },
         );
@@ -479,7 +479,7 @@ export default class WorkspacePlaces {
         const { binding, created } = await SessionReferences.ensure(this.#db, args);
         if (created) {
             const env = await this.attachWorkspace(binding);
-            this.#broadcast("all", "workspace/created", { id: env.workspaceId, name: env.workspaceName, projectRoot: env.projectRoot, projectLabel: env.projectLabel });
+            this.#broadcast("all", "xyz.plurnk.workspace.created", { id: env.workspaceId, name: env.workspaceName, projectRoot: env.projectRoot, projectLabel: env.projectLabel });
             await this.announceSessionCreated(binding.workspaceId, binding.sessionId);
         }
         return binding;
@@ -530,7 +530,7 @@ export default class WorkspacePlaces {
         if (session === null) return;
         const labelled = this.#labelled(envelope);
         // {§notifications}
-        this.#broadcast({ workspaceId }, "session/created", {
+        this.#broadcast({ workspaceId }, "xyz.plurnk.session.created", {
             id: session.id,
             workspaceId: labelled.workspaceId,
             workspaceName: labelled.workspaceName,
@@ -558,7 +558,7 @@ export default class WorkspacePlaces {
         if (checkedName === undefined) throw new Error("ClientInput.assertOptionalWorkspaceName accepted a required name as undefined");
         const renamed = { id: checkedWorkspaceId, name: await Envelope.updateWorkspaceName(this.#db, checkedWorkspaceId, checkedName) };
         // {§notifications}
-        this.#broadcast({ workspaceId: checkedWorkspaceId }, "workspace/renamed", renamed);
+        this.#broadcast({ workspaceId: checkedWorkspaceId }, "xyz.plurnk.workspace.renamed", renamed);
         return renamed;
     }
 
@@ -568,7 +568,7 @@ export default class WorkspacePlaces {
         const archived = ClientInput.assertFlag("workspace.archived", "archived", args.archived);
         const { archiving, changed } = await Places.setWorkspaceArchived(this.#db, (id) => this.#placeGates(id), workspaceId, archived);
         // {§notifications}
-        if (changed) this.#broadcast({ workspaceId }, "workspace/archived", archiving);
+        if (changed) this.#broadcast({ workspaceId }, "xyz.plurnk.workspace.archived", archiving);
         return archiving;
     }
 
@@ -579,7 +579,7 @@ export default class WorkspacePlaces {
         const archived = ClientInput.assertFlag("session.archived", "archived", args.archived);
         const archiving = await Places.setSessionArchived(this.#db, (id) => this.#placeGates(id), workspaceId, sessionId, archived);
         // {§notifications}
-        if (archiving.sessionIds.length > 0) this.#broadcast({ workspaceId }, "session/archived", archiving);
+        if (archiving.sessionIds.length > 0) this.#broadcast({ workspaceId }, "xyz.plurnk.session.archived", archiving);
         return archiving;
     }
 
@@ -676,7 +676,7 @@ export default class WorkspacePlaces {
             reclaimedBytes: reclaimed.reclaimedBytes,
         };
         // {§notifications}
-        this.#broadcast("all", "workspace/deleted", result);
+        this.#broadcast("all", "xyz.plurnk.workspace.deleted", result);
         return result;
     }
 
@@ -699,7 +699,7 @@ export default class WorkspacePlaces {
             ? deletion
             : { ...deletion, reclaimedBytes: reclaimed.reclaimedBytes };
         // {§notifications}
-        if (result.sessionIds.length > 0) this.#broadcast({ workspaceId }, "session/deleted", result);
+        if (result.sessionIds.length > 0) this.#broadcast({ workspaceId }, "xyz.plurnk.session.deleted", result);
         return result;
     }
 
@@ -709,7 +709,7 @@ export default class WorkspacePlaces {
         const sessionId = ClientInput.assertId("session.title", "sessionId", args.sessionId);
         const { titling, changed } = await Places.setSessionTitle(this.#db, workspaceId, sessionId, args.title);
         // {§notifications}
-        if (changed) this.#broadcast({ workspaceId }, "session/titled", titling);
+        if (changed) this.#broadcast({ workspaceId }, "xyz.plurnk.session.titled", titling);
         return titling;
     }
 

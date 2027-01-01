@@ -1320,7 +1320,7 @@ test("{§module-shutdown-order} {§http-host} SSE subscribers receive real loop 
         await db.close();
     });
     await daemon.start();
-    const stream = await openNotificationsStream(t, http.httpAddress().port, "?event=loop/terminated");
+    const stream = await openNotificationsStream(t, http.httpAddress().port, "?event=xyz.plurnk.loop.terminated");
     assert.ok(stream.comments.includes(": heartbeat"), "opening /notifications emits an immediate heartbeat comment");
     const { workspaceId } = await daemon.createWorkspace({ name: "notifications-lifecycle" });
     const sessionId = await namedModelSession(daemon, workspaceId, "main");
@@ -1329,20 +1329,20 @@ test("{§module-shutdown-order} {§http-host} SSE subscribers receive real loop 
     await daemon.stop();
     await stream.closed;
     assert.deepEqual(
-        stream.events.map((e) => e.event),
-        ["notifications/snapshot", "loop/terminated"],
+        stream.events.map((e) => e.type),
+        ["xyz.plurnk.notifications.snapshot", "xyz.plurnk.loop.terminated"],
         "Watch snapshot on open followed by cancellation delivered over SSE before stream closure",
     );
     const notification = stream.events[1];
-    assert.equal(notification.event, "loop/terminated");
-    assert.equal(notification.workspaceId, workspaceId);
-    assert.equal(notification.sessionId, sessionId);
+    assert.equal(notification.type, "xyz.plurnk.loop.terminated");
+    assert.equal(notification.workspaceid, workspaceId);
+    assert.equal(notification.sessionid, sessionId);
     assert.equal(notification.data.loopId, loopId);
     assert.equal(notification.data.result.status, 499);
 });
 
 for (const outcome of ["success", "failure", "delegation"] as const) {
-    test(`{§notifications} {§http-host} real ${outcome} events emit session/created and loop/terminated with full payloads`, { timeout: 20_000 }, async (t) => {
+    test(`{§notifications} {§http-host} real ${outcome} events emit xyz.plurnk.session.created and xyz.plurnk.loop.terminated with full payloads`, { timeout: 20_000 }, async (t) => {
         serverProposals(t, "accept");
         const db = await openMigrated();
         const http = await bindListener();
@@ -1357,13 +1357,13 @@ for (const outcome of ["success", "failure", "delegation"] as const) {
         const daemon = new Daemon({ db, provider, http });
         t.after(async () => { await daemon.stop(); await http.close(); await db.close(); });
         await daemon.start();
-        const stream = await openNotificationsStream(t, http.httpAddress().port, "?event=session/created,loop/terminated");
+        const stream = await openNotificationsStream(t, http.httpAddress().port, "?event=xyz.plurnk.session.created,xyz.plurnk.loop.terminated");
         const { workspaceId } = await daemon.createWorkspace({ name: `notifications-${outcome}` });
         const sessionId = await namedModelSession(daemon, workspaceId, "main");
         const done = Promise.withResolvers<void>();
         const published: TerminalEvent[] = [];
         daemon.subscribeToEvents((scope, method, params) => {
-            if (method !== "loop/terminated") return;
+            if (method !== "xyz.plurnk.loop.terminated") return;
             published.push(JSON.parse(JSON.stringify({ workspaceId: scope, method, params })));
             if ((params as { sessionId: number }).sessionId === sessionId) done.resolve();
         });
@@ -1371,32 +1371,32 @@ for (const outcome of ["success", "failure", "delegation"] as const) {
         await done.promise;
         await daemon.stop();
         await stream.closed;
-        const createdEvents = stream.events.filter((e) => e.event === "session/created");
+        const createdEvents = stream.events.filter((e) => e.type === "xyz.plurnk.session.created");
         assert.equal(createdEvents.length, outcome === "delegation" ? 2 : 1);
-        assert.equal(createdEvents[0].workspaceId, workspaceId);
-        assert.equal(createdEvents[0].sessionId, sessionId);
+        assert.equal(createdEvents[0].workspaceid, workspaceId);
+        assert.equal(createdEvents[0].sessionid, sessionId);
         assert.equal(createdEvents[0].data.name, "main");
         if (outcome === "delegation") {
             assert.equal(createdEvents[1].data.name, "child");
             assert.equal(createdEvents[1].data.parentSessionId, sessionId);
         }
-        const terminatedEvents = stream.events.filter((e) => e.event === "loop/terminated");
+        const terminatedEvents = stream.events.filter((e) => e.type === "xyz.plurnk.loop.terminated");
         assert.deepEqual(
-            terminatedEvents.map((e) => ({ workspaceId: e.workspaceId, method: e.event, params: e.data })),
+            terminatedEvents.map((e) => ({ workspaceId: e.workspaceid ?? null, method: e.type, params: e.data })),
             published,
             "the SSE stream receives the same terminal event evidence as an in-process subscriber",
         );
         assert.equal(terminatedEvents.length, outcome === "delegation" ? 2 : 1);
-        const parent = terminatedEvents.find((event) => event.sessionId === sessionId);
+        const parent = terminatedEvents.find((event) => event.sessionid === sessionId);
         assert.ok(parent);
-        assert.equal(parent.workspaceId, workspaceId);
+        assert.equal(parent.workspaceid, workspaceId);
         assert.equal(parent.data.loopId, loopId);
         assert.equal(parent.data.result.status, outcome === "failure" ? 400 : 200);
         if (outcome === "failure") assert.equal(parent.data.result.problem?.detail, "Fixture request rejected.");
         if (outcome === "delegation") {
-            const child = terminatedEvents.find((event) => event.sessionId !== sessionId);
+            const child = terminatedEvents.find((event) => event.sessionid !== sessionId);
             assert.ok(child);
-            assert.equal(child.workspaceId, workspaceId);
+            assert.equal(child.workspaceid, workspaceId);
             assert.notEqual(child.data.loopId, loopId);
             assert.equal(child.data.result.status, 200);
         }
@@ -1437,7 +1437,7 @@ test("{§notifications} concurrent BARE calls run concurrently and commit ordere
     const { workspaceId } = await daemon.createWorkspace({ name: "notify-bare" });
     const sessionId = await namedModelSession(daemon, workspaceId, "main");
     const done = Promise.withResolvers<void>();
-    daemon.subscribeToEvents((_scope, method) => { if (method === "loop/terminated") done.resolve(); });
+    daemon.subscribeToEvents((_scope, method) => { if (method === "xyz.plurnk.loop.terminated") done.resolve(); });
     await daemon.runLoop({ workspaceId, sessionId, prompt: "Run isolated questions." });
     await done.promise;
     await daemon.stop();
@@ -1448,7 +1448,7 @@ test("{§notifications} concurrent BARE calls run concurrently and commit ordere
 });
 
 for (const decision of ["accept", "reject"] as const) {
-    test(`{§notifications} a ${decision} proposal emits loop/gate-settled then settled log/entry; executor dispatch is not stream completion`, { timeout: 20_000 }, async (t) => {
+    test(`{§notifications} a ${decision} proposal emits xyz.plurnk.loop.gate-settled then settled log/entry; executor dispatch is not stream completion`, { timeout: 20_000 }, async (t) => {
         const db = await openMigrated();
         const root = await mkdtemp(join(tmpdir(), "plurnk-notify-exec-"));
         const release = join(root, "release");
@@ -1468,17 +1468,17 @@ await plurnk.wait({"text":"Await the command."});`),
         let concluded = false;
         const timeline: string[] = [];
         daemon.subscribeToEvents((_scope, method, params) => {
-            if (method === "loop/proposal") {
+            if (method === "xyz.plurnk.loop.proposal") {
                 timeline.push("proposal");
                 proposed.resolve(params as ProposalProjection);
             }
-            if (method === "loop/gate-settled") {
+            if (method === "xyz.plurnk.loop.gate-settled") {
                 const settled = params as LoopGateSettledNotification;
                 timeline.push(`gate-settled:${settled.kind}:${settled.kind === "proposal" ? settled.decision : settled.action}`);
                 gateSettled.resolve(settled);
             }
-            if (method === "stream/concluded" && (params as { target?: string }).target?.startsWith("exec:///sh/")) concluded = true;
-            if (method === "loop/terminated") {
+            if (method === "xyz.plurnk.stream.concluded" && (params as { target?: string }).target?.startsWith("exec:///sh/")) concluded = true;
+            if (method === "xyz.plurnk.loop.terminated") {
                 timeline.push("terminated");
                 done.resolve();
             }
@@ -1600,19 +1600,19 @@ test("{§http-host} {§application-session-observation} GET /notifications[/<wor
     const wsStream = await openNotificationsStream(
         t,
         port,
-        `/${encodedWs}?event=session/created`,
+        `/${encodedWs}?event=xyz.plurnk.session.created`,
         authHeaders,
     );
     const sessionStream = await openNotificationsStream(
         t,
         port,
-        `/${wsA}/target-session?event=notice/event`,
+        `/${wsA}/target-session?event=xyz.plurnk.notice.event`,
         authHeaders,
     );
     const sessionByIdStream = await openNotificationsStream(
         t,
         port,
-        `/${wsA}/${targetSessionId}?event=notice/event`,
+        `/${wsA}/${targetSessionId}?event=xyz.plurnk.notice.event`,
         authHeaders,
     );
 
@@ -1637,28 +1637,28 @@ test("{§http-host} {§application-session-observation} GET /notifications[/<wor
         await new Promise((done) => setTimeout(done, 20));
     }
     assert.deepEqual(
-        wsStream.events.map((e) => e.event),
-        ["notifications/snapshot", "session/created"],
+        wsStream.events.map((e) => e.type),
+        ["xyz.plurnk.notifications.snapshot", "xyz.plurnk.session.created"],
     );
-    assert.equal(wsStream.events[0].workspaceId, wsA);
-    assert.equal(wsStream.events[1].workspaceId, wsA);
-    assert.equal(wsStream.events[1].sessionId, alphaSessionId);
+    assert.equal(wsStream.events[0].workspaceid, wsA);
+    assert.equal(wsStream.events[1].workspaceid, wsA);
+    assert.equal(wsStream.events[1].sessionid, alphaSessionId);
 
     assert.deepEqual(
-        sessionStream.events.map((e) => e.event),
-        ["notifications/snapshot", "notice/event"],
+        sessionStream.events.map((e) => e.type),
+        ["xyz.plurnk.notifications.snapshot", "xyz.plurnk.notice.event"],
     );
-    assert.equal(sessionStream.events[0].workspaceId, wsA);
-    assert.equal(sessionStream.events[0].sessionId, targetSessionId);
-    assert.equal(sessionStream.events[1].workspaceId, wsA);
-    assert.equal(sessionStream.events[1].sessionId, targetSessionId);
+    assert.equal(sessionStream.events[0].workspaceid, wsA);
+    assert.equal(sessionStream.events[0].sessionid, targetSessionId);
+    assert.equal(sessionStream.events[1].workspaceid, wsA);
+    assert.equal(sessionStream.events[1].sessionid, targetSessionId);
 
     assert.deepEqual(
-        sessionByIdStream.events.map((e) => e.event),
-        ["notifications/snapshot", "notice/event"],
+        sessionByIdStream.events.map((e) => e.type),
+        ["xyz.plurnk.notifications.snapshot", "xyz.plurnk.notice.event"],
     );
-    assert.equal(sessionByIdStream.events[0].sessionId, targetSessionId);
-    assert.equal(sessionByIdStream.events[1].sessionId, targetSessionId);
+    assert.equal(sessionByIdStream.events[0].sessionid, targetSessionId);
+    assert.equal(sessionByIdStream.events[1].sessionid, targetSessionId);
 
     await daemon.stop();
     await Promise.all([wsStream.closed, sessionStream.closed, sessionByIdStream.closed]);
@@ -1797,7 +1797,7 @@ test("{§auth-oauth} an authenticating AuthModule claims protected-resource meta
     const metadata = JSON.parse(metadataRes.body) as { resource: string; authorization_servers: string[]; client_id?: string };
     assert.equal(metadata.resource, `http://127.0.0.1:${port}`);
     assert.deepEqual(metadata.authorization_servers, ["https://id.example.com"]);
-    assert.equal(metadata.client_id, "plurnk-web");
+    assert.equal(metadata.client_id, undefined);
     const cimdRes = await get("/auth/client-metadata.json");
     assert.equal(cimdRes.status, 200);
     const cimd = JSON.parse(cimdRes.body) as { client_id: string; redirect_uris: string[] };

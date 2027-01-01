@@ -16,7 +16,6 @@ import LogEntryProjection from "../content/LogEntryProjection.ts";
 import LogVisibility from "../content/LogVisibility.ts";
 import type { PacketSectionDraft } from "@plurnk/plurnk-schemes";
 import { LineAnchors } from "../content/index.ts";
-import { contentWeight } from "../sql/content-weight.ts";
 // {§log-wire-format} — the attachment kinds and their readout weights live in one table.
 import { audioWeight, imageWeight, pdfWeight } from "./attachments.ts";
 import PacketRowFacts, { type ActionTarget, type RowIdentity, type StatementTx } from "./packet-row-facts.ts";

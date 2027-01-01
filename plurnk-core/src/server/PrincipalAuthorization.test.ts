@@ -175,20 +175,20 @@ test("{§credential-authority} {§notifications} {§workspace-files} isPrincipal
     const roCaps = evaluatePrincipalFromCredentials(["files:read:12"], makeCredentials());
     const granted = new Set([12]);
 
-    const fileChanged12 = toDaemonNotification(1, 12, "workspace/file-changed", {
+    const fileChanged12 = toDaemonNotification(1, 12, "xyz.plurnk.workspace.file-changed", {
         workspaceId: 12,
         paths: ["README.md"],
         source: "client",
         event: "write",
         actor: "alice",
     }, 1_700_000_000_000);
-    const fileChanged99 = toDaemonNotification(2, 99, "workspace/file-changed", {
+    const fileChanged99 = toDaemonNotification(2, 99, "xyz.plurnk.workspace.file-changed", {
         workspaceId: 99,
         paths: ["secret.txt"],
         source: "client",
         event: "write",
     }, 1_700_000_000_001);
-    const sessionReplied12 = toDaemonNotification(3, 12, "session/replied", {
+    const sessionReplied12 = toDaemonNotification(3, 12, "xyz.plurnk.session.replied", {
         workspaceId: 12,
         sessionId: 1,
         workspaceName: "twelve",
@@ -206,12 +206,12 @@ test("{§credential-authority} {§notifications} {§workspace-files} isPrincipal
             continued: false,
         },
     }, 1_700_000_000_002);
-    const hibernating = toDaemonNotification(4, null, "service/hibernating", {
+    const hibernating = toDaemonNotification(4, null, "xyz.plurnk.service.hibernating", {
         idleSince: "2026-12-10T00:00:00Z",
         nextWakeAt: null,
     }, 1_700_000_000_003);
 
-    const storageChanged = toDaemonNotification(5, 12, "storage/changed", {
+    const storageChanged = toDaemonNotification(5, 12, "xyz.plurnk.storage.changed", {
         state: "normal",
         usedBytes: 1024,
         quotaBytes: 4096,
@@ -333,7 +333,7 @@ test("{§credential-authority} {§notifications} {§workspace-files} symbolic wo
     const replied7 = toDaemonNotification(
         10,
         7,
-        "session/replied",
+        "xyz.plurnk.session.replied",
         {
             workspaceId: 7,
             sessionId: 1,
@@ -377,7 +377,7 @@ test("{§credential-authority} {§notifications} {§workspace-files} symbolic wo
     const scheduleChanged7 = toDaemonNotification(
         11,
         7,
-        "schedule/changed",
+        "xyz.plurnk.schedule.changed",
         {
             workspaceId: 7,
             alias: "math-practice",
@@ -389,7 +389,7 @@ test("{§credential-authority} {§notifications} {§workspace-files} symbolic wo
     const fileChanged7 = toDaemonNotification(
         12,
         7,
-        "workspace/file-changed",
+        "xyz.plurnk.workspace.file-changed",
         {
             workspaceId: 7,
             paths: ["notes.md"],

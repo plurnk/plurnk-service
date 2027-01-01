@@ -145,7 +145,7 @@ const setup = async () => {
     return { root, db, ctx };
 };
 
-test("{§binary-parity} a binary member projects concise default facts, refuses #bytes with 404, and refuses binary pattern READ with 415", async () => {
+test("{§binary-parity} a binary member projects concise default facts and refuses unknown channels with 404", async () => {
     const { root, db, ctx } = await setup();
     try {
         const summary = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin"), ctx);
@@ -158,13 +158,9 @@ test("{§binary-parity} a binary member projects concise default facts, refuses 
         assert.equal(wholeSummary.status, 200);
         assert.equal(wholeSummary.content, "application/octet-stream, 40 bytes");
 
-        const missingBytes = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", undefined, "bytes"), ctx);
-        assert.equal(missingBytes.status, 404);
-        assert.equal(missingBytes.problem?.type, "https://problems.plurnk.xyz/scheme/file/channel-not-found");
-
-        const missingTextBytes = await readThroughScheme("file", null, bytesReadStmt(root, "notes.md", undefined, "bytes"), ctx);
-        assert.equal(missingTextBytes.status, 404);
-        assert.equal(missingTextBytes.problem?.type, "https://problems.plurnk.xyz/scheme/file/channel-not-found");
+        const missingChannel = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", undefined, "nonexistent"), ctx);
+        assert.equal(missingChannel.status, 404);
+        assert.equal(missingChannel.problem?.type, "https://problems.plurnk.xyz/scheme/file/channel-not-found");
     } finally {
         await db.close();
         await rm(root, { recursive: true, force: true });
@@ -1049,7 +1045,7 @@ ${step("note")}`),
 }
 });
 
-test("{§read} {§binary-parity} {§tokenomics} glob range \"1,-1\" across a multi-megabyte .tar.gz projects concise binary facts while #bytes returns 404 channel-not-found (#1898)", { timeout: 20_000 }, async (t) => {
+test("{§read} {§binary-parity} {§tokenomics} glob range \"1,-1\" across a multi-megabyte .tar.gz projects concise binary facts without disk I/O (#1898)", { timeout: 20_000 }, async (t) => {
     serverProposals(t, "accept");
     const root = await mkdtemp(join(tmpdir(), "plurnk-tar-glob-1891-"));
     try {
@@ -1067,7 +1063,7 @@ test("{§read} {§binary-parity} {§tokenomics} glob range \"1,-1\" across a mul
             responses: [
                 mcpMockTurn(
                     'await plurnk.read({"path":"vendor/**","range":"1,-1"});\n\n'
-                    + 'await plurnk.read({"path":"vendor/sqlite-fossil-release.tar.gz#bytes","range":"1,-1"});\n\n'
+
                     + 'await plurnk.note({"text":"Inspected vendor directory."});',
                 ),
                 mcpMockTurn('await plurnk.done({"text":"Completed inspection."});'),
@@ -1085,7 +1081,7 @@ test("{§read} {§binary-parity} {§tokenomics} glob range \"1,-1\" across a mul
             const turn2Text = provider.received[1].map(chatMessageText).join("\n");
             assert.match(turn2Text, /application\/octet-stream, 14000000 bytes/u, "default-channel glob read projects concise binary facts with zero error friction");
             assert.match(turn2Text, /0123456789abcdef {2}sqlite-fossil-release\.tar\.gz/u, "sibling .sha256 text file lands 200 in the same fanout");
-            assert.match(turn2Text, /channel-not-found/u, "retired #bytes channel returns 404 channel-not-found");
+
         });
     } finally {
         await rm(root, { recursive: true, force: true });

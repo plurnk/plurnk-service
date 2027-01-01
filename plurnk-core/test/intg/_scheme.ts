@@ -69,7 +69,7 @@ export const settleOutbound = async <T extends { status: number; attrs?: object 
 };
 
 // {§http-manifest} — a session's operation that proposes needs a settlement: its owner answers
-// the `loop/proposal` event it receives. A test that only means to observe the operation does the same.
+// the `xyz.plurnk.loop.proposal` event it receives. A test that only means to observe the operation does the same.
 // A dispatch that never proposes passes straight through.
 interface ProposalSettler {
     subscribeToEvents(listener: (workspaceId: number | null, method: string, params: unknown) => void): () => void;
@@ -84,7 +84,7 @@ export const dispatchSettled = async <T>(
 ): Promise<T> => {
     const proposed = Promise.withResolvers<number>();
     const unsubscribe = daemon.subscribeToEvents((_workspaceId, method, params) => {
-        if (_workspaceId === owner.workspaceId && method === "loop/proposal" && (params as { owner: string }).owner === owner.address) proposed.resolve((params as { logEntryId: number }).logEntryId);
+        if (_workspaceId === owner.workspaceId && method === "xyz.plurnk.loop.proposal" && (params as { owner: string }).owner === owner.address) proposed.resolve((params as { logEntryId: number }).logEntryId);
     });
     try {
         const pending = run();

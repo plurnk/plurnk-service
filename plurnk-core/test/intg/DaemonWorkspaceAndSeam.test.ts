@@ -37,7 +37,7 @@ test("{§methods-workspace-create} workspace.create returns id+name, mints no se
     await withDaemon(null, async (db, daemon, addr) => {
         const ws = await connect(addr);
         try {
-            const notifications = subscribeNotifications(ws, "workspace/created");
+            const notifications = subscribeNotifications(ws, "xyz.plurnk.workspace.created");
             const response = await rpcCall(ws, 1, "workspace.create", { name: "alpha" });
             const result = response.result as { id: number; name: string };
             assert.equal(result.name, "alpha");
@@ -161,7 +161,7 @@ test("{§execution-output-identity} every envelope, row and created notice carri
         const inside = await mkdtemp(join(home, "label ü √ "));
         const outside = await mkdtemp(join(tmpdir(), "plurnk-label-"));
         const created: Array<{ name?: unknown; projectRoot?: unknown; projectLabel?: unknown }> = [];
-        const unsubscribe = daemon.subscribeToEvents((_workspaceId, method, params) => { if (method === "workspace/created") created.push(params as never); });
+        const unsubscribe = daemon.subscribeToEvents((_workspaceId, method, params) => { if (method === "xyz.plurnk.workspace.created") created.push(params as never); });
         try {
             const named = await daemon.createWorkspace({ projectRoot: inside });
             const label = `~/${basename(inside)}`;
@@ -193,7 +193,7 @@ test("{§execution-output-identity} every envelope, row and created notice carri
 test("{§execution-output-identity} {§notifications} a folderless workspace is created, listed, renamed and attached with its folder null throughout; a rename collision changes nothing", async () => {
     await withDaemon(null, async (_db, daemon) => {
         const renames: Array<[number | null, unknown]> = [];
-        const unsubscribe = daemon.subscribeToEvents((workspaceId, method, params) => { if (method === "workspace/renamed") renames.push([workspaceId, params]); });
+        const unsubscribe = daemon.subscribeToEvents((workspaceId, method, params) => { if (method === "xyz.plurnk.workspace.renamed") renames.push([workspaceId, params]); });
         const headless = await daemon.createWorkspace({ name: "headless" });
         assert.equal(headless.projectRoot, null);
         const other = await daemon.createWorkspace({ name: "other" });
@@ -465,12 +465,12 @@ test("{§application-session-observation} workspace.sessions lists sessions in t
     });
 });
 
-test("{§notifications} workspace/created notification broadcasts to other connected clients", async () => {
+test("{§notifications} xyz.plurnk.workspace.created notification broadcasts to other connected clients", async () => {
     await withDaemon(null, async (_db, _daemon, addr) => {
         const observer = await connect(addr);
         const creator = await connect(addr);
         try {
-            const observerNotifs = subscribeNotifications(observer, "workspace/created");
+            const observerNotifs = subscribeNotifications(observer, "xyz.plurnk.workspace.created");
 
             await rpcCall(creator, 1, "workspace.create", { name: "broadcast-test" });
 
@@ -490,7 +490,7 @@ test("{§methods} the client-interface seam — subscribeToEvents delivers works
         const ws = await connect(addr);
         try {
             const s = ((await rpcCall(ws, 1, "workspace.create", { name: "seam" })).result as { id: number }).id;
-            const isCreated = (e: { method: string; params: unknown }): boolean => e.method === "workspace/created" && (e.params as { id?: number }).id === s;
+            const isCreated = (e: { method: string; params: unknown }): boolean => e.method === "xyz.plurnk.workspace.created" && (e.params as { id?: number }).id === s;
             await waitFor(() => received, (r) => r.some(isCreated), { timeoutMs: 4000 });
             assert.ok(received.some(isCreated), "the in-process subscriber received the engine event without core owning transport fan-out");
             unsubscribe();
@@ -588,7 +588,7 @@ test("{§tokenomics} the client-interface seam — runLoop drives a loop end to 
             assert.ok(res.loopId > 0, "runLoop returned the new loop id");
 
             const terminals = await waitFor(
-                () => events.filter((e) => e.method === "loop/terminated" && (e.params as { loopId?: number }).loopId === res.loopId),
+                () => events.filter((e) => e.method === "xyz.plurnk.loop.terminated" && (e.params as { loopId?: number }).loopId === res.loopId),
                 (ts) => ts.length > 0,
                 { timeoutMs: 8000 },
             );
@@ -611,7 +611,7 @@ test("{§tokenomics} the client-interface seam — runLoop drives a loop end to 
 
             const second = await daemon.runLoop({ workspaceId: created.id, sessionId: modelSessionId, prompt: "go again" });
             const secondTerminals = await waitFor(
-                () => events.filter((e) => e.method === "loop/terminated" && (e.params as { loopId?: number }).loopId === second.loopId),
+                () => events.filter((e) => e.method === "xyz.plurnk.loop.terminated" && (e.params as { loopId?: number }).loopId === second.loopId),
                 (ts) => ts.length > 0,
                 { timeoutMs: 8000 },
             );
@@ -758,13 +758,13 @@ test("{§methods} the client-interface seam — metadata reads surface providers
 
 test("{§methods-workspace-create} the client-interface seam — workspace lifecycle: create/attach/rename", async () => {
     // {§methods-workspace-create}: the module decodes its protocol; core owns semantic validation,
-    // the envelope, name invariants, membership, and workspace/created.
+    // the envelope, name invariants, membership, and xyz.plurnk.workspace.created.
     const mock = new Mock({ contextWindow: 8192, responses: [makeMockResponse("await plurnk.done({\"text\":\"done\"});", 10)] });
     await withDaemon(mock, async (_db, daemon, _addr) => {
         const events: Array<{ method: string; params: unknown }> = [];
         daemon.subscribeToEvents((_s, method, params) => { events.push({ method, params }); });
 
-        // create — returns the envelope + emits workspace/created.
+        // create — returns the envelope + emits xyz.plurnk.workspace.created.
         const env = await daemon.createWorkspace({ name: "seam-life" });
         assert.ok(env.workspaceId > 0, "createWorkspace returns the envelope");
         assert.deepEqual(
@@ -772,7 +772,7 @@ test("{§methods-workspace-create} the client-interface seam — workspace lifec
             ["projectLabel", "projectRoot", "workspaceId", "workspaceName"],
             "{§methods-workspace-create}: the envelope carries the workspace's identity only",
         );
-        assert.ok(events.some((e) => e.method === "workspace/created" && (e.params as { id?: number }).id === env.workspaceId), "workspace/created emitted on the event source");
+        assert.ok(events.some((e) => e.method === "xyz.plurnk.workspace.created" && (e.params as { id?: number }).id === env.workspaceId), "xyz.plurnk.workspace.created emitted on the event source");
 
         const attached = await daemon.attachWorkspace({ workspaceId: env.workspaceId });
         assert.equal(attached.workspaceId, env.workspaceId, "attachWorkspace returns an envelope on the same workspace");
@@ -1035,7 +1035,7 @@ test("{§notifications} {§application-session-observation} {§methods-workspace
         const terminated: Array<{ loopId: number }> = [];
         const packets: Array<{ sessionId: number; loopId: number; packetCount: number }> = [];
         const offEvents = daemon.subscribeToEvents((_workspaceId, method, params) => {
-            if (method === "loop/terminated") terminated.push(params as { loopId: number });
+            if (method === "xyz.plurnk.loop.terminated") terminated.push(params as { loopId: number });
         });
         const offStream = daemon.subscribeToRuntimeStream((_workspaceId, method, params) => {
             if (method === "loop/packet") packets.push(params as { sessionId: number; loopId: number; packetCount: number });
@@ -1211,7 +1211,7 @@ test("{§methods-workspace-create}: fresh named session — empty log, runLoop a
             // runLoop accepts it (model-origin), and the full loop settles on that session.
             const terminated: Array<{ loopId: number; result: { status: number } }> = [];
             daemon.subscribeToEvents((_workspaceId, method, params) => {
-                if (method === "loop/terminated") terminated.push(params as { loopId: number; result: { status: number } });
+                if (method === "xyz.plurnk.loop.terminated") terminated.push(params as { loopId: number; result: { status: number } });
             });
             const accepted = await daemon.runLoop({ workspaceId, sessionId: fresh.sessionId, prompt: "start thread 2" });
             assert.ok(accepted.loopId > 0, "runLoop accepts the fresh session");
@@ -1355,11 +1355,11 @@ test("{§operation-results} workspace.create rejects non-absolute projectRoot", 
     });
 });
 
-test("{§notifications} workspace/created notification carries projectRoot", async () => {
+test("{§notifications} xyz.plurnk.workspace.created notification carries projectRoot", async () => {
     await withDaemon(null, async (_db, _daemon, addr) => {
         const ws = await connect(addr);
         try {
-            const notifications = subscribeNotifications(ws, "workspace/created");
+            const notifications = subscribeNotifications(ws, "xyz.plurnk.workspace.created");
             await rpcCall(ws, 1, "workspace.create", {
                 name: "with-notif", projectRoot: "/tmp/notif-test",
             });

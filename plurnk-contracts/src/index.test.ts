@@ -72,6 +72,8 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "extractW3cTraceContext",
         "formatExteriorActorInput",
         "formatJsonDocument",
+        "formatNotificationId",
+        "formatNotificationSource",
         "formatProblemSummary",
         "globalEntriesAccessCeiling",
         "globalFilesAccessCeiling",
@@ -120,6 +122,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "normalizeFunctionalitySelectors",
         "normalizeScimUserInput",
         "normalizeSessionCapabilityScope",
+        "notificationSeqOf",
         "parseCapabilityScope",
         "parseExteriorActor",
         "parseFunctionalityProvenance",
@@ -239,22 +242,22 @@ test("{§application-session-observation} toDaemonNotification and matchesNotifi
     assert.equal(Contracts.DAEMON_NOTIFICATION_EVENTS.length, 25);
     assert.equal(Contracts.DAEMON_NOTIFICATION_STREAM_EVENTS.length, 27);
     assert.equal(Contracts.APPLICATION_RUNTIME_STREAM_EVENTS.length, 6);
-    assert.equal(Contracts.isDaemonNotificationEvent("workspace/deleted"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("workspace/file-changed"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("workspace/entry-changed"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("schedule/changed"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("storage/changed"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("service/hibernating"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("session/created"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("session/replied"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.workspace.deleted"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.workspace.file-changed"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.workspace.entry-changed"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.schedule.changed"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.storage.changed"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.service.hibernating"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.session.created"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.session.replied"), true);
     assert.equal(Contracts.isDaemonNotificationEvent("log/entry"), false);
-    assert.equal(Contracts.isDaemonNotificationStreamEvent("notifications/snapshot"), true);
-    assert.equal(Contracts.isDaemonNotificationStreamEvent("notifications/resync"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("config/changed"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("functionality/changed"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("loop/started"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("loop/parked"), true);
-    assert.equal(Contracts.isDaemonNotificationEvent("loop/gate-settled"), true);
+    assert.equal(Contracts.isDaemonNotificationStreamEvent("xyz.plurnk.notifications.snapshot"), true);
+    assert.equal(Contracts.isDaemonNotificationStreamEvent("xyz.plurnk.notifications.resync"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.config.changed"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.functionality.changed"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.loop.started"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.loop.parked"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("xyz.plurnk.loop.gate-settled"), true);
     assert.equal(Contracts.isDaemonNotificationEvent("reasoning/event"), false);
     assert.equal(Contracts.isDaemonNotificationEvent("stream/event"), false);
     assert.equal(Contracts.isApplicationRuntimeStreamEvent("log/entry"), true);
@@ -291,23 +294,28 @@ test("{§application-session-observation} toDaemonNotification and matchesNotifi
     const createdWorkspace = Contracts.toDaemonNotification(
         1,
         null,
-        "workspace/created",
+        "xyz.plurnk.workspace.created",
         { id: 10, name: "alpha", projectRoot: "/tmp/alpha", projectLabel: "/tmp/alpha" },
         1700000000000,
     );
     assert.deepEqual(createdWorkspace, {
-        id: 1,
-        event: "workspace/created",
-        timestamp: 1700000000000,
-        workspaceId: 10,
-        sessionId: null,
+        specversion: "1.0",
+        id: "1",
+        source: "plurnk:///workspaces/10",
+        type: "xyz.plurnk.workspace.created",
+        time: "2023-11-14T22:13:20.000Z",
+        datacontenttype: "application/json",
+        workspaceid: 10,
         data: { id: 10, name: "alpha", projectRoot: "/tmp/alpha", projectLabel: "/tmp/alpha" },
     });
+    assert.equal(Contracts.notificationSeqOf(createdWorkspace), 1);
+    assert.equal(Contracts.notificationSeqOf("abc12345:42"), 42);
+    Contracts.Validator.assertDaemonNotification(createdWorkspace);
 
     const createdSession = Contracts.toDaemonNotification(
         2,
         10,
-        "session/created",
+        "xyz.plurnk.session.created",
         {
             id: 42,
             workspaceId: 10,
@@ -322,18 +330,19 @@ test("{§application-session-observation} toDaemonNotification and matchesNotifi
         },
         1700000000001,
     );
-    assert.equal(createdSession.workspaceId, 10);
-    assert.equal(createdSession.sessionId, 42);
+    assert.equal(createdSession.workspaceid, 10);
+    assert.equal(createdSession.sessionid, 42);
+    assert.equal(createdSession.source, "plurnk:///workspaces/10/sessions/42");
     assert.equal(Contracts.matchesNotificationFilter(createdSession), true);
-    assert.equal(Contracts.matchesNotificationFilter(createdSession, { events: ["session/created"], workspaceId: 10, sessionId: 42 }), true);
-    assert.equal(Contracts.matchesNotificationFilter(createdSession, { events: ["loop/terminated"] }), false);
+    assert.equal(Contracts.matchesNotificationFilter(createdSession, { events: ["xyz.plurnk.session.created"], workspaceId: 10, sessionId: 42 }), true);
+    assert.equal(Contracts.matchesNotificationFilter(createdSession, { events: ["xyz.plurnk.loop.terminated"] }), false);
     assert.equal(Contracts.matchesNotificationFilter(createdSession, { workspaceId: 99 }), false);
     assert.equal(Contracts.matchesNotificationFilter(createdSession, { sessionId: 99 }), false);
 
     const archivedSubtree = Contracts.toDaemonNotification(
         3,
         10,
-        "session/archived",
+        "xyz.plurnk.session.archived",
         { id: 42, archivedAt: "2026-11-10T00:00:00.000Z", sessionIds: [42, 43] },
         1700000000002,
     );
@@ -342,22 +351,22 @@ test("{§application-session-observation} toDaemonNotification and matchesNotifi
     const loopStarted = Contracts.toDaemonNotification(
         4,
         10,
-        "loop/started",
+        "xyz.plurnk.loop.started",
         { sessionId: 42, loopId: 5, loopSeq: 1 },
         1700000000003,
     );
-    assert.equal(loopStarted.sessionId, 42);
-    assert.equal(Contracts.matchesNotificationFilter(loopStarted, { events: ["loop/started"], sessionId: 42 }), true);
+    assert.equal(loopStarted.sessionid, 42);
+    assert.equal(Contracts.matchesNotificationFilter(loopStarted, { events: ["xyz.plurnk.loop.started"], sessionId: 42 }), true);
 
     const loopParked = Contracts.toDaemonNotification(
         5,
         10,
-        "loop/parked",
+        "xyz.plurnk.loop.parked",
         { sessionId: 42, loopId: 5, loopSeq: 1, status: 202 },
         1700000000004,
     );
-    assert.equal(loopParked.sessionId, 42);
-    assert.equal(Contracts.matchesNotificationFilter(loopParked, { events: ["loop/parked"], sessionId: 42 }), true);
+    assert.equal(loopParked.sessionid, 42);
+    assert.equal(Contracts.matchesNotificationFilter(loopParked, { events: ["xyz.plurnk.loop.parked"], sessionId: 42 }), true);
 
     assert.deepEqual(Contracts.SESSION_VISIBILITIES, ["workspace", "actor"]);
     assert.equal(Object.isFrozen(Contracts.SESSION_VISIBILITIES), true);
@@ -369,7 +378,7 @@ test("{§application-session-observation} toDaemonNotification and matchesNotifi
     const entryChanged = Contracts.toDaemonNotification(
         6,
         null,
-        "workspace/entry-changed",
+        "xyz.plurnk.workspace.entry-changed",
         {
             workspaceId: 10,
             target: "workspace:///notes/todo.md",
@@ -379,13 +388,13 @@ test("{§application-session-observation} toDaemonNotification and matchesNotifi
         },
         1700000000005,
     );
-    assert.equal(entryChanged.workspaceId, 10);
+    assert.equal(entryChanged.workspaceid, 10);
     Contracts.Validator.assertDaemonNotification(entryChanged);
 
     const scheduleChanged = Contracts.toDaemonNotification(
         7,
         null,
-        "schedule/changed",
+        "xyz.plurnk.schedule.changed",
         {
             workspaceId: 10,
             alias: "daily-math",
@@ -396,7 +405,7 @@ test("{§application-session-observation} toDaemonNotification and matchesNotifi
         },
         1700000000006,
     );
-    assert.equal(scheduleChanged.workspaceId, 10);
+    assert.equal(scheduleChanged.workspaceid, 10);
     Contracts.Validator.assertDaemonNotification(scheduleChanged);
 
     Contracts.Validator.assertMcpServerDefinition({

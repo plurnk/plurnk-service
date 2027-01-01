@@ -1,5 +1,5 @@
 // {§acp-plurnk-metadata} {§acp-status-descendants}
-// ACP v2 projection for `reasoning/event`, `notice/event`, `loop/packet`, and `loop/terminated`.
+// ACP v2 projection for `reasoning/event`, `xyz.plurnk.notice.event`, `loop/packet`, and `xyz.plurnk.loop.terminated`.
 
 import type {
     CumulativeUsage,

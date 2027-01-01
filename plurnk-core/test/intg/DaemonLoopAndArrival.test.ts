@@ -16,7 +16,7 @@ import { namedModelSession } from "./_sessions.ts";
 import { viableWindow } from "./_provider.ts";
 
 describe("Daemon.loop", () => {
-test("{§loop-completion} loop.run accepts immediately (100); the loop's outcome arrives via loop/terminated", async () => {
+test("{§loop-completion} loop.run accepts immediately (100); the loop's outcome arrives via xyz.plurnk.loop.terminated", async () => {
     const dsl = "await plurnk.edit({\"path\":\"workspace:///france/capital\",\"content\":\"Paris\"});\n\nawait plurnk.send({\"text\":\"Paris is the capital.\"});";
     const mock = new Mock({ contextWindow: 16384, responses: [makeMockResponse(dsl, 142), makeMockResponse("await plurnk.done({\"text\":\"Paris is the capital.\"});", 0)] });
 
@@ -58,7 +58,7 @@ test("{§message-arrival}: a trusted adapter source survives message publication
         const sessionId = await namedModelSession(daemon, workspace.workspaceId, "main");
         const terminated: Array<{ loopId: number }> = [];
         const unsubscribe = daemon.subscribeToEvents((_workspaceId, method, params) => {
-            if (method === "loop/terminated") terminated.push(params as { loopId: number });
+            if (method === "xyz.plurnk.loop.terminated") terminated.push(params as { loopId: number });
         });
         try {
             const accepted = await daemon.runLoop({
@@ -205,14 +205,14 @@ test("{§turn-source-resources} loop.run streams log/entry notifications during 
     });
 });
 
-test("{§notifications} loop.run fires loop/terminated notification on completion", async () => {
+test("{§notifications} loop.run fires xyz.plurnk.loop.terminated notification on completion", async () => {
     const dsl = "await plurnk.edit({\"path\":\"workspace:///x\",\"content\":\"body\"});\n\nawait plurnk.send({\"text\":\"done\"});";
     const mock = new Mock({ contextWindow: 16384, responses: [makeMockResponse(dsl, 50), makeMockResponse("await plurnk.done({\"text\":\"done\"});", 0)] });
 
     await withDaemon(mock, async (_db, _daemon, addr) => {
         const ws = await connect(addr);
         try {
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             await rpcCall(ws, 1, "workspace.create", { name: "term-test" });
             const accept = await rpcCall(ws, 2, "loop.run", { prompt: "test" });
             const ack = accept.result as { loopId: number; status: number };
@@ -235,7 +235,7 @@ test("{§notifications} loop.run fires loop/terminated notification on completio
     });
 });
 
-test("{§engine-rails} loop.run still fires loop/terminated when the loop throws — no client hang", async () => {
+test("{§engine-rails} loop.run still fires xyz.plurnk.loop.terminated when the loop throws — no client hang", async () => {
     const dsl = "await plurnk.edit({\"path\":\"workspace:///x\",\"content\":\"iter\"});\n\nawait plurnk.note({\"text\":\"continue\"});";
     const mock = new Mock({ contextWindow: 16384, responses: [makeMockResponse(dsl, 10)] });
     const logged: string[] = [];
@@ -245,7 +245,7 @@ test("{§engine-rails} loop.run still fires loop/terminated when the loop throws
     await withDaemon(mock, async (_db, _daemon, addr) => {
         const ws = await connect(addr);
         try {
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             await rpcCall(ws, 1, "workspace.create", { name: "errored-loop" });
             const accept = await rpcCall(ws, 2, "loop.run", { prompt: "go", maxTurns: 5 });
             assert.equal((accept.result as { status: number }).status, 100, "loop.run accepts immediately (100)");
@@ -254,7 +254,7 @@ test("{§engine-rails} loop.run still fires loop/terminated when the loop throws
                 () => terminated() as Array<{ result: { status: number }; turnIds: number[]; hitMaxTurns: boolean; loopId: number }>,
                 (ts) => ts.length >= 1,
             );
-            assert.equal(captured.length, 1, "the errored loop fired loop/terminated — the client is not left hanging");
+            assert.equal(captured.length, 1, "the errored loop fired xyz.plurnk.loop.terminated — the client is not left hanging");
             assert.equal(captured[0].result.status, 500, "three provider-contract strikes terminate through the rail");
             assert.ok(captured[0].turnIds.length > 0, "every durable turn completed before the failure is accounted for");
             assert.equal(captured[0].hitMaxTurns, false);
@@ -399,7 +399,7 @@ test("{§methods} a throwing seam subscriber never kills the loop — the transp
         const ws = await connect(addr);
         try {
             daemon.subscribeToEvents(() => { throw new Error("transport socket died mid-send"); });
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             await rpcCall(ws, 1, "workspace.create", { name: "sub-throws" });
             await rpcCall(ws, 2, "loop.run", { prompt: "go" });
             const t = await waitFor(() => terminated() as Array<{ result: { status: number } }>, (ts) => ts.length >= 1, { timeoutMs: 8000 });

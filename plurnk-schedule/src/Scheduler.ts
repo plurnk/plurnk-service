@@ -1,7 +1,7 @@
 // {§schedule-delivery} {§schedule-ledger} {§schedule-principals} {§schedule-triggers} — armed timers,
 // `(canonicalRule, sticky)` keyed occurrence ledger (`open` | `review` | `done` | `fail`), calendar
 // window rollover, bilateral `session://<owner>` review wakeups, durable `on` URI event triggers,
-// `schedule/changed` Watch notifications, and deterministic `_plurnk` step execution.
+// `xyz.plurnk.schedule.changed` Watch notifications, and deterministic `_plurnk` step execution.
 import {
     MAX_TIMER_MS,
     Problems,
@@ -1245,7 +1245,7 @@ export default class Scheduler {
         if (this.#port?.emitNotification !== undefined) {
             this.#emittingScheduleNotification = true;
             try {
-                this.#port.emitNotification(workspaceId, "schedule/changed", payload);
+                this.#port.emitNotification(workspaceId, "xyz.plurnk.schedule.changed", payload);
             } finally {
                 this.#emittingScheduleNotification = false;
             }
@@ -1256,7 +1256,7 @@ export default class Scheduler {
         }
     }
 
-    // {§schedule-triggers} — forward external `schedule/changed` events not emitted by this instance.
+    // {§schedule-triggers} — forward external `xyz.plurnk.schedule.changed` events not emitted by this instance.
     onExternalScheduleChanged(
         workspaceId: number,
         payload: { readonly alias: string; readonly event: string; readonly status: string; readonly occurrence?: string },
@@ -1283,7 +1283,7 @@ export default class Scheduler {
         );
     }
 
-    // {§schedule-triggers} — re-arm MCP event watches when `functionality/changed` fires for `family === "mcp"`.
+    // {§schedule-triggers} — re-arm MCP event watches when `xyz.plurnk.functionality.changed` fires for `family === "mcp"`.
     rearmMcpWatches(workspaceId: number | null): void {
         if (this.#closing || this.#invokeAction === null) return;
         const invoker = this.#invokeAction;
@@ -1381,7 +1381,7 @@ export default class Scheduler {
         this.#pending.add(work);
     }
 
-    // {§schedule-triggers} — match `workspace/file-changed` against relative file glob triggers.
+    // {§schedule-triggers} — match `xyz.plurnk.workspace.file-changed` against relative file glob triggers.
     onWorkspaceFileChanged(workspaceId: number, paths: readonly string[], changeEvent = "write"): void {
         if (this.#closing || paths.length === 0) return;
         const wsRules = this.#rules.get(workspaceId);
@@ -1405,7 +1405,7 @@ export default class Scheduler {
         }
     }
 
-    // {§schedule-triggers} — match `workspace/entry-changed` against `workspace:///<glob>` triggers.
+    // {§schedule-triggers} — match `xyz.plurnk.workspace.entry-changed` against `workspace:///<glob>` triggers.
     onWorkspaceEntryChanged(workspaceId: number, target: string, changeEvent = "write"): void {
         if (this.#closing || !target.startsWith("workspace:///")) return;
         const wsRules = this.#rules.get(workspaceId);
@@ -1429,7 +1429,7 @@ export default class Scheduler {
         }
     }
 
-    // {§schedule-triggers} — match `schedule/changed` (`event === "status"`) against `schedule:///rules/<glob>#<state>`.
+    // {§schedule-triggers} — match `xyz.plurnk.schedule.changed` (`event === "status"`) against `schedule:///rules/<glob>#<state>`.
     #matchScheduleStatusTriggers(
         workspaceId: number,
         payload: Pick<ScheduleChangedNotification, "alias" | "event" | "status" | "occurrence">,
@@ -2475,7 +2475,7 @@ export default class Scheduler {
         return null;
     }
 
-    // Settle tracked agentic loops when `loop/terminated` fires.
+    // Settle tracked agentic loops when `xyz.plurnk.loop.terminated` fires.
     onLoopTerminated(
         workspaceId: number,
         loopId: number,

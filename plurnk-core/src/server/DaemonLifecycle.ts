@@ -59,7 +59,7 @@ export const startDaemonLifecycle = async (args: {
         readonly workspaceId: number;
         readonly sessionId: number;
     }) => Promise<ApplicationSessionDeletion>;
-    readonly onFileChanged?: (payload: DaemonNotificationPayloadMap["workspace/file-changed"]) => void;
+    readonly onFileChanged?: (payload: DaemonNotificationPayloadMap["xyz.plurnk.workspace.file-changed"]) => void;
 }): Promise<void> => {
     const {
         db,
@@ -135,8 +135,8 @@ export const startDaemonLifecycle = async (args: {
                 invalidateMembership: (workspaceId, exactPath) => MembershipMaterialization.invalidate(db, workspaceId, exactPath),
                 invalidateWorkspaceFs: (projectRoot) => storageAccounting.invalidateWorkspaceFs(projectRoot),
                 collectAfterDeletion: (workspaceId) => storageAccounting.collectAfterDeletion(workspaceId),
-                notifyFileChanged: (payload: DaemonNotificationPayloadMap["workspace/file-changed"]) => {
-                    notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
+                notifyFileChanged: (payload: DaemonNotificationPayloadMap["xyz.plurnk.workspace.file-changed"]) => {
+                    notifications.broadcast({ workspaceId: payload.workspaceId }, "xyz.plurnk.workspace.file-changed", payload);
                     onFileChanged?.(payload);
                 },
             },

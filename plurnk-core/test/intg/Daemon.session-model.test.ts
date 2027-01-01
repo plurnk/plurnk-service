@@ -686,7 +686,7 @@ test("{§session-model-selection}: the session's durable model and spawn overrid
         await first.setSessionChildModel({ workspaceId: envelope.workspaceId, sessionId, selector: childSpec.alias });
         const terminated: Array<{ loopId: number; result: { status: number } }> = [];
         first.subscribeToEvents((_workspaceId, method, params) => {
-            if (method === "loop/terminated") terminated.push(params as { loopId: number; result: { status: number } });
+            if (method === "xyz.plurnk.loop.terminated") terminated.push(params as { loopId: number; result: { status: number } });
         });
         const before = await first.runLoop({ workspaceId: envelope.workspaceId, sessionId, prompt: "before restart" });
         assert.equal(before.status, 100);
@@ -701,7 +701,7 @@ test("{§session-model-selection}: the session's durable model and spawn overrid
         await second.start();
         const settled: Array<{ loopId: number; result: { status: number } }> = [];
         second.subscribeToEvents((_workspaceId, method, params) => {
-            if (method === "loop/terminated") settled.push(params as { loopId: number; result: { status: number } });
+            if (method === "xyz.plurnk.loop.terminated") settled.push(params as { loopId: number; result: { status: number } });
         });
         const after = await second.runLoop({ workspaceId: envelope.workspaceId, sessionId, prompt: "after restart, no selector" });
         for (let i = 0; i < 500 && !settled.some((t) => t.loopId === after.loopId); i++) {
@@ -767,8 +767,8 @@ for (const selection of ["model", "spawn model", "reasoning", "prompt model", "p
             const policies: Policy[] = [];
             const terminatedLoops = new Set<number>();
             const unsubscribe = daemon.subscribeToEvents((_workspaceId, method, params) => {
-                if (method === "session/policy" && (params as Policy).sessionId === identity.sessionId) policies.push(params as Policy);
-                if (method === "loop/terminated") terminatedLoops.add((params as { loopId: number }).loopId);
+                if (method === "xyz.plurnk.session.policy" && (params as Policy).sessionId === identity.sessionId) policies.push(params as Policy);
+                if (method === "xyz.plurnk.loop.terminated") terminatedLoops.add((params as { loopId: number }).loopId);
             });
             approvalContext.after(unsubscribe);
 

@@ -148,7 +148,7 @@ test(
                 });
 
                 // 3. Start a second loop that pauses on a `sh` proposal, then cancel the session:
-                // verify `cancelSessionGates` aborts the in-flight permission request on `loop/terminated`.
+                // verify `cancelSessionGates` aborts the in-flight permission request on `xyz.plurnk.loop.terminated`.
                 const cancelGateSeen = Promise.withResolvers<void>();
                 const cancelGateAborted = Promise.withResolvers<boolean>();
                 const peer4App = createRawAcpClient()
@@ -184,7 +184,7 @@ test(
                     assert.equal(
                         await cancelGateAborted.promise,
                         true,
-                        "cancelling the session aborts the in-flight permission request on loop/terminated",
+                        "cancelling the session aborts the in-flight permission request on xyz.plurnk.loop.terminated",
                     );
                 });
             });

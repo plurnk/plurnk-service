@@ -1790,7 +1790,7 @@ export const dispatchBuiltinAction = async (args: {
             hasExecStatements && typeof seam.subscribeToEvents === "function"
                 ? seam.subscribeToEvents(
                       (wsId, method, eventParams) => {
-                          if (wsId !== target.workspaceId || method !== "stream/concluded" || !isRecord(eventParams)) {
+                          if (wsId !== target.workspaceId || method !== "xyz.plurnk.stream.concluded" || !isRecord(eventParams)) {
                               return;
                           }
                           const streamTarget = typeof eventParams.target === "string" ? eventParams.target : "";
@@ -1803,7 +1803,7 @@ export const dispatchBuiltinAction = async (args: {
                               for (const resolveWaiter of waiters) resolveWaiter(concludedResult);
                           }
                       },
-                      { events: ["stream/concluded"] },
+                      { events: ["xyz.plurnk.stream.concluded"] },
                   )
                 : null;
 

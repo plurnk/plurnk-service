@@ -1858,7 +1858,7 @@ test("{§functionality-inspection} {§functionality-coordinator} {§session-capa
     await coord.refreshChanged({ workspaceId: 1 });
     assert.equal(mcpPrepares, preparesBeforeStillDown.mcp + 1, "unavailable mcp re-probed on ifChanged");
     assert.equal(skillsPrepares, preparesBeforeStillDown.skills + 1, "unavailable skills re-probed on ifChanged");
-    assert.deepEqual(changedEvents, [], "unchanged unavailable ifChanged probe emits zero functionality/changed events");
+    assert.deepEqual(changedEvents, [], "unchanged unavailable ifChanged probe emits zero xyz.plurnk.functionality.changed events");
 
     mcpUp = true;
     await coord.refreshChanged({ workspaceId: 1 });

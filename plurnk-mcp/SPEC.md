@@ -250,10 +250,10 @@ MCP servers are complete connection definitions ({§operation-results}, {§opera
 
     | Daemon event | Target scope | Outbound `ServerEvent` projection |
     | --- | --- | --- |
-    | `functionality/changed` (`skills` / `personas`, `env`) | `workspaceId` | `resources_list_changed` (`skills`); `tools_list_changed` (`personas`, `env`) |
+    | `xyz.plurnk.functionality.changed` (`skills` / `personas`, `env`) | `workspaceId` | `resources_list_changed` (`skills`); `tools_list_changed` (`personas`, `env`) |
     | `log/entry` (`subscribeToRuntimeStream`) | `(workspaceId, entry.sessionId)` (pinned) / `workspaceId` (mutations) | `resource_updated` (`plurnk:///recent.json`, `plurnk:///status.json` on pinned routes); on `statusRx < 400` workspace/project mutations (`edit`, `copy`, `move`, `kill`), `resource_updated` (`workspace:///<path>`) and `resources_list_changed` |
-    | `session/policy`, `session/titled`, `loop/started`, `loop/parked`, `loop/proposal`, `loop/interaction`, `loop/gate-settled`, `loop/terminated` | `(workspaceId, sessionId)` (pinned) | `resource_updated` (`plurnk:///status.json`); `tools_list_changed` (`session/policy`) |
-    | `session/created`, `session/archived`, `session/deleted` | `workspaceId` | `resources_list_changed` |
+    | `xyz.plurnk.session.policy`, `xyz.plurnk.session.titled`, `xyz.plurnk.loop.started`, `xyz.plurnk.loop.parked`, `xyz.plurnk.loop.proposal`, `xyz.plurnk.loop.interaction`, `xyz.plurnk.loop.gate-settled`, `xyz.plurnk.loop.terminated` | `(workspaceId, sessionId)` (pinned) | `resource_updated` (`plurnk:///status.json`); `tools_list_changed` (`xyz.plurnk.session.policy`) |
+    | `xyz.plurnk.session.created`, `xyz.plurnk.session.archived`, `xyz.plurnk.session.deleted` | `workspaceId` | `resources_list_changed` |
 
   - **Exchange cancellation & graceful shutdown (`close()`):** Client request aborts, socket closes/errors, and half-closed client TCP `FIN` (`socket.end`) abort the active exchange signal (`mcp_client_cancelled`, subject to shared-session loop ownership). On `McpServerModule.close()`, legacy `Mcp-Session-Id` sessions and `mcpHandler.close()` flush graceful `subscriptions/listen` completion frames before remaining exchanges are aborted and drained.
 
@@ -272,7 +272,7 @@ Symmetrical client/host and inbound `/mcp` server implementation of `io.modelcon
 ### §mcp-event-watch Background passive event watching
 
 - **`workspace.mcp.events.watch` (`scope: "workspace"`, `residency: "required"`):** Accepts `{ server, event, query?, unwatch? }` and returns `{ watching: boolean, target: "<server>:///events/<encoded-event>" }` (#693).
-- **Idempotent lifecycle & passive delivery:** Keyed by `(workspaceId, server, event, canonicalQueryJson)`. When `server` is disconnected, disabled, or does not advertise `event`, returns `{ watching: false, target }` without throwing so `schedule` watchers can re-arm on `functionality/changed` (`family: "mcp"`). When connected, drives `ServerConnection.driveEvent` (`passive: true`) in the background, serializing `${JSON.stringify(occurrence)}\n` appends to `passiveStreams.append` (`mimetype: "application/x-ndjson"`, `mode: "append"`). `unwatch: true` aborts and removes matching watcher(s) (or all queries for `(workspaceId, server, event)` when `query` is omitted) and returns `{ watching: false, target }`. Watchers abort automatically when the server attachment disconnects or re-prepares, on workspace `teardown`, and on module `stop()` / `close()`, and add zero blockers to `Module.quiescence()`.
+- **Idempotent lifecycle & passive delivery:** Keyed by `(workspaceId, server, event, canonicalQueryJson)`. When `server` is disconnected, disabled, or does not advertise `event`, returns `{ watching: false, target }` without throwing so `schedule` watchers can re-arm on `xyz.plurnk.functionality.changed` (`family: "mcp"`). When connected, drives `ServerConnection.driveEvent` (`passive: true`) in the background, serializing `${JSON.stringify(occurrence)}\n` appends to `passiveStreams.append` (`mimetype: "application/x-ndjson"`, `mode: "append"`). `unwatch: true` aborts and removes matching watcher(s) (or all queries for `(workspaceId, server, event)` when `query` is omitted) and returns `{ watching: false, target }`. Watchers abort automatically when the server attachment disconnects or re-prepares, on workspace `teardown`, and on module `stop()` / `close()`, and add zero blockers to `Module.quiescence()`.
 
 ## §mcp-server-card MCP Server Cards and AI Catalog (SEP-2127)
 

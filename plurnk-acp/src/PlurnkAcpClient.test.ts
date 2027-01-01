@@ -71,7 +71,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
         });
     });
 
-    test("{§acp-daemon-client} {§acp-action-binding}: PlurnkAcpClient connects over Streamable HTTP and WebSocket (?passive=1), executes typed actions, refreshes 401 tokens via onUnauthorized, and tracks service/hibernating", async () => {
+    test("{§acp-daemon-client} {§acp-action-binding}: PlurnkAcpClient connects over Streamable HTTP and WebSocket (?passive=1), executes typed actions, refreshes 401 tokens via onUnauthorized, and tracks xyz.plurnk.service.hibernating", async () => {
         const h = await createHarness({ authMode: "oauth" });
         try {
             let currentToken = "expired-token";
@@ -151,7 +151,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             });
             assert.equal(refRead?.canonicalSessionId, bound.sessionId);
 
-            h.port.emitEvent(null, "service/hibernating", {
+            h.port.emitEvent(null, "xyz.plurnk.service.hibernating", {
                 idleSince: "2026-12-03T17:00:00.000Z",
                 nextWakeAt: "2026-12-03T18:00:00.000Z",
             });
@@ -222,7 +222,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 subject: { type: "command", command: "echo unsafe", cwd: "/workspace/alpha" },
             };
             h.port.proposals.push(proposal);
-            h.port.emitEvent(1, "loop/proposal", proposal);
+            h.port.emitEvent(1, "xyz.plurnk.loop.proposal", proposal);
 
             await waitFor(() => peer1Permissions.length === 1 && peer2Permissions.length === 1);
             const g1 = peer1Permissions[0];
@@ -262,7 +262,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 },
             };
             h.port.interactions.push(interaction);
-            h.port.emitEvent(1, "loop/interaction", interaction);
+            h.port.emitEvent(1, "xyz.plurnk.loop.interaction", interaction);
 
             await waitFor(() => peer1Elicitations.length === 1 && peer2Elicitations.length === 1);
             const e1 = peer1Elicitations[0];
@@ -449,7 +449,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
         }
     });
 
-    test("{§acp-actor-session} {§acp-actor-isolation}: reduceActorThreadMessages and PlurnkActorSession multiplex per-actor messages, assemble reply attachments, deduplicate concurrent sends, route targetActor elicitations, and pause cleanly on service/hibernating", async () => {
+    test("{§acp-actor-session} {§acp-actor-isolation}: reduceActorThreadMessages and PlurnkActorSession multiplex per-actor messages, assemble reply attachments, deduplicate concurrent sends, route targetActor elicitations, and pause cleanly on xyz.plurnk.service.hibernating", async () => {
         // 1. Pure reducer merges multi-chunk text + resource_link attachment blocks sharing a messageId
         const reduced = reduceActorThreadMessages([
             {
@@ -604,11 +604,11 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 },
             };
             h.port.interactions.push(leoQuestion);
-            h.port.emitEvent(1, "loop/interaction", leoQuestion);
+            h.port.emitEvent(1, "xyz.plurnk.loop.interaction", leoQuestion);
             await waitFor(() => leoElicitations.length === 1 && leoElicitations[0].settled);
             assert.equal(mayaElicitations.length, 0, "Maya never receives Leo's targeted elicitation");
 
-            // Emit Leo's multi-chunk agent reply + cursor_update + loop/terminated
+            // Emit Leo's multi-chunk agent reply + cursor_update + xyz.plurnk.loop.terminated
             h.port.emitEvent(1, "log/entry", {
                 entry: {
                     id: 77,
@@ -649,7 +649,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                     repliedToActors: [{ id: "kid-leo", handle: "leo", name: "Leo" }],
                 },
             });
-            h.port.emitEvent(1, "loop/terminated", {
+            h.port.emitEvent(1, "xyz.plurnk.loop.terminated", {
                 sessionId: 1,
                 loopId: 1,
                 loopSeq: 1,
@@ -676,8 +676,8 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             assert.equal(leoMessages.some((m) => m.role === "agent" && m.text === "Problem #4 is 42!"), true);
             assert.equal(mayaMessages.length, 0, "Maya never receives Leo's agent reply");
 
-            // service/hibernating transitions actor state cleanly without reconnect churn
-            h.port.emitEvent(null, "service/hibernating", {
+            // xyz.plurnk.service.hibernating transitions actor state cleanly without reconnect churn
+            h.port.emitEvent(null, "xyz.plurnk.service.hibernating", {
                 idleSince: "2026-12-21T00:10:00.000Z",
                 nextWakeAt: null,
             });
@@ -846,7 +846,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             errorTurnPromise.catch(() => {});
             await waitFor(() => h.port.runLoopCalls.length === 2);
 
-            h.port.emitEvent(1, "notice/event", {
+            h.port.emitEvent(1, "xyz.plurnk.notice.event", {
                 sessionId: 1,
                 loopId: 2,
                 notice: {
@@ -859,7 +859,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             await waitFor(() => actorSession.getState("kid-leo").lastError === "Upstream model capacity exhausted.");
             assert.equal(actorSession.getState("kid-leo").problem?.detail, "Upstream model capacity exhausted.");
 
-            h.port.emitEvent(1, "loop/terminated", {
+            h.port.emitEvent(1, "xyz.plurnk.loop.terminated", {
                 sessionId: 1,
                 loopId: 2,
                 loopSeq: 2,
@@ -1018,7 +1018,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             });
             h.port.logs.push(batchReplyRow);
             h.port.emitEvent(1, "log/entry", { entry: batchReplyRow });
-            h.port.emitEvent(1, "loop/terminated", {
+            h.port.emitEvent(1, "xyz.plurnk.loop.terminated", {
                 sessionId: 1,
                 loopId: 1,
                 loopSeq: 1,
@@ -1052,7 +1052,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             assert.equal(h.port.runLoopCalls.length, 1, "dedupeWindowMs reused recent result with 0 extra runLoop calls");
 
             // 3. Queued-loop idle guard: Maya's prompt is queued for loopId 2 while loopId 1 finishes!
-            //    Loop 1's `loop/terminated` MUST NOT prematurely settle Maya's loopId 2 send!
+            //    Loop 1's `xyz.plurnk.loop.terminated` MUST NOT prematurely settle Maya's loopId 2 send!
             h.port.openMessages.push({
                 path: "message://session1/turn_2",
                 source: "acp://kid-maya/sessions/1%23session1/messages/m-maya-queued",
@@ -1073,7 +1073,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             await waitFor(() => h.port.runLoopCalls.length === 2);
 
             // Emit Loop 1 termination while Maya's message is queued on Loop 2 (`terminal.loopId: 1 < admittedLoopId: 2` and in `openMessages`)
-            h.port.emitEvent(1, "loop/terminated", {
+            h.port.emitEvent(1, "xyz.plurnk.loop.terminated", {
                 sessionId: 1,
                 loopId: 1,
                 loopSeq: 1,
@@ -1114,7 +1114,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             });
             h.port.logs.push(mayaLoop2Row);
             h.port.emitEvent(1, "log/entry", { entry: mayaLoop2Row });
-            h.port.emitEvent(1, "loop/terminated", {
+            h.port.emitEvent(1, "xyz.plurnk.loop.terminated", {
                 sessionId: 1,
                 loopId: 2,
                 loopSeq: 2,
@@ -1245,7 +1245,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 queueMicrotask(() => {
                     h.port.emitEvent(2, "log/entry", { entry: userRow });
                     h.port.emitEvent(2, "log/entry", { entry: replyRow });
-                    h.port.emitEvent(2, "loop/terminated", {
+                    h.port.emitEvent(2, "xyz.plurnk.loop.terminated", {
                         sessionId: 114,
                         loopId: 1,
                         loopSeq: 1,
@@ -1494,7 +1494,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 queueMicrotask(() => {
                     h.port.emitEvent(2, "log/entry", { entry: arrivalRow });
                     h.port.emitEvent(2, "log/entry", { entry: replyRow });
-                    h.port.emitEvent(2, "loop/terminated", {
+                    h.port.emitEvent(2, "xyz.plurnk.loop.terminated", {
                         sessionId: 214,
                         loopId: observedRunLoops.length,
                         loopSeq: observedRunLoops.length,
@@ -1660,7 +1660,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                     };
                     controller.enqueue(encoder.encode(": heartbeat\n\n"));
                     if (lastId === undefined) {
-                        const evt1 = toDaemonNotification(10, 2, "schedule/changed", {
+                        const evt1 = toDaemonNotification(10, 2, "xyz.plurnk.schedule.changed", {
                             workspaceId: 2,
                             alias: "piano-practice",
                             event: "status",
@@ -1669,18 +1669,18 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                             assignee: "kid-leo",
                         });
                         controller.enqueue(
-                            encoder.encode(`id: epoch1:10\nevent: schedule/changed\ndata: ${JSON.stringify(evt1)}\n\n`),
+                            encoder.encode(`id: epoch1:10\nevent: xyz.plurnk.schedule.changed\ndata: ${JSON.stringify(evt1)}\n\n`),
                         );
-                        const hib = toDaemonNotification(11, null, "service/hibernating", {
+                        const hib = toDaemonNotification(11, null, "xyz.plurnk.service.hibernating", {
                             idleSince: "2026-12-27T12:01:00.000Z",
                             nextWakeAt: null,
                         });
                         controller.enqueue(
-                            encoder.encode(`id: epoch1:11\nevent: service/hibernating\ndata: ${JSON.stringify(hib)}\n\n`),
+                            encoder.encode(`id: epoch1:11\nevent: xyz.plurnk.service.hibernating\ndata: ${JSON.stringify(hib)}\n\n`),
                         );
                         controller.close();
                     } else {
-                        const evt2 = toDaemonNotification(12, 2, "schedule/changed", {
+                        const evt2 = toDaemonNotification(12, 2, "xyz.plurnk.schedule.changed", {
                             workspaceId: 2,
                             alias: "piano-practice",
                             event: "status",
@@ -1689,7 +1689,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                             assignee: "kid-leo",
                         });
                         controller.enqueue(
-                            encoder.encode(`id: epoch1:12\nevent: schedule/changed\ndata: ${JSON.stringify(evt2)}\n\n`),
+                            encoder.encode(`id: epoch1:12\nevent: xyz.plurnk.schedule.changed\ndata: ${JSON.stringify(evt2)}\n\n`),
                         );
                     }
                 },
@@ -1717,7 +1717,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
         const states: string[] = [];
         const sub = client.schedule.watch(
             (change, envelope) => {
-                received.push({ alias: change.alias, status: change.status, id: String(envelope.id) });
+                received.push({ alias: change.alias, status: change.status, id: envelope.id });
             },
             {
                 workspace: "gookie",
@@ -1727,7 +1727,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
 
         assert.equal(
             sub.url,
-            "https://agent.example.com/notifications/gookie?event=schedule%2Fchanged&since=now&passive=1",
+            "https://agent.example.com/notifications/gookie?event=xyz.plurnk.schedule.changed&since=now&passive=1",
         );
 
         await waitFor(() => sub.state === "hibernated");
@@ -1766,23 +1766,23 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                     start(controller) {
                         controller.enqueue(encoder.encode(": heartbeat\n\n"));
                         if (isHib) {
-                            const hib = toDaemonNotification(1, null, "service/hibernating", {
+                            const hib = toDaemonNotification(1, null, "xyz.plurnk.service.hibernating", {
                                 idleSince: "2026-12-27T13:00:00.000Z",
                                 nextWakeAt: null,
                             });
                             controller.enqueue(
-                                encoder.encode(`id: ep1:1\nevent: service/hibernating\ndata: ${JSON.stringify(hib)}\n\n`),
+                                encoder.encode(`id: ep1:1\nevent: xyz.plurnk.service.hibernating\ndata: ${JSON.stringify(hib)}\n\n`),
                             );
                             controller.close();
                         } else {
-                            const evt = toDaemonNotification(2, 2, "schedule/changed", {
+                            const evt = toDaemonNotification(2, 2, "xyz.plurnk.schedule.changed", {
                                 workspaceId: 2,
                                 alias: "clean-kitchen",
                                 event: "status",
                                 status: "done",
                             });
                             controller.enqueue(
-                                encoder.encode(`id: ep2:2\nevent: schedule/changed\ndata: ${JSON.stringify(evt)}\n\n`),
+                                encoder.encode(`id: ep2:2\nevent: xyz.plurnk.schedule.changed\ndata: ${JSON.stringify(evt)}\n\n`),
                             );
                         }
                     },
@@ -1827,7 +1827,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
         const sub2 = client.watch({ cwd: "/srv/gookie", sinceNow: true });
         assert.equal(
             sub1.url,
-            "https://agent.example.com/notifications?cwd=%2Fsrv%2Fgookie&event=schedule%2Fchanged&since=now&passive=1",
+            "https://agent.example.com/notifications?cwd=%2Fsrv%2Fgookie&event=xyz.plurnk.schedule.changed&since=now&passive=1",
         );
 
         await waitFor(() => sub1.state === "hibernated" && sub2.state === "hibernated");
@@ -2352,7 +2352,7 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             );
             await isolatedActorSession.open();
 
-            h.port.emitEvent(null, "service/hibernating", {
+            h.port.emitEvent(null, "xyz.plurnk.service.hibernating", {
                 idleSince: "2026-12-27T21:00:00.000Z",
                 nextWakeAt: "2026-12-27T23:00:00.000Z",
             });

@@ -791,7 +791,7 @@ await plurnk.wait({"text":"awaiting the parent's answer"});`,
             try {
                 const created = await rpcCall(ws, 1, "workspace.create", { name: `message-hold-${completion}` });
                 workspaceId = (created.result as { id: number }).id;
-                const terminated = subscribeNotifications(ws, "loop/terminated");
+                const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
                 const { finalStatus } = await runLoopToTerminal(ws, 2, { prompt: "spawn kid and answer it" });
                 assert.equal(finalStatus, 200, "the parent concluded after kid reported");
                 assert.equal(provider.remaining, 0, "every scripted turn of both sessions ran");
@@ -832,7 +832,7 @@ await plurnk.wait({"text":"awaiting the parent's answer"});`,
         try {
             const created = await rpcCall(ws, 1, "workspace.create", { name: "message-abandoned" });
             workspaceId = (created.result as { id: number }).id;
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             const { finalStatus } = await runLoopToTerminal(ws, 2, { prompt: "spawn kid and stall" });
             assert.ok(finalStatus >= 400 && finalStatus !== 499, `the parent's loop ended by its own strikes, not a cancellation; got ${finalStatus}`);
             const completed = await waitForDb(

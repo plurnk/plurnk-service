@@ -567,7 +567,7 @@ test(
 );
 
 test(
-    "{§notifications} {§message-completion} {§acp-actor-directory} {§acp-actor-isolation} {§acp-daemon-client}: cold Watch session/replied parity across reply attachments, attachment-only and data-only completions, proactive model and schedule:// acp://<id> sends, and ElicitationGateController.targetActor",
+    "{§notifications} {§message-completion} {§acp-actor-directory} {§acp-actor-isolation} {§acp-daemon-client}: cold Watch xyz.plurnk.session.replied parity across reply attachments, attachment-only and data-only completions, proactive model and schedule:// acp://<id> sends, and ElicitationGateController.targetActor",
     { timeout: 30_000 },
     async () => {
         await import(join(SERVICE, "test/setup.ts"));
@@ -709,7 +709,7 @@ test(
                     stewardSnapReady = true;
                 },
                 onNotification: (n) => {
-                    if (n.event === "session/replied") stewardReplied.push(n.data);
+                    if (n.type === "xyz.plurnk.session.replied") stewardReplied.push(n.data);
                 },
             });
             aliceWatch = new NotificationsClient({
@@ -720,7 +720,7 @@ test(
                     aliceSnapReady = true;
                 },
                 onNotification: (n) => {
-                    if (n.event === "session/replied") aliceReplied.push(n.data);
+                    if (n.type === "xyz.plurnk.session.replied") aliceReplied.push(n.data);
                 },
             });
             bobWatch = new NotificationsClient({
@@ -731,7 +731,7 @@ test(
                     bobSnapReady = true;
                 },
                 onNotification: (n) => {
-                    if (n.event === "session/replied") bobReplied.push(n.data);
+                    if (n.type === "xyz.plurnk.session.replied") bobReplied.push(n.data);
                 },
             });
             stewardWatch.start();
@@ -817,7 +817,7 @@ test(
             assert.equal(bobReplied.length, 1);
             assert.equal(bobReplied[0]?.target, "acp://bob-id");
 
-            // Loop 2: Attachment-only completion (empty text) emits session/replied and updates overview reply
+            // Loop 2: Attachment-only completion (empty text) emits xyz.plurnk.session.replied and updates overview reply
             await stewardClient.prompt({
                 sessionId: sessionCoord,
                 prompt: [{ type: "text", text: "Send my badge attachment only." }],
@@ -877,7 +877,7 @@ test(
                 score: 9,
             });
 
-            // Zero-token `_plurnk` scheduled macro `run` sending to `acp://alice-id` with attachment succeeds (no 403!) and emits cold Watch `session/replied` WITHOUT overwriting `#chat`'s overview reply!
+            // Zero-token `_plurnk` scheduled macro `run` sending to `acp://alice-id` with attachment succeeds (no 403!) and emits cold Watch `xyz.plurnk.session.replied` WITHOUT overwriting `#chat`'s overview reply!
             await stewardClient.writeEntry({
                 workspace: "room",
                 target: "workspace:///worksheet.txt",
@@ -1420,7 +1420,7 @@ test(
             // Second open() (simulating BFF restart attaching to "assistant" whose existingScope is narrower than bffCeiling)
             let policyEventsOnIdempotentRestart = 0;
             const unsubPolicy = daemon.subscribeToEvents((_wsId: number | null, event: string) => {
-                if (event === "session/policy") policyEventsOnIdempotentRestart += 1;
+                if (event === "xyz.plurnk.session.policy") policyEventsOnIdempotentRestart += 1;
             });
             const boot2Session = stewardClient.createActorSession({
                 cwd: projectRoot,
@@ -1433,7 +1433,7 @@ test(
             });
             assert.equal(await boot2Session.open(), `${workspaceId}#assistant`);
             unsubPolicy();
-            assert.equal(policyEventsOnIdempotentRestart, 0, "idempotent restart emits zero session/policy churn");
+            assert.equal(policyEventsOnIdempotentRestart, 0, "idempotent restart emits zero xyz.plurnk.session.policy churn");
 
             // Third open() where BFF drops files:read from its ceiling: monotonically intersects existingScope ⊓ tighterCeiling
             const boot3Session = stewardClient.createActorSession({

@@ -230,7 +230,7 @@ test("{§session-capability-scope} Turn-0 survey omits FIND * without files:read
 
         const concludedTargets: string[] = [];
         daemon.subscribeToEvents((_wsId, method, params) => {
-            if (method === "stream/concluded" && isRecord(params) && typeof params.target === "string") {
+            if (method === "xyz.plurnk.stream.concluded" && isRecord(params) && typeof params.target === "string") {
                 concludedTargets.push(params.target);
             }
         });
@@ -563,7 +563,7 @@ test("{§workload-identity} {§auth-wag} {§mcp-wag} {§session-capability-scope
 
     const peerAConcluded: Array<{ readonly target: string; readonly result: unknown }> = [];
     peerA.daemon.subscribeToEvents((_wsId, method, params) => {
-        if (method === "stream/concluded" && isRecord(params) && typeof params.target === "string") {
+        if (method === "xyz.plurnk.stream.concluded" && isRecord(params) && typeof params.target === "string") {
             peerAConcluded.push({ target: params.target, result: params.result });
         }
     });
@@ -571,7 +571,7 @@ test("{§workload-identity} {§auth-wag} {§mcp-wag} {§session-capability-scope
         for (let i = 0; i < 200 && peerAConcluded.length < expectedCount; i += 1) {
             await new Promise((r) => setTimeout(r, 20));
         }
-        assert.ok(peerAConcluded.length >= expectedCount, `expected stream/concluded #${expectedCount}`);
+        assert.ok(peerAConcluded.length >= expectedCount, `expected xyz.plurnk.stream.concluded #${expectedCount}`);
         const item = peerAConcluded[expectedCount - 1];
         assert.ok(item !== undefined);
         const entry = await peerA.daemon.readEntry({
@@ -1376,7 +1376,7 @@ test("{§machine-processes} {§session-scheme} {§session-capability-scope}: del
         // 2. Archiving preserves `session://gookie/*`; deleting `gookie` atomically reaps the entire subtree's entries!
         const entryEvents: string[] = [];
         const unsub = daemon.subscribeToEvents((_wsId, method, params) => {
-            if (method === "workspace/entry-changed" && isRecord(params) && typeof params.target === "string") {
+            if (method === "xyz.plurnk.workspace.entry-changed" && isRecord(params) && typeof params.target === "string") {
                 entryEvents.push(params.target);
             }
         });
@@ -1390,7 +1390,7 @@ test("{§machine-processes} {§session-scheme} {§session-capability-scope}: del
 
         await daemon.deleteSession({ workspaceId: room.workspaceId, sessionId: gookie.sessionId });
         unsub();
-        assert.deepEqual(entryEvents, [], "reaping session://* entries emits zero workspace/entry-changed events");
+        assert.deepEqual(entryEvents, [], "reaping session://* entries emits zero xyz.plurnk.workspace.entry-changed events");
 
         for (const reapedTarget of [
             "session://gookie/AGENTS.md",

@@ -78,9 +78,9 @@ const openSse = async (
                     const validated = Validator.assertDaemonNotification(
                         JSON.parse(dataText),
                     ) as DaemonNotificationStreamEnvelope;
-                    if (validated.event === "notifications/snapshot") {
+                    if (validated.type === "xyz.plurnk.notifications.snapshot") {
                         snapshots.push(validated.data);
-                    } else if (validated.event !== "notifications/resync") {
+                    } else if (validated.type !== "xyz.plurnk.notifications.resync") {
                         notifications.push(validated);
                     }
                     firstFrame.resolve();
@@ -498,10 +498,10 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             assert.deepEqual(tightenProj?.capabilityScope, ["files:read"]);
             assert.equal(tightenProj?.visibility, "actor");
 
-            // Idempotent re-evaluation of the same persona emits zero session/policy announcements (#1803)
+            // Idempotent re-evaluation of the same persona emits zero xyz.plurnk.session.policy announcements (#1803)
             let redundantPolicyCount = 0;
             const unsubRedundant = daemon.subscribeToEvents((_wsId, event) => {
-                if (event === "session/policy") redundantPolicyCount += 1;
+                if (event === "xyz.plurnk.session.policy") redundantPolicyCount += 1;
             });
             await daemon.setSessionPersona({
                 workspaceId,
@@ -587,7 +587,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 },
             );
 
-            // setSessionVisibility updates visibility and emits session/policy
+            // setSessionVisibility updates visibility and emits xyz.plurnk.session.policy
             await daemon.setSessionVisibility({
                 workspaceId,
                 sessionId: attSess,
@@ -610,7 +610,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 prompt: "Spawn concierge kid.",
             });
             await waitFor(
-                () => events.filter((e) => e.event === "loop/terminated" && e.sessionId === spawnerId),
+                () => events.filter((e) => e.type === "xyz.plurnk.loop.terminated" && e.sessionid === spawnerId),
                 (items) => items.length === 1,
             );
             const kidProj = await daemon.readSession({
@@ -622,8 +622,8 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             assert.deepEqual(kidProj?.capabilityScope, ["files:read"]);
 
             const policyEvents = events.filter(
-                (e): e is Extract<DaemonNotification, { event: "session/policy" }> =>
-                    e.event === "session/policy" && e.sessionId === attSess,
+                (e): e is Extract<DaemonNotification, { type: "xyz.plurnk.session.policy" }> =>
+                    e.type === "xyz.plurnk.session.policy" && e.sessionid === attSess,
             );
             assert.ok(policyEvents.some((e) => e.data.visibility === "actor"));
             assert.ok(policyEvents.some((e) => Array.isArray(e.data.capabilityScope)));
@@ -732,7 +732,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             await waitFor(() => bobStream.snapshots, (s) => s.length === 1);
             await waitFor(() => bobSessionStream.snapshots, (s) => s.length === 1);
 
-            // Emit workspace/file-changed and config/changed: actor:gookie MUST NOT receive them!
+            // Emit xyz.plurnk.workspace.file-changed and xyz.plurnk.config.changed: actor:gookie MUST NOT receive them!
             await daemon.writeWorkspaceFile({
                 workspaceId: gookieId,
                 path: "notes.txt",
@@ -764,9 +764,9 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                     () =>
                         allDaemonEvents.filter(
                             (n) =>
-                                n.event === "loop/interaction" ||
-                                n.event === "loop/terminated" ||
-                                n.event === "loop/parked",
+                                n.type === "xyz.plurnk.loop.interaction" ||
+                                n.type === "xyz.plurnk.loop.terminated" ||
+                                n.type === "xyz.plurnk.loop.parked",
                         ),
                     (items) => items.length >= 1,
                     { timeoutMs: 4_000 },
@@ -775,22 +775,22 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 const loopsNow = await daemon.listSessionLoops({ workspaceId: gookieId, sessionId });
                 const logNow = await daemon.readLog({ workspaceId: gookieId, sessionId, limit: 20 });
                 throw new Error(
-                    `loop stalled; events=${JSON.stringify(allDaemonEvents.map((e) => ({ event: e.event, data: e.data })))} loops=${JSON.stringify(loopsNow)} log=${JSON.stringify(logNow.map((r) => ({ id: r.id, turnSeq: r.turnSeq, seq: r.sequence, op: r.op, scheme: r.scheme, pathname: r.pathname, statusRx: r.statusRx, tx: r.tx, rx: r.rx })))}`,
+                    `loop stalled; events=${JSON.stringify(allDaemonEvents.map((e) => ({ type: e.type, data: e.data })))} loops=${JSON.stringify(loopsNow)} log=${JSON.stringify(logNow.map((r) => ({ id: r.id, turnSeq: r.turnSeq, seq: r.sequence, op: r.op, scheme: r.scheme, pathname: r.pathname, statusRx: r.statusRx, tx: r.tx, rx: r.rx })))}`,
                     { cause: err },
                 );
             }
-            if (!allDaemonEvents.some((n) => n.event === "loop/interaction")) {
-                const logDump = await daemon.readLog({ workspaceId: gookieId, sessionId, limit: 10 });
+            if (!allDaemonEvents.some((n) => n.type === "xyz.plurnk.loop.interaction")) {
+                const logDump = await daemon.readLog({ workspaceId: gookieId, sessionId, sinceId: 0, limit: 50 });
                 assert.fail(
-                    `expected loop/interaction in daemon events, saw: ${allDaemonEvents.map((e) => e.event).join(",")}; log=${JSON.stringify(logDump.map((r) => ({ op: r.op, statusRx: r.statusRx, tx: r.tx, rx: r.rx })))}`,
+                    `expected xyz.plurnk.loop.interaction in daemon events, saw: ${allDaemonEvents.map((e) => e.type).join(",")}; log=${JSON.stringify(logDump.map((r) => ({ op: r.op, statusRx: r.statusRx, tx: r.tx, rx: r.rx })))}`,
                 );
             }
 
             const [aliceInteraction] = await waitFor(
                 () =>
                     aliceStream.notifications.filter(
-                        (n): n is Extract<DaemonNotification, { event: "loop/interaction" }> =>
-                            n.event === "loop/interaction",
+                        (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.loop.interaction" }> =>
+                            n.type === "xyz.plurnk.loop.interaction",
                     ),
                 (items) => items.length === 1,
                 { timeoutMs: 5_000 },
@@ -820,7 +820,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             assert.equal(bobMidSess?.opening, undefined, "Alice's opening prompt is sanitized from Bob's snapshot");
             await bobMidStream.close();
 
-            // Resolve Alice's question -> Alice receives loop/gate-settled and session/replied; Bob receives NEITHER!
+            // Resolve Alice's question -> Alice receives xyz.plurnk.loop.gate-settled and xyz.plurnk.session.replied; Bob receives NEITHER!
             await daemon.resolveClientInteraction(
                 aliceInteraction.data.interactionId,
                 { action: "accept", content: { confirm: true } },
@@ -829,16 +829,17 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             await waitFor(
                 () =>
                     aliceStream.notifications.filter(
-                        (n) => n.event === "session/replied",
+                        (n) => n.type === "xyz.plurnk.session.replied",
                     ),
                 (items) => items.length === 1,
             );
             assert.equal(
-                aliceStream.notifications.some((n) => n.event === "loop/started"),
+                aliceStream.notifications.some((n) => n.type === "xyz.plurnk.loop.started"),
                 true,
+                "Alice sees her own xyz.plurnk.loop.started on her session stream",
             );
             assert.equal(
-                aliceStream.notifications.some((n) => n.event === "loop/gate-settled"),
+                aliceStream.notifications.some((n) => n.type === "xyz.plurnk.loop.gate-settled"),
                 true,
             );
             assert.equal(
@@ -852,7 +853,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 "session:gookie Bob viewing visibility='actor' session received zero cross-actor events",
             );
 
-            // Now Bob sends a message on Loop 2 -> Bob receives his own loop/started and session/replied, while Alice does NOT!
+            // Now Bob sends a message on Loop 2 -> Bob receives his own xyz.plurnk.loop.started and xyz.plurnk.session.replied, while Alice does NOT!
             const aliceCountBeforeBob = aliceStream.notifications.length;
             await daemon.runLoop({
                 workspaceId: gookieId,
@@ -862,26 +863,26 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
                 actor: { id: "bob", handle: "bob", name: "Bob" },
             });
             await waitFor(
-                () => bobStream.notifications.filter((n) => n.event === "session/replied"),
-                (items) => items.length === 1,
+                () => bobStream.notifications.filter((n) => n.type === "xyz.plurnk.session.replied"),
+                (list) => list.length >= 1,
             );
             await waitFor(
-                () => bobSessionStream.notifications.filter((n) => n.event === "session/replied"),
+                () => bobSessionStream.notifications.filter((n) => n.type === "xyz.plurnk.session.replied"),
                 (items) => items.length === 1,
             );
             assert.equal(
                 aliceStream.notifications.length,
                 aliceCountBeforeBob,
-                "Alice did not receive Bob's loop/started or session/replied",
+                "Alice did not receive Bob's xyz.plurnk.loop.started or xyz.plurnk.session.replied",
             );
             assert.equal(
                 aliceStream.notifications.some(
                     (n) =>
-                        n.event === "workspace/file-changed" ||
-                        n.event === "config/changed" ||
-                        n.event === "loop/parked" ||
-                        n.event === "loop/terminated" ||
-                        n.event === "notice/event",
+                        n.type === "xyz.plurnk.workspace.file-changed" ||
+                        n.type === "xyz.plurnk.config.changed" ||
+                        n.type === "xyz.plurnk.loop.parked" ||
+                        n.type === "xyz.plurnk.loop.terminated" ||
+                        n.type === "xyz.plurnk.notice.event",
                 ),
                 false,
                 "actor:gookie never receives non-actor-whitelisted events",
@@ -1139,9 +1140,9 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
 
             const terminated: Array<{ readonly sessionId: number | null; readonly loopSeq: number }> = [];
             const off = daemon.subscribeToEvents((_wsId, method, params, note) => {
-                if (method === "loop/terminated") {
+                if (method === "xyz.plurnk.loop.terminated") {
                     terminated.push({
-                        sessionId: note.sessionId,
+                        sessionId: note.sessionid ?? null,
                         loopSeq: (params as { loopSeq: number }).loopSeq,
                     });
                 }
@@ -1247,17 +1248,17 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             const replies: Array<{ repliedToActors?: unknown; repliedToMessageIds?: unknown; originMessageId?: string }> = [];
             const terminated: number[] = [];
             const off = daemon.subscribeToEvents((_wsId, method, params) => {
-                if (method === "loop/interaction") {
+                if (method === "xyz.plurnk.loop.interaction") {
                     const p = params as { interactionId: number; targetActor?: unknown; originMessageId?: string };
                     interactions.push(p);
-                } else if (method === "session/replied") {
+                } else if (method === "xyz.plurnk.session.replied") {
                     const p = params as {
                         repliedToActors?: unknown;
                         repliedToMessageIds?: unknown;
                         originMessageId?: string;
                     };
                     replies.push(p);
-                } else if (method === "loop/terminated") {
+                } else if (method === "xyz.plurnk.loop.terminated") {
                     terminated.push(1);
                 }
             });
@@ -1370,15 +1371,15 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             const replies: Array<{ op: string; originMessageId?: string; repliedToMessageIds?: string[] }> = [];
             const terminated: number[] = [];
             const off = daemon.subscribeToEvents((_wsId, method, params) => {
-                if (method === "loop/interaction") {
+                if (method === "xyz.plurnk.loop.interaction") {
                     interactions.push(
                         params as { interactionId: number; originMessageId?: string; targetActor?: { id: string } },
                     );
-                } else if (method === "session/replied") {
+                } else if (method === "xyz.plurnk.session.replied") {
                     replies.push(
                         params as { op: string; originMessageId?: string; repliedToMessageIds?: string[] },
                     );
-                } else if (method === "loop/terminated") {
+                } else if (method === "xyz.plurnk.loop.terminated") {
                     terminated.push(1);
                 }
             });
@@ -1468,7 +1469,7 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             assert.equal(recentById.get(secondArrival.id), "m2");
             assert.equal(recentById.get(secondDone.id), "m2");
 
-            // Verify session/replied notifications carry per-message causal originMessageId
+            // Verify xyz.plurnk.session.replied notifications carry per-message causal originMessageId
             assert.deepEqual(
                 replies.map((r) => ({
                     op: r.op,

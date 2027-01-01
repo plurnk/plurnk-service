@@ -1072,7 +1072,7 @@ test("{§mcp-open-work} OpenWorkCoordinator admits sampling/createMessage as an 
         const createdWs = workspaces.find((ws) => ws.name === "matrix-room")!;
         assert.ok(createdWs);
 
-        // Emit progressive chunk (no completion), early done, corrected done, then loop/terminated
+        // Emit progressive chunk (no completion), early done, corrected done, then xyz.plurnk.loop.terminated
         runtimeListener!(createdWs.id, "log/entry", {
             op: "send",
             statusRx: 200,
@@ -1091,7 +1091,7 @@ test("{§mcp-open-work} OpenWorkCoordinator admits sampling/createMessage as an 
             rx: { completion: 200, repliedTo: ["telegram:///messages/msg-1"] },
             tx: { body: "All green." },
         });
-        listener!(createdWs.id, "loop/terminated", {
+        listener!(createdWs.id, "xyz.plurnk.loop.terminated", {
             loopId: nextLoopId,
             sessionId: 1,
             result: { status: 200 },
@@ -1128,7 +1128,7 @@ test("{§mcp-open-work} OpenWorkCoordinator admits sampling/createMessage as an 
             rx: { completion: 499, repliedTo: ["telegram:///messages/msg-2"] },
             tx: { body: "Cannot fulfill request." },
         });
-        listener!(1, "loop/terminated", {
+        listener!(1, "xyz.plurnk.loop.terminated", {
             loopId: nextLoopId,
             sessionId: 2,
             result: { status: 499 },
@@ -1209,7 +1209,7 @@ test("{§mcp-open-work} OpenWorkCoordinator admits sampling/createMessage as an 
         });
         await delay(10);
         inbox.set("1:2", []);
-        listener!(1, "loop/terminated", {
+        listener!(1, "xyz.plurnk.loop.terminated", {
             loopId: nextLoopId,
             sessionId: 2,
             result: { status: 500 },
@@ -1279,7 +1279,7 @@ test("{§mcp-open-work} OpenWorkCoordinator admits sampling/createMessage as an 
             rx: { completion: 200, repliedTo: ["telegram:///messages/msg-4"] },
             tx: { body: "Summary complete.<STOP>Extra trailing text" },
         });
-        listener!(1, "loop/terminated", {
+        listener!(1, "xyz.plurnk.loop.terminated", {
             loopId: nextLoopId,
             sessionId: 2,
             result: { status: 200 },

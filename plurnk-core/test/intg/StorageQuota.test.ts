@@ -245,13 +245,13 @@ test("{§storage-quota} storage:/// reads, ## Storage Quota packet gauge, 507 wr
         // Plain conversational runLoop STILL succeeds inside reserved headroom!
         const storageEvents: unknown[] = [];
         const off = daemon.subscribeToEvents((_ws, event, payload) => {
-            if (event === "storage/changed") storageEvents.push(payload);
+            if (event === "xyz.plurnk.storage.changed") storageEvents.push(payload);
         });
         // Turn 4 submits two proposal-gated host actions (remove_path & delete_session) sequentially;
         // approve each proposal as it arrives (and any subsequent edit proposal if review gates it).
         const resolvedProposalIds = new Set<number>();
         const offProposals = daemon.subscribeToEvents((_ws, event, payload) => {
-            if (event !== "loop/proposal") return;
+            if (event !== "xyz.plurnk.loop.proposal") return;
             const entryId = (payload as { logEntryId?: number }).logEntryId;
             if (typeof entryId !== "number" || resolvedProposalIds.has(entryId)) return;
             resolvedProposalIds.add(entryId);
@@ -291,7 +291,7 @@ test("{§storage-quota} storage:/// reads, ## Storage Quota packet gauge, 507 wr
 
         assert.equal(await exists(join(wsDir, "heavy", "archive.bin")), false, "archive.bin removed on disk");
         assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: child.sessionId } }), null, "idle-child deleted");
-        assert.ok(storageEvents.length >= 1, "storage/changed event emitted on transition/reclaim");
+        assert.ok(storageEvents.length >= 1, "xyz.plurnk.storage.changed event emitted on transition/reclaim");
 
         const afterStatus = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
         assert.ok(
@@ -313,7 +313,7 @@ test("{§storage-quota} workspace.delete enforces confined vs unconfined file sa
         await daemon.activateWorkspace({ workspaceId: wsConfined.workspaceId });
         const wsDeletedEvents: unknown[] = [];
         const off = daemon.subscribeToEvents((_ws, event, payload) => {
-            if (event === "workspace/deleted") wsDeletedEvents.push(payload);
+            if (event === "xyz.plurnk.workspace.deleted") wsDeletedEvents.push(payload);
         });
 
         // 1. Confined workspace defaults deleteFiles = true and deletes directory + DB rows + stateDir.
@@ -641,7 +641,7 @@ test("{§workspace-horizon} {§storage-quota} storage:/// and plurnk.storage con
         // 4. remove_path through symlinked projectRoot removes literal metacharacter folder without clobbering exports/v1a, and emits source="client"!
         const fileEvents: Array<{ source: string; paths: readonly string[] }> = [];
         const off = daemon.subscribeToEvents((_ws, event, payload) => {
-            if (event === "workspace/file-changed") {
+            if (event === "xyz.plurnk.workspace.file-changed") {
                 fileEvents.push(payload as { source: string; paths: readonly string[] });
             }
         });

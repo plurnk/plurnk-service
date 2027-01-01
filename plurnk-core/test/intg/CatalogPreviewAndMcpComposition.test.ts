@@ -440,7 +440,7 @@ test("{§session-ownership}: injecting a message preserves the owner's pending r
         try {
             const created = await rpcCall(ws, 1, "workspace.create", { name: "owned-injection" });
             const workspaceId = (created.result as { id: number }).id;
-            const proposals = subscribeNotifications(ws, "loop/proposal");
+            const proposals = subscribeNotifications(ws, "xyz.plurnk.loop.proposal");
             const started = await rpcCall(ws, 2, "loop.run", { prompt: "start working" });
             const { modelSessionId } = started.result as { modelSessionId: number };
             const pending = await waitFor(() => proposals() as Array<{ logEntryId: number }>, (items) => items.length === 1);
@@ -458,7 +458,7 @@ test("{§methods-workspace-create}: a folded prompt cannot replace the durable t
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "max-turns-conflict" });
-            const proposals = subscribeNotifications(ws, "loop/proposal");
+            const proposals = subscribeNotifications(ws, "xyz.plurnk.loop.proposal");
             const started = await rpcCall(ws, 2, "loop.run", { prompt: "start working", maxTurns: 5 });
             const loopId = (started.result as { loopId: number }).loopId;
             await waitFor(() => proposals(), (p) => p.length >= 1, { timeoutMs: 10_000 });
@@ -797,7 +797,7 @@ const verifyRefresh = async (t: TestContext, boundary: typeof boundaries[number]
     assert.equal(provider.received.length, 0, "catalog updates do not invoke the model");
     const terminated = Promise.withResolvers<void>();
     const unsubscribe = daemon.subscribeToEvents((scope, method) => {
-        if (scope === workspaceId && method === "loop/terminated") terminated.resolve();
+        if (scope === workspaceId && method === "xyz.plurnk.loop.terminated") terminated.resolve();
     });
     t.after(unsubscribe);
     serverProposals(t, "accept");

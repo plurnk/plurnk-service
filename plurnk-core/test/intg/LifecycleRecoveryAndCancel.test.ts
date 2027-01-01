@@ -633,7 +633,7 @@ test("{§session-causal-admission}: Daemon.stop terminates with a pending propos
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "stop-pending" });
-            const proposals = subscribeNotifications(ws, "loop/proposal");
+            const proposals = subscribeNotifications(ws, "xyz.plurnk.loop.proposal");
             await rpcCall(ws, 2, "loop.run", { prompt: "go" });
             await waitFor(() => proposals(), (p) => p.length >= 1, { timeoutMs: 10_000 });
             // Leave the proposal UNRESOLVED — withDaemon's finally now runs daemon.stop against a
@@ -945,7 +945,7 @@ test("{§loop-completion}: cancelling a live loop records who and why", async (a
         try {
             const created = await rpcCall(ws, 1, "workspace.create", { name: "cancel-prov-live" });
             const workspaceId = (created.result as { id: number }).id;
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             void rpcCall(ws, 2, "loop.run", { prompt: "slow job" });
             await waitForDb(
                 async () => (await db.test_count_open_subs_by_scheme.get<{ n: number }>({ workspace_id: workspaceId, scheme: "exec" }))?.n ?? 0,
@@ -1041,7 +1041,7 @@ test("{§session-causal-admission}: external cancellation terminalizes the durab
             const grandchild = await insertSession(db, workspaceId, child, "grandchild");
             const grandchildLoop = await insertLoop(db, grandchild, 1, "grandchild");
             const grandchildTurn = await insertTurn(db, grandchildLoop, 1, 102);
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
 
             assert.equal(daemon.cancelDrain(root, "operator cancelled the scope"), false,
                 "no process-local drain was active; durable cancellation still proceeds");
@@ -1089,7 +1089,7 @@ for (const mode of ["immediate", "awaited"] as const) {
             const events: Array<{ loopId: number; result: { status: number }; turnIds: number[] }> = [];
             const order: string[] = [];
             daemon.subscribeToEvents((_workspaceId, method, params) => {
-                if (method === "loop/terminated") {
+                if (method === "xyz.plurnk.loop.terminated") {
                     events.push(params as typeof events[number]);
                     order.push("terminal event");
                 }

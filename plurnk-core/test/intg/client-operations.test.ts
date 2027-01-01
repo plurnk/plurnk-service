@@ -139,7 +139,7 @@ test("{§methods} {§connection-lifecycle} cancelLoop ends one client operation:
     const other = await daemon.createWorkspace({ name: `cancel-loop-other-${crypto.randomUUID()}` });
     const concluded: Array<{ subscriptionId: number; result: { status: number } }> = [];
     daemon.subscribeToEvents((_workspaceId, method, params) => {
-        if (method === "stream/concluded") concluded.push(params as { subscriptionId: number; result: { status: number } });
+        if (method === "xyz.plurnk.stream.concluded") concluded.push(params as { subscriptionId: number; result: { status: number } });
     });
     const operate = (statements: PlurnkStatement[]) => {
         const loop = Promise.withResolvers<{ sessionId: number; loopId: number }>();
@@ -279,7 +279,7 @@ for (const policy of ["review", "accept", "reject"] as const) {
         const { workspaceId } = await daemon.createWorkspace({ name: `client-disposition-${policy}-${crypto.randomUUID()}` });
         const dispositions: unknown[] = [];
         daemon.subscribeToEvents((_workspaceId, method, params) => {
-            if (method === "loop/proposal") dispositions.push((params as { disposition: unknown }).disposition);
+            if (method === "xyz.plurnk.loop.proposal") dispositions.push((params as { disposition: unknown }).disposition);
         });
         const loop = Promise.withResolvers<{ loopId: number }>();
         const [result] = await daemon.dispatchClientAction({

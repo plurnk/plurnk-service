@@ -249,7 +249,7 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
         const operate = (program: string) => modelOperation(daemon, db, { workspaceId, sessionId: model, statement: parseOne(program) });
         const proposals: number[] = [];
         const unsubscribe = daemon.subscribeToEvents((_workspaceId, method, params) => {
-            if (method === "loop/proposal") proposals.push((params as { logEntryId: number }).logEntryId);
+            if (method === "xyz.plurnk.loop.proposal") proposals.push((params as { logEntryId: number }).logEntryId);
         });
         // The dispatched result and the completed JSON output report the same settlement.
         const outputs = async () => (await execOutputEntries(db, workspaceId, "plurnk")).length;

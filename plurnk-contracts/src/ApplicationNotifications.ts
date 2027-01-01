@@ -33,31 +33,31 @@ import type { DaemonNotificationEnvelope, ProviderAccounting } from "./types.gen
  * emitted across `ApplicationPort.subscribeToEvents`, retained in the Watch replay buffer, and streamed over `GET /notifications`.
  */
 export const DAEMON_NOTIFICATION_EVENTS = Object.freeze([
-    "workspace/created",
-    "workspace/renamed",
-    "workspace/archived",
-    "workspace/deleted",
-    "workspace/file-changed",
-    "workspace/entry-changed",
-    "schedule/changed",
-    "storage/changed",
-    "service/hibernating",
-    "config/changed",
-    "functionality/changed",
-    "session/created",
-    "session/archived",
-    "session/deleted",
-    "session/titled",
-    "session/policy",
-    "session/replied",
-    "loop/started",
-    "loop/parked",
-    "loop/proposal",
-    "loop/interaction",
-    "loop/gate-settled",
-    "loop/terminated",
-    "stream/concluded",
-    "notice/event",
+    "xyz.plurnk.workspace.created",
+    "xyz.plurnk.workspace.renamed",
+    "xyz.plurnk.workspace.archived",
+    "xyz.plurnk.workspace.deleted",
+    "xyz.plurnk.workspace.file-changed",
+    "xyz.plurnk.workspace.entry-changed",
+    "xyz.plurnk.schedule.changed",
+    "xyz.plurnk.storage.changed",
+    "xyz.plurnk.service.hibernating",
+    "xyz.plurnk.config.changed",
+    "xyz.plurnk.functionality.changed",
+    "xyz.plurnk.session.created",
+    "xyz.plurnk.session.archived",
+    "xyz.plurnk.session.deleted",
+    "xyz.plurnk.session.titled",
+    "xyz.plurnk.session.policy",
+    "xyz.plurnk.session.replied",
+    "xyz.plurnk.loop.started",
+    "xyz.plurnk.loop.parked",
+    "xyz.plurnk.loop.proposal",
+    "xyz.plurnk.loop.interaction",
+    "xyz.plurnk.loop.gate-settled",
+    "xyz.plurnk.loop.terminated",
+    "xyz.plurnk.stream.concluded",
+    "xyz.plurnk.notice.event",
 ] as const);
 
 export type DaemonNotificationEvent = (typeof DAEMON_NOTIFICATION_EVENTS)[number];
@@ -69,11 +69,11 @@ export const isDaemonNotificationEvent = (value: unknown): value is DaemonNotifi
 
 /**
  * {§application-session-observation} {§notifications} Watch transport control events emitted by `GET /notifications`
- * (`notifications/snapshot` in Watch mode; `notifications/resync` in `?since=now` tail mode).
+ * (`xyz.plurnk.notifications.snapshot` in Watch mode; `xyz.plurnk.notifications.resync` in `?since=now` tail mode).
  */
 export const DAEMON_NOTIFICATION_CONTROL_EVENTS = Object.freeze([
-    "notifications/snapshot",
-    "notifications/resync",
+    "xyz.plurnk.notifications.snapshot",
+    "xyz.plurnk.notifications.resync",
 ] as const);
 
 export type DaemonNotificationControlEvent = (typeof DAEMON_NOTIFICATION_CONTROL_EVENTS)[number];
@@ -156,21 +156,20 @@ export type WorkspaceArchivedNotification = ApplicationWorkspaceArchiving;
 
 export type WorkspaceDeletedNotification = ApplicationWorkspaceDeletion;
 
-export type WorkspaceFileChangedNotification = Extract<DaemonNotificationEnvelope, { readonly event: "workspace/file-changed" }>["data"];
+export type WorkspaceFileChangedNotification = Extract<DaemonNotificationEnvelope, { readonly type: "xyz.plurnk.workspace.file-changed" }>["data"];
 export type WorkspaceFileChangeSource = WorkspaceFileChangedNotification["source"];
 export type WorkspaceFileChangeEvent = WorkspaceFileChangedNotification["event"];
 
-export type WorkspaceEntryChangedNotification = Extract<DaemonNotificationEnvelope, { readonly event: "workspace/entry-changed" }>["data"];
+export type WorkspaceEntryChangedNotification = Extract<DaemonNotificationEnvelope, { readonly type: "xyz.plurnk.workspace.entry-changed" }>["data"];
 export type WorkspaceEntryChangeSource = WorkspaceEntryChangedNotification["source"];
 export type WorkspaceEntryChangeEvent = WorkspaceEntryChangedNotification["event"];
 
-export type ScheduleChangedNotification = Extract<DaemonNotificationEnvelope, { readonly event: "schedule/changed" }>["data"];
+export type ScheduleChangedNotification = Extract<DaemonNotificationEnvelope, { readonly type: "xyz.plurnk.schedule.changed" }>["data"];
 export type ScheduleChangeEvent = ScheduleChangedNotification["event"];
 
-export type StorageChangedNotification = Extract<DaemonNotificationEnvelope, { readonly event: "storage/changed" }>["data"];
+export type StorageChangedNotification = Extract<DaemonNotificationEnvelope, { readonly type: "xyz.plurnk.storage.changed" }>["data"];
 
-export type ServiceHibernatingNotification = Extract<DaemonNotificationEnvelope, { readonly event: "service/hibernating" }>["data"];
-
+export type ServiceHibernatingNotification = Extract<DaemonNotificationEnvelope, { readonly type: "xyz.plurnk.service.hibernating" }>["data"];
 export interface WorkspacePreparationNotification {
     readonly workspaceId: number;
     readonly preparation: readonly FunctionalityPreparationActivity[];
@@ -389,36 +388,36 @@ export type NotificationReplayResult =
       };
 
 export interface DaemonNotificationPayloadMap {
-    readonly "workspace/created": WorkspaceCreatedNotification;
-    readonly "workspace/renamed": WorkspaceRenamedNotification;
-    readonly "workspace/archived": WorkspaceArchivedNotification;
-    readonly "workspace/deleted": WorkspaceDeletedNotification;
-    readonly "workspace/file-changed": WorkspaceFileChangedNotification;
-    readonly "workspace/entry-changed": WorkspaceEntryChangedNotification;
-    readonly "schedule/changed": ScheduleChangedNotification;
-    readonly "storage/changed": StorageChangedNotification;
-    readonly "service/hibernating": ServiceHibernatingNotification;
-    readonly "config/changed": ConfigChangedNotification;
-    readonly "functionality/changed": FunctionalityChangedNotification;
-    readonly "session/created": SessionCreatedNotification;
-    readonly "session/archived": SessionArchivedNotification;
-    readonly "session/deleted": SessionDeletedNotification;
-    readonly "session/titled": SessionTitledNotification;
-    readonly "session/policy": SessionPolicyNotification;
-    readonly "session/replied": SessionRepliedNotification;
-    readonly "loop/started": LoopStartedNotification;
-    readonly "loop/parked": LoopParkedNotification;
-    readonly "loop/proposal": ProposalNotification;
-    readonly "loop/interaction": LoopInteractionNotification;
-    readonly "loop/gate-settled": LoopGateSettledNotification;
-    readonly "loop/terminated": TerminatedNotification;
-    readonly "stream/concluded": StreamConcludedNotification;
-    readonly "notice/event": NoticeEventNotification;
+    readonly "xyz.plurnk.workspace.created": WorkspaceCreatedNotification;
+    readonly "xyz.plurnk.workspace.renamed": WorkspaceRenamedNotification;
+    readonly "xyz.plurnk.workspace.archived": WorkspaceArchivedNotification;
+    readonly "xyz.plurnk.workspace.deleted": WorkspaceDeletedNotification;
+    readonly "xyz.plurnk.workspace.file-changed": WorkspaceFileChangedNotification;
+    readonly "xyz.plurnk.workspace.entry-changed": WorkspaceEntryChangedNotification;
+    readonly "xyz.plurnk.schedule.changed": ScheduleChangedNotification;
+    readonly "xyz.plurnk.storage.changed": StorageChangedNotification;
+    readonly "xyz.plurnk.service.hibernating": ServiceHibernatingNotification;
+    readonly "xyz.plurnk.config.changed": ConfigChangedNotification;
+    readonly "xyz.plurnk.functionality.changed": FunctionalityChangedNotification;
+    readonly "xyz.plurnk.session.created": SessionCreatedNotification;
+    readonly "xyz.plurnk.session.archived": SessionArchivedNotification;
+    readonly "xyz.plurnk.session.deleted": SessionDeletedNotification;
+    readonly "xyz.plurnk.session.titled": SessionTitledNotification;
+    readonly "xyz.plurnk.session.policy": SessionPolicyNotification;
+    readonly "xyz.plurnk.session.replied": SessionRepliedNotification;
+    readonly "xyz.plurnk.loop.started": LoopStartedNotification;
+    readonly "xyz.plurnk.loop.parked": LoopParkedNotification;
+    readonly "xyz.plurnk.loop.proposal": ProposalNotification;
+    readonly "xyz.plurnk.loop.interaction": LoopInteractionNotification;
+    readonly "xyz.plurnk.loop.gate-settled": LoopGateSettledNotification;
+    readonly "xyz.plurnk.loop.terminated": TerminatedNotification;
+    readonly "xyz.plurnk.stream.concluded": StreamConcludedNotification;
+    readonly "xyz.plurnk.notice.event": NoticeEventNotification;
 }
 
 export interface DaemonNotificationControlPayloadMap {
-    readonly "notifications/snapshot": NotificationsSnapshotPayload;
-    readonly "notifications/resync": NotificationsResyncPayload;
+    readonly "xyz.plurnk.notifications.snapshot": NotificationsSnapshotPayload;
+    readonly "xyz.plurnk.notifications.resync": NotificationsResyncPayload;
 }
 
 export interface ApplicationRuntimeStreamPayloadMap {
@@ -440,11 +439,14 @@ export type ApplicationRuntimeStreamHandler = <
 
 export type DaemonNotification<E extends DaemonNotificationEvent = DaemonNotificationEvent> = {
     [K in E]: {
-        readonly id: number;
-        readonly event: K;
-        readonly timestamp: number;
-        readonly workspaceId: number | null;
-        readonly sessionId: number | null;
+        readonly specversion: "1.0";
+        readonly id: string;
+        readonly source: string;
+        readonly type: K;
+        readonly time: string;
+        readonly datacontenttype: "application/json";
+        readonly workspaceid?: number;
+        readonly sessionid?: number;
         readonly data: DaemonNotificationPayloadMap[K];
     };
 }[E];
@@ -453,11 +455,14 @@ export type DaemonNotificationControlEnvelope<
     E extends DaemonNotificationControlEvent = DaemonNotificationControlEvent,
 > = {
     [K in E]: {
-        readonly id: number;
-        readonly event: K;
-        readonly timestamp: number;
-        readonly workspaceId: number | null;
-        readonly sessionId: number | null;
+        readonly specversion: "1.0";
+        readonly id: string;
+        readonly source: string;
+        readonly type: K;
+        readonly time: string;
+        readonly datacontenttype: "application/json";
+        readonly workspaceid?: number;
+        readonly sessionid?: number;
         readonly data: DaemonNotificationControlPayloadMap[K];
     };
 }[E];
@@ -467,7 +472,7 @@ export type DaemonNotificationStreamEnvelope = DaemonNotification | DaemonNotifi
 // Compile-time witness that generated DaemonNotificationEnvelope covers and conforms to DaemonNotificationStreamEnvelope.
 const assertEnvelopeAligned = (
     value: DaemonNotificationEnvelope extends DaemonNotificationStreamEnvelope
-        ? [DaemonNotificationStreamEvent] extends [DaemonNotificationEnvelope["event"]]
+        ? [DaemonNotificationStreamEvent] extends [DaemonNotificationEnvelope["type"]]
             ? true
             : never
         : never,
@@ -480,14 +485,51 @@ export interface NotificationFilter {
     readonly sessionId?: number;
 }
 
+/**
+ * {§application-session-observation} {§notifications} Formats a CloudEvents 1.0 event `id` (`"<epoch>:<seq>"` or `"<seq>"`).
+ */
+export const formatNotificationId = (seq: number, epoch?: string): string =>
+    typeof epoch === "string" && epoch.length > 0 ? `${epoch}:${seq}` : String(seq);
+
+/**
+ * {§application-session-observation} {§notifications} Extracts the trailing non-negative integer sequence from a CloudEvents `id`.
+ */
+export const notificationSeqOf = (envelopeOrId: string | { readonly id: string }): number => {
+    const raw = typeof envelopeOrId === "string" ? envelopeOrId : envelopeOrId.id;
+    const colon = raw.lastIndexOf(":");
+    const tail = colon >= 0 ? raw.slice(colon + 1) : raw;
+    if (!/^\d+$/u.test(tail)) return 0;
+    const parsed = Number(tail);
+    return isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+};
+
+/**
+ * {§application-session-observation} {§notifications} Formats the canonical RFC 3986 CloudEvents `source` URI for a notification scope.
+ */
+export const formatNotificationSource = (
+    workspaceId: number | null | undefined,
+    sessionId: number | null | undefined,
+): string => {
+    if (typeof workspaceId === "number") {
+        if (typeof sessionId === "number") {
+            return `plurnk:///workspaces/${workspaceId}/sessions/${sessionId}`;
+        }
+        return `plurnk:///workspaces/${workspaceId}`;
+    }
+    return "plurnk:///";
+};
+
+const formatNotificationTime = (time: string | number): string =>
+    typeof time === "string" ? time : new Date(time).toISOString();
+
 const extractSessionId = (event: DaemonNotificationEvent, data: unknown): number | null => {
     if (!isRecord(data)) return null;
     if (isSafeInteger(data.sessionId)) return data.sessionId;
     if (
-        (event === "session/created" ||
-            event === "session/archived" ||
-            event === "session/deleted" ||
-            event === "session/titled") &&
+        (event === "xyz.plurnk.session.created" ||
+            event === "xyz.plurnk.session.archived" ||
+            event === "xyz.plurnk.session.deleted" ||
+            event === "xyz.plurnk.session.titled") &&
         isSafeInteger(data.id)
     ) {
         return data.id;
@@ -502,14 +544,16 @@ const extractWorkspaceId = (
 ): number | null => {
     if (workspaceId !== null) return workspaceId;
     if (
-        (event === "workspace/created" || event === "workspace/deleted")
+        (event === "xyz.plurnk.workspace.created" || event === "xyz.plurnk.workspace.deleted")
         && isRecord(data)
         && isSafeInteger(data.id)
     ) {
         return data.id;
     }
     if (
-        (event === "workspace/file-changed" || event === "workspace/entry-changed" || event === "schedule/changed")
+        (event === "xyz.plurnk.workspace.file-changed" ||
+            event === "xyz.plurnk.workspace.entry-changed" ||
+            event === "xyz.plurnk.schedule.changed")
         && isRecord(data)
         && isSafeInteger(data.workspaceId)
     ) {
@@ -519,44 +563,54 @@ const extractWorkspaceId = (
 };
 
 /**
- * {§application-session-observation} Wraps a discrete event emission in the canonical `DaemonNotification`
- * envelope shared by `ApplicationPort.subscribeToEvents` and `GET /notifications`.
+ * {§application-session-observation} Wraps a discrete event emission in the canonical CNCF CloudEvents 1.0
+ * `DaemonNotification` envelope shared by `ApplicationPort.subscribeToEvents` and `GET /notifications`.
  */
 export const toDaemonNotification = <E extends DaemonNotificationEvent>(
-    id: number,
+    id: number | string,
     workspaceId: number | null,
-    event: E,
+    type: E,
     data: DaemonNotificationPayloadMap[E],
-    timestamp: number = Date.now(),
+    time: string | number = Date.now(),
+    epoch?: string,
 ): DaemonNotification => {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- discriminated envelope constructed for event E
+    const resolvedWs = extractWorkspaceId(workspaceId, type, data);
+    const resolvedSession = extractSessionId(type, data);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- discriminated CloudEvents 1.0 envelope constructed for type E
     return {
-        id,
-        event,
-        timestamp,
-        workspaceId: extractWorkspaceId(workspaceId, event, data),
-        sessionId: extractSessionId(event, data),
+        specversion: "1.0",
+        id: typeof id === "string" ? id : formatNotificationId(id, epoch),
+        source: formatNotificationSource(resolvedWs, resolvedSession),
+        type,
+        time: formatNotificationTime(time),
+        datacontenttype: "application/json",
+        ...(resolvedWs !== null ? { workspaceid: resolvedWs } : {}),
+        ...(resolvedSession !== null ? { sessionid: resolvedSession } : {}),
         data,
     } as DaemonNotification;
 };
 
 /**
- * {§application-session-observation} Wraps a Watch control frame (`notifications/snapshot` or `notifications/resync`)
- * in the canonical `DaemonNotificationControlEnvelope` validated by `DaemonNotificationEnvelope.json`.
+ * {§application-session-observation} Wraps a Watch control frame (`xyz.plurnk.notifications.snapshot` or `xyz.plurnk.notifications.resync`)
+ * in the canonical CNCF CloudEvents 1.0 `DaemonNotificationControlEnvelope` validated by `DaemonNotificationEnvelope.json`.
  */
 export const toDaemonControlEnvelope = <E extends DaemonNotificationControlEvent>(
-    id: number,
+    id: number | string,
     workspaceId: number | null,
     sessionId: number | null,
-    event: E,
+    type: E,
     data: DaemonNotificationControlPayloadMap[E],
-    timestamp: number = Date.now(),
+    time: string | number = Date.now(),
+    epoch?: string,
 ): DaemonNotificationControlEnvelope<E> => ({
-    id,
-    event,
-    timestamp,
-    workspaceId,
-    sessionId,
+    specversion: "1.0",
+    id: typeof id === "string" ? id : formatNotificationId(id, epoch),
+    source: formatNotificationSource(workspaceId, sessionId),
+    type,
+    time: formatNotificationTime(time),
+    datacontenttype: "application/json",
+    ...(workspaceId !== null ? { workspaceid: workspaceId } : {}),
+    ...(sessionId !== null ? { sessionid: sessionId } : {}),
     data,
 });
 
@@ -569,16 +623,17 @@ export const matchesNotificationFilter = (
     filter?: NotificationFilter,
 ): boolean => {
     if (filter === undefined) return true;
-    if (filter.events !== undefined && !filter.events.includes(notification.event)) {
+    if (filter.events !== undefined && !filter.events.includes(notification.type)) {
         return false;
     }
-    if (filter.workspaceId !== undefined && notification.workspaceId !== filter.workspaceId) {
+    if (filter.workspaceId !== undefined && notification.workspaceid !== filter.workspaceId) {
         return false;
     }
     if (filter.sessionId !== undefined) {
-        if (notification.sessionId === filter.sessionId) return true;
+        if (notification.sessionid === filter.sessionId) return true;
         if (
-            (notification.event === "session/archived" || notification.event === "session/deleted") &&
+            (notification.type === "xyz.plurnk.session.archived" ||
+                notification.type === "xyz.plurnk.session.deleted") &&
             isRecord(notification.data) &&
             Array.isArray(notification.data.sessionIds) &&
             notification.data.sessionIds.includes(filter.sessionId)

@@ -90,7 +90,7 @@ export type InjectSessionNotify = (args: {
     // A model's WORK/FORK inherit the source loop's spawn model; every other delivery, a session a person
     // starts included, runs the recipient's own.
     spawn?: true;
-    // Set when the caller just minted or forked `sessionId` so `session/created` precedes the loop's first events.
+    // Set when the caller just minted or forked `sessionId` so `xyz.plurnk.session.created` precedes the loop's first events.
     created?: true;
     // Optional model/effort overrides from WORK/FORK or persona defaults on session creation.
     spawnOverride?: SpawnGenerationOverride;

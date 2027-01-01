@@ -389,7 +389,7 @@ test("{§observability-boundary} specimen schedules deliver and shut down withou
         };
         const completed: Array<{ loopId: number; result: OperationResult }> = [];
         const unsubscribe = workspace.daemon.subscribeToEvents((workspaceId, method, params) => {
-            if (workspaceId === workspace.workspaceId && method === "loop/terminated") {
+            if (workspaceId === workspace.workspaceId && method === "xyz.plurnk.loop.terminated") {
                 completed.push(params as { loopId: number; result: OperationResult });
             }
         });

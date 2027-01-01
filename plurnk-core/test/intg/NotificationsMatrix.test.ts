@@ -79,15 +79,15 @@ const openSse = async (
                         else if (line.startsWith("data: ")) dataText = line.slice(6);
                     }
                     if (dataText === null) continue;
-                    // Every SSE frame (including notifications/snapshot and notifications/resync) validates against DaemonNotificationEnvelope.json!
+                    // Every SSE frame (including xyz.plurnk.notifications.snapshot and xyz.plurnk.notifications.resync) validates against DaemonNotificationEnvelope.json!
                     const validated = Validator.assertDaemonNotification(
                         JSON.parse(dataText),
                     ) as DaemonNotificationStreamEnvelope;
-                    assert.equal(validated.event, event);
+                    assert.equal(validated.type, event);
                     frames.push({ id, event, envelope: validated });
-                    if (validated.event === "notifications/snapshot") {
+                    if (validated.type === "xyz.plurnk.notifications.snapshot") {
                         snapshots.push(validated.data);
-                    } else if (validated.event === "notifications/resync") {
+                    } else if (validated.type === "xyz.plurnk.notifications.resync") {
                         resyncs.push(validated.data);
                     } else {
                         notifications.push(validated);
@@ -122,7 +122,7 @@ const openSse = async (
 
 describe("Notifications matrix, Watch homomorphism, and replay", () => {
     test(
-        "{§notifications} {§http-host} {§application-session-observation} {§storage-quota} {§workspace-files} {§workspace-entries} all 25 discrete notification events and notifications/snapshot validate against DaemonNotificationEnvelope, maintain Watch homomorphism with SQLite overview, respect scoping, and keep log/entry on runtime stream",
+        "{§notifications} {§http-host} {§application-session-observation} {§storage-quota} {§workspace-files} {§workspace-entries} all 25 discrete notification events and xyz.plurnk.notifications.snapshot validate against DaemonNotificationEnvelope, maintain Watch homomorphism with SQLite overview, respect scoping, and keep log/entry on runtime stream",
         { timeout: 30_000 },
         async (t) => {
             const previousPersona = process.env.PLURNK_PERSONAS_reviewer;
@@ -180,7 +180,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             await waitFor(() => allStream.snapshots, (items) => items.length === 1);
             assert.equal(allStream.snapshots[0].reason, "initial");
 
-            // 1. workspace/created + 2. workspace/renamed
+            // 1. xyz.plurnk.workspace.created + 2. xyz.plurnk.workspace.renamed
             const { workspaceId } = await daemon.createWorkspace({ name: "matrix-ws", projectRoot: root });
             const { workspaceId: otherWorkspaceId } = await daemon.createWorkspace({ name: "matrix-other" });
             await daemon.renameWorkspace(workspaceId, "matrix-ws-renamed");
@@ -190,18 +190,18 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             assert.deepEqual(
                 wsStream.snapshots[0].workspaces.map((w) => w.id),
                 [workspaceId],
-                "workspace-scoped notifications/snapshot includes only the target workspace even before any session exists",
+                "workspace-scoped xyz.plurnk.notifications.snapshot includes only the target workspace even before any session exists",
             );
 
-            // Cold workspace activation does NOT emit functionality/changed; mutations do.
+            // Cold workspace activation does NOT emit xyz.plurnk.functionality.changed; mutations do.
             await daemon.activateWorkspace({ workspaceId });
             assert.equal(
-                allStream.notifications.some((n) => n.event === "functionality/changed"),
+                allStream.notifications.some((n) => n.type === "xyz.plurnk.functionality.changed"),
                 false,
-                "cold workspace residency activation does not emit functionality/changed",
+                "cold workspace residency activation does not emit xyz.plurnk.functionality.changed",
             );
 
-            // 3. config/changed (workspace-scoped) & functionality/changed (workspace-scoped)
+            // 3. xyz.plurnk.config.changed (workspace-scoped) & xyz.plurnk.functionality.changed (workspace-scoped)
             await daemon.invokeModuleAction(
                 "workspace.config.set",
                 { key: "PLURNK_PROVIDERS_EFFORT", value: "adaptive" },
@@ -213,7 +213,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 { scope: "workspace", workspaceId },
             );
 
-            // 4. session/created (with persona) + child + ephemeral
+            // 4. xyz.plurnk.session.created (with persona) + child + ephemeral
             const { sessionId: mainSessionId } = await daemon.createSession({
                 workspaceId,
                 name: "main",
@@ -237,27 +237,27 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             assert.deepEqual(
                 mainSessionStream.snapshots[0].sessions.map((s) => s.id),
                 [mainSessionId],
-                "session-scoped notifications/snapshot includes only the addressed session",
+                "session-scoped xyz.plurnk.notifications.snapshot includes only the addressed session",
             );
             assert.equal(childSessionStream.snapshots[0].sessions[0]?.parentName, "main");
             assert.equal(childSessionStream.snapshots[0].sessions[0]?.parentOrigin, "model");
 
-            // functionality/changed (session-scoped)
+            // xyz.plurnk.functionality.changed (session-scoped)
             await daemon.invokeModuleAction(
                 "session.env.add",
                 { alias: "MATRIX_SESS_KEY", value: "beta" },
                 { scope: "session", workspaceId, sessionId: mainSessionId },
             );
 
-            // 5. session/titled
+            // 5. xyz.plurnk.session.titled
             await daemon.setSessionTitle({ workspaceId, sessionId: mainSessionId, title: "Matrix Main" });
 
-            // 6. session/policy (via setSessionPersona clearing and restoring persona)
+            // 6. xyz.plurnk.session.policy (via setSessionPersona clearing and restoring persona)
             await daemon.setSessionPersona({ workspaceId, sessionId: mainSessionId, persona: null });
             await daemon.setSessionPersona({ workspaceId, sessionId: mainSessionId, persona: "reviewer" });
 
-            // 7-15. loop/started (with opening), loop/parked, loop/proposal, loop/interaction,
-            // loop/gate-settled (proposal + interaction), session/replied, stream/concluded, loop/terminated
+            // 7-15. xyz.plurnk.loop.started (with opening), xyz.plurnk.loop.parked, xyz.plurnk.loop.proposal, xyz.plurnk.loop.interaction,
+            // xyz.plurnk.loop.gate-settled (proposal + interaction), xyz.plurnk.session.replied, xyz.plurnk.stream.concluded, xyz.plurnk.loop.terminated
             await ownSession(db, workspaceId, mainSessionId);
             const { loopId } = await daemon.runLoop({
                 workspaceId,
@@ -267,7 +267,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             });
 
             await waitFor(
-                () => allStream.notifications.filter((n) => n.event === "loop/proposal"),
+                () => allStream.notifications.filter((n) => n.type === "xyz.plurnk.loop.proposal"),
                 (items) => items.length === 1,
                 { timeoutMs: 10_000 },
             );
@@ -293,7 +293,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             }
 
             const proposalEvent = allStream.notifications.find(
-                (n): n is Extract<DaemonNotification, { event: "loop/proposal" }> => n.event === "loop/proposal",
+                (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.loop.proposal" }> => n.type === "xyz.plurnk.loop.proposal",
             )!;
             assert.equal(proposalEvent.data.originMessageId, "msg-matrix-1");
             await daemon.resolveProposal(
@@ -303,12 +303,12 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             );
 
             await waitFor(
-                () => allStream.notifications.filter((n) => n.event === "loop/interaction"),
+                () => allStream.notifications.filter((n) => n.type === "xyz.plurnk.loop.interaction"),
                 (items) => items.length === 1,
                 { timeoutMs: 10_000 },
             );
             await waitFor(
-                () => allStream.notifications.filter((n) => n.event === "loop/parked"),
+                () => allStream.notifications.filter((n) => n.type === "xyz.plurnk.loop.parked"),
                 (items) => items.length === 1,
                 { timeoutMs: 10_000 },
             );
@@ -334,8 +334,8 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             }
 
             const interactionEvent = allStream.notifications.find(
-                (n): n is Extract<DaemonNotification, { event: "loop/interaction" }> =>
-                    n.event === "loop/interaction",
+                (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.loop.interaction" }> =>
+                    n.type === "xyz.plurnk.loop.interaction",
             )!;
             assert.equal(interactionEvent.data.originMessageId, "msg-matrix-1");
             await daemon.resolveClientInteraction(
@@ -344,7 +344,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 { workspaceId, address: TEST_OWNER },
             );
             await waitFor(
-                () => allStream.notifications.filter((n) => n.event === "loop/parked"),
+                () => allStream.notifications.filter((n) => n.type === "xyz.plurnk.loop.parked"),
                 (items) => items.length === 2,
                 { timeoutMs: 10_000 },
             );
@@ -352,8 +352,8 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             await waitFor(
                 () =>
                     allStream.notifications.filter(
-                        (n): n is Extract<DaemonNotification, { event: "stream/concluded" }> =>
-                            n.event === "stream/concluded" && n.data.target.startsWith("exec:///sh/"),
+                        (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.stream.concluded" }> =>
+                            n.type === "xyz.plurnk.stream.concluded" && n.data.target.startsWith("exec:///sh/"),
                     ),
                 (items) => items.length === 1,
                 { timeoutMs: 10_000 },
@@ -362,17 +362,17 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             await waitFor(
                 () =>
                     allStream.notifications.filter(
-                        (n) => n.event === "loop/terminated" && n.sessionId === mainSessionId,
+                        (n) => n.type === "xyz.plurnk.loop.terminated" && n.sessionid === mainSessionId,
                     ),
                 (items) => items.length === 1,
                 { timeoutMs: 15_000 },
             );
 
             const repliedEvent = allStream.notifications.find(
-                (n): n is Extract<DaemonNotification, { event: "session/replied" }> =>
-                    n.event === "session/replied" && n.sessionId === mainSessionId,
+                (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.session.replied" }> =>
+                    n.type === "xyz.plurnk.session.replied" && n.sessionid === mainSessionId,
             );
-            assert.ok(repliedEvent !== undefined, "done() reply emits compact session/replied on Watch bus");
+            assert.ok(repliedEvent !== undefined, "done() reply emits compact xyz.plurnk.session.replied on Watch bus");
             assert.equal(repliedEvent.data.workspaceId, workspaceId);
             assert.equal(repliedEvent.data.workspaceName, "matrix-ws-renamed");
             assert.equal(repliedEvent.data.sessionName, "main");
@@ -390,8 +390,8 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             assert.equal(fullReplyRead.entry?.channels[""]?.content, "Matrix loop completed.");
 
             const startedEvent = allStream.notifications.find(
-                (n): n is Extract<DaemonNotification, { event: "loop/started" }> =>
-                    n.event === "loop/started" && n.sessionId === mainSessionId,
+                (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.loop.started" }> =>
+                    n.type === "xyz.plurnk.loop.started" && n.sessionid === mainSessionId,
             );
             assert.equal(startedEvent?.data.opening, "Run the notification matrix.");
             assert.equal(startedEvent?.data.session?.id, mainSessionId);
@@ -399,7 +399,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             assert.equal(startedEvent?.data.session?.lifecycle, "running");
 
             // Verify limit-boundary Watch homomorphism (#1602): hydrate at `limit = 1` so `ephemeralSessionId`
-            // is omitted (`omitted > 0`), then wake `ephemeralSessionId` and verify `loop/started.session`
+            // is omitted (`omitted > 0`), then wake `ephemeralSessionId` and verify `xyz.plurnk.loop.started.session`
             // materializes it inline (`resyncRequired: false`) and matches SQLite `readSessionOverview(limit: 1)`!
             {
                 const boundedOverview = await daemon.readSessionOverview({
@@ -433,15 +433,15 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                     () =>
                         allStream.notifications.filter(
                             (n) =>
-                                n.event === "loop/terminated" &&
-                                n.sessionId === ephemeralSessionId &&
+                                n.type === "xyz.plurnk.loop.terminated" &&
+                                n.sessionid === ephemeralSessionId &&
                                 n.data.loopId === ephemLoopId,
                         ),
                     (items) => items.length === 1,
                     { timeoutMs: 10_000 },
                 );
                 for (const frame of allStream.frames.slice(preWakeLen)) {
-                    if (frame.envelope.workspaceId !== workspaceId) continue;
+                    if (frame.envelope.workspaceid !== workspaceId) continue;
                     const outcome = reduceWatchNotification(boundedWatch, frame.envelope);
                     assert.equal(
                         outcome.resyncRequired,
@@ -463,7 +463,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 );
             }
 
-            // 16. notice/event (user-facing notice passes; internal telemetry goes only to runtime stream)
+            // 16. xyz.plurnk.notice.event (user-facing notice passes; internal telemetry goes only to runtime stream)
             daemon.notifyNotice(workspaceId, {
                 sessionId: mainSessionId,
                 loopId,
@@ -487,11 +487,11 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 },
             });
 
-            // 17. session/archived (subtree includes childSessionId) + unarchive
+            // 17. xyz.plurnk.session.archived (subtree includes childSessionId) + unarchive
             await daemon.setSessionArchived({ workspaceId, sessionId: mainSessionId, archived: true });
             await daemon.setSessionArchived({ workspaceId, sessionId: mainSessionId, archived: false });
 
-            // 18. workspace/file-changed (client write in rooted workspace)
+            // 18. xyz.plurnk.workspace.file-changed (client write in rooted workspace)
             await daemon.writeWorkspaceFile({
                 workspaceId,
                 path: "matrix-note.md",
@@ -499,7 +499,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 createOnly: true,
             });
 
-            // 19. workspace/entry-changed (client Extended Storage write) & 20. schedule/changed
+            // 19. xyz.plurnk.workspace.entry-changed (client Extended Storage write) & 20. xyz.plurnk.schedule.changed
             const entryWritten = await daemon.writeEntry({
                 workspaceId,
                 actor: "acp://operator",
@@ -508,7 +508,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 createOnly: true,
             });
             assert.match(entryWritten.revision ?? "", /^[0-9a-f]{64}$/u);
-            daemon.emitNotification(workspaceId, "schedule/changed", {
+            daemon.emitNotification(workspaceId, "xyz.plurnk.schedule.changed", {
                 workspaceId,
                 alias: "matrix-nightly",
                 event: "created",
@@ -524,29 +524,29 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             await daemon.deleteWorkspace({ workspaceId: disposable.workspaceId });
 
             const [deletedNote] = await waitFor(
-                () => allStream.notifications.filter((n) => n.event === "workspace/deleted"),
+                () => allStream.notifications.filter((n) => n.type === "xyz.plurnk.workspace.deleted"),
                 (items) => items.length === 1,
                 { timeoutMs: 5_000 },
             );
             assert.equal(deletedNote.data.name, "matrix-disposable");
             await waitFor(
-                () => allStream.notifications.filter((n) => n.event === "workspace/archived"),
+                () => allStream.notifications.filter((n) => n.type === "xyz.plurnk.workspace.archived"),
                 (items) => items.length === 1,
                 { timeoutMs: 5_000 },
             );
 
-            // 23. service/hibernating (daemon-wide self-hibernation announcement; never mutates overview or resets idleSince)
+            // 23. xyz.plurnk.service.hibernating (daemon-wide self-hibernation announcement; never mutates overview or resets idleSince)
             daemon.announceHibernating({
                 idleSince: "2026-12-03T00:00:00.000Z",
                 nextWakeAt: "2026-12-03T01:00:00.000Z",
             });
             const [hibernatingNote] = await waitFor(
-                () => allStream.notifications.filter((n): n is Extract<DaemonNotification, { event: "service/hibernating" }> => n.event === "service/hibernating"),
+                () => allStream.notifications.filter((n): n is Extract<DaemonNotification, { type: "xyz.plurnk.service.hibernating" }> => n.type === "xyz.plurnk.service.hibernating"),
                 (items) => items.length === 1,
                 { timeoutMs: 5_000 },
             );
-            assert.equal(hibernatingNote.workspaceId, null);
-            assert.equal(hibernatingNote.sessionId, null);
+            assert.equal(hibernatingNote.workspaceid, undefined);
+            assert.equal(hibernatingNote.sessionid, undefined);
             assert.deepEqual(hibernatingNote.data, {
                 idleSince: "2026-12-03T00:00:00.000Z",
                 nextWakeAt: "2026-12-03T01:00:00.000Z",
@@ -573,7 +573,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             }
 
             // Every single one of the 25 discrete events was emitted and validated on SSE.
-            const observedSet = new Set(allStream.notifications.map((n) => n.event));
+            const observedSet = new Set(allStream.notifications.map((n) => n.type));
             assert.deepEqual(
                 [...observedSet].toSorted(),
                 [...DAEMON_NOTIFICATION_EVENTS].toSorted(),
@@ -600,99 +600,99 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             assert.ok(runtimeMethods.has("runtime/telemetry"));
             assert.equal(
                 allStream.notifications.some(
-                    (n) => n.event === "notice/event" && n.data.notice.kind === "query_progress",
+                    (n) => n.type === "xyz.plurnk.notice.event" && n.data.notice.kind === "query_progress",
                 ),
                 false,
-                "internal progress telemetry never appears as public notice/event",
+                "internal progress telemetry never appears as public xyz.plurnk.notice.event",
             );
 
-            // Persona facts carried on session/created and session/policy.
+            // Persona facts carried on xyz.plurnk.session.created and xyz.plurnk.session.policy.
             const mainCreated = allStream.notifications.find(
-                (n): n is Extract<DaemonNotification, { event: "session/created" }> =>
-                    n.event === "session/created" && n.sessionId === mainSessionId,
+                (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.session.created" }> =>
+                    n.type === "xyz.plurnk.session.created" && n.sessionid === mainSessionId,
             );
             assert.equal(mainCreated?.data.persona, "reviewer");
             const policyPersonas = allStream.notifications
                 .filter(
-                    (n): n is Extract<DaemonNotification, { event: "session/policy" }> =>
-                        n.event === "session/policy" && n.sessionId === mainSessionId && "persona" in n.data,
+                    (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.session.policy" }> =>
+                        n.type === "xyz.plurnk.session.policy" && n.sessionid === mainSessionId && "persona" in n.data,
                 )
                 .map((n) => n.data.persona);
             assert.ok(policyPersonas.includes(null) && policyPersonas.includes("reviewer"));
 
-            // Both proposal and interaction gates settled with 1:1 loop/gate-settled payloads.
+            // Both proposal and interaction gates settled with 1:1 xyz.plurnk.loop.gate-settled payloads.
             const settledKinds = allStream.notifications
                 .filter(
-                    (n): n is Extract<DaemonNotification, { event: "loop/gate-settled" }> =>
-                        n.event === "loop/gate-settled" && n.sessionId === mainSessionId,
+                    (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.loop.gate-settled" }> =>
+                        n.type === "xyz.plurnk.loop.gate-settled" && n.sessionid === mainSessionId,
                 )
                 .map((n) => n.data.kind);
             assert.deepEqual(settledKinds, ["proposal", "interaction"]);
 
-            // Workspace stream received only `workspaceId` events (never `otherWorkspaceId`), plus universal `service/hibernating`.
+            // Workspace stream received only `workspaceId` events (never `otherWorkspaceId`), plus universal `xyz.plurnk.service.hibernating`.
             assert.ok(wsStream.notifications.length > 0);
             assert.ok(
                 wsStream.notifications.every(
-                    (n) => n.workspaceId === workspaceId || n.event === "service/hibernating",
+                    (n) => n.workspaceid === workspaceId || n.type === "xyz.plurnk.service.hibernating",
                 ),
             );
             assert.ok(
-                wsStream.notifications.some((n) => n.event === "service/hibernating"),
-                "workspace-scoped /notifications stream receives stream-closing service/hibernating",
+                wsStream.notifications.some((n) => n.type === "xyz.plurnk.service.hibernating"),
+                "workspace-scoped /notifications stream receives stream-closing xyz.plurnk.service.hibernating",
             );
-            assert.equal(wsStream.frames[0]?.envelope.workspaceId, workspaceId);
+            assert.equal(wsStream.frames[0]?.envelope.workspaceid, workspaceId);
 
-            // Session stream received session-scoped events (including session-scoped functionality/changed,
-            // titled, policy, proposal, interaction, gate-settled, session/replied, stream/concluded, notice/event,
-            // terminated, archived, plus universal service/hibernating) and never workspace-only functionality/changed or other sessions.
-            assert.equal(mainSessionStream.frames[0]?.envelope.workspaceId, workspaceId);
-            assert.equal(mainSessionStream.frames[0]?.envelope.sessionId, mainSessionId);
+            // Session stream received session-scoped events (including session-scoped xyz.plurnk.functionality.changed,
+            // titled, policy, proposal, interaction, gate-settled, xyz.plurnk.session.replied, xyz.plurnk.stream.concluded, xyz.plurnk.notice.event,
+            // terminated, archived, plus universal xyz.plurnk.service.hibernating) and never workspace-only xyz.plurnk.functionality.changed or other sessions.
+            assert.equal(mainSessionStream.frames[0]?.envelope.workspaceid, workspaceId);
+            assert.equal(mainSessionStream.frames[0]?.envelope.sessionid, mainSessionId);
             assert.ok(
-                mainSessionStream.notifications.some((n) => n.event === "service/hibernating"),
-                "session-scoped /notifications stream receives stream-closing service/hibernating",
+                mainSessionStream.notifications.some((n) => n.type === "xyz.plurnk.service.hibernating"),
+                "session-scoped /notifications stream receives stream-closing xyz.plurnk.service.hibernating",
             );
             assert.ok(
-                childSessionStream.notifications.some((n) => n.event === "service/hibernating"),
-                "child session-scoped /notifications stream receives stream-closing service/hibernating",
+                childSessionStream.notifications.some((n) => n.type === "xyz.plurnk.service.hibernating"),
+                "child session-scoped /notifications stream receives stream-closing xyz.plurnk.service.hibernating",
             );
             assert.ok(
                 mainSessionStream.notifications.some(
-                    (n) => n.event === "functionality/changed" && n.sessionId === mainSessionId,
+                    (n) => n.type === "xyz.plurnk.functionality.changed" && n.sessionid === mainSessionId,
                 ),
             );
             assert.ok(
                 mainSessionStream.notifications.some(
-                    (n) => n.event === "session/replied" && n.sessionId === mainSessionId,
+                    (n) => n.type === "xyz.plurnk.session.replied" && n.sessionid === mainSessionId,
                 ),
             );
             assert.equal(
                 mainSessionStream.notifications.some(
-                    (n) => n.event === "functionality/changed" && n.sessionId === null,
+                    (n) => n.type === "xyz.plurnk.functionality.changed" && n.sessionid === null,
                 ),
                 false,
-                "workspace-scoped functionality/changed has sessionId=null and does not leak into a session stream",
+                "workspace-scoped xyz.plurnk.functionality.changed has sessionId=null and does not leak into a session stream",
             );
             assert.ok(
                 childSessionStream.notifications.some(
-                    (n) => n.event === "session/archived" && n.data.sessionIds.includes(childSessionId),
+                    (n) => n.type === "xyz.plurnk.session.archived" && n.data.sessionIds.includes(childSessionId),
                 ),
-                "subtree session/archived reaches descendant session streams",
+                "subtree xyz.plurnk.session.archived reaches descendant session streams",
             );
             assert.ok(
                 mainSessionStream.notifications.some(
-                    (n) => n.event === "loop/started" && n.sessionId === mainSessionId,
+                    (n) => n.type === "xyz.plurnk.loop.started" && n.sessionid === mainSessionId,
                 ),
-                "loop/started reaches session stream",
+                "xyz.plurnk.loop.started reaches session stream",
             );
             assert.ok(
                 mainSessionStream.notifications.some(
-                    (n) => n.event === "loop/parked" && n.sessionId === mainSessionId && n.data.status === 202,
+                    (n) => n.type === "xyz.plurnk.loop.parked" && n.sessionid === mainSessionId && n.data.status === 202,
                 ),
-                "loop/parked reaches session stream",
+                "xyz.plurnk.loop.parked reaches session stream",
             );
             const streamConcluded = allStream.notifications.find(
-                (n): n is Extract<DaemonNotification, { event: "stream/concluded" }> =>
-                    n.event === "stream/concluded" && n.data.target.startsWith("exec:///sh/"),
+                (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.stream.concluded" }> =>
+                    n.type === "xyz.plurnk.stream.concluded" && n.data.target.startsWith("exec:///sh/"),
             );
             assert.equal(streamConcluded?.data.result.status, 200);
             assert.equal(streamConcluded?.data.loopSeq, 1);
@@ -701,7 +701,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
     );
 
     test(
-        "{§notifications} {§http-host} Last-Event-ID replays missed filtered events in-window, self-heals via notifications/snapshot in Watch mode, and emits notifications/resync under ?since=now",
+        "{§notifications} {§http-host} Last-Event-ID replays missed filtered events in-window, self-heals via xyz.plurnk.notifications.snapshot in Watch mode, and emits xyz.plurnk.notifications.resync under ?since=now",
         { timeout: 20_000 },
         async (t) => {
             const priorBuffer = process.env.PLURNK_SERVICE_NOTIFICATIONS_BUFFER;
@@ -731,9 +731,9 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             await tailInitial.close();
 
             // Emit 3 more events within the 4-event buffer window:
-            // #2: workspace/created (wsB)
-            // #3: session/created (wsA, s1)
-            // #4: session/titled (wsA, s1)
+            // #2: xyz.plurnk.workspace.created (wsB)
+            // #3: xyz.plurnk.session.created (wsA, s1)
+            // #4: xyz.plurnk.session.titled (wsA, s1)
             const { workspaceId: wsB } = await daemon.createWorkspace({ name: "replay-b" });
             assert.ok(wsB > 0);
             const { sessionId: s1 } = await daemon.createSession({ workspaceId: wsA, name: "alpha" });
@@ -747,8 +747,8 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             assert.equal(resumedScoped.snapshots.length, 0);
             assert.equal(resumedScoped.resyncs.length, 0);
             assert.deepEqual(
-                resumedScoped.notifications.map((n) => n.event),
-                ["session/created", "session/titled"],
+                resumedScoped.notifications.map((n) => n.type),
+                ["xyz.plurnk.session.created", "xyz.plurnk.session.titled"],
             );
             await resumedScoped.close();
 
@@ -756,7 +756,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             await daemon.renameWorkspace(wsA, "replay-a-v2");
             await daemon.renameWorkspace(wsA, "replay-a-v3");
 
-            // Default Watch reconnect with evicted cursor self-heals inline with notifications/snapshot(evicted)!
+            // Default Watch reconnect with evicted cursor self-heals inline with xyz.plurnk.notifications.snapshot(evicted)!
             const watchEvicted = await openSse(t, port, "", { "last-event-id": cursorAfterWsA });
             await waitFor(() => watchEvicted.snapshots, (items) => items.length === 1);
             assert.equal(watchEvicted.snapshots[0].reason, "evicted");
@@ -772,19 +772,19 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             );
             await watchEvicted.close();
 
-            // Default Watch reconnect with stale boot epoch -> notifications/snapshot(restarted).
+            // Default Watch reconnect with stale boot epoch -> xyz.plurnk.notifications.snapshot(restarted).
             const watchRestarted = await openSse(t, port, "", { "last-event-id": "deadbeefcaf0:2" });
             await waitFor(() => watchRestarted.snapshots, (items) => items.length === 1);
             assert.equal(watchRestarted.snapshots[0].reason, "restarted");
             await watchRestarted.close();
 
-            // Default Watch reconnect with malformed cursor -> notifications/snapshot(malformed).
+            // Default Watch reconnect with malformed cursor -> xyz.plurnk.notifications.snapshot(malformed).
             const watchMalformed = await openSse(t, port, "", { "last-event-id": "not-a-valid-cursor" });
             await waitFor(() => watchMalformed.snapshots, (items) => items.length === 1);
             assert.equal(watchMalformed.snapshots[0].reason, "malformed");
             await watchMalformed.close();
 
-            // Tail-only (?since=now) reconnects emit notifications/resync(evicted | restarted | malformed).
+            // Tail-only (?since=now) reconnects emit xyz.plurnk.notifications.resync(evicted | restarted | malformed).
             const tailEvicted = await openSse(t, port, "?since=now", { "last-event-id": cursorAfterWsA });
             await waitFor(() => tailEvicted.resyncs, (items) => items.length === 1);
             assert.equal(tailEvicted.resyncs[0].reason, "evicted");
@@ -941,7 +941,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             ]) {
                 await waitFor(() => s.snapshots, (items) => items.length === 1);
             }
-            // Headless workspace is never disclosed in initial notifications/snapshot for files-only principal.
+            // Headless workspace is never disclosed in initial xyz.plurnk.notifications.snapshot for files-only principal.
             assert.deepEqual(filesHeadlessStream.snapshots[0].workspaces, []);
             assert.deepEqual(filesHeadlessStream.snapshots[0].sessions, []);
 
@@ -1000,12 +1000,12 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             });
 
             await waitFor(
-                () => acpStream.notifications.filter((n) => n.event === "loop/proposal"),
+                () => acpStream.notifications.filter((n) => n.type === "xyz.plurnk.loop.proposal"),
                 (items) => items.length === 1,
                 { timeoutMs: 10_000 },
             );
             const prop = acpStream.notifications.find(
-                (n): n is Extract<DaemonNotification, { event: "loop/proposal" }> => n.event === "loop/proposal",
+                (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.loop.proposal" }> => n.type === "xyz.plurnk.loop.proposal",
             )!;
             await daemon.resolveProposal(
                 prop.data.logEntryId,
@@ -1014,18 +1014,18 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             );
 
             await waitFor(
-                () => acpStream.notifications.filter((n) => n.event === "loop/interaction"),
+                () => acpStream.notifications.filter((n) => n.type === "xyz.plurnk.loop.interaction"),
                 (items) => items.length === 1,
                 { timeoutMs: 10_000 },
             );
             await waitFor(
-                () => acpStream.notifications.filter((n) => n.event === "loop/parked"),
+                () => acpStream.notifications.filter((n) => n.type === "xyz.plurnk.loop.parked"),
                 (items) => items.length === 1,
                 { timeoutMs: 10_000 },
             );
             const intr = acpStream.notifications.find(
-                (n): n is Extract<DaemonNotification, { event: "loop/interaction" }> =>
-                    n.event === "loop/interaction",
+                (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.loop.interaction" }> =>
+                    n.type === "xyz.plurnk.loop.interaction",
             )!;
             await daemon.resolveClientInteraction(
                 intr.data.interactionId,
@@ -1033,7 +1033,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 { workspaceId: rootedWs, address: TEST_OWNER },
             );
             await waitFor(
-                () => acpStream.notifications.filter((n) => n.event === "loop/parked"),
+                () => acpStream.notifications.filter((n) => n.type === "xyz.plurnk.loop.parked"),
                 (items) => items.length === 2,
                 { timeoutMs: 10_000 },
             );
@@ -1041,7 +1041,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             await waitFor(
                 () =>
                     acpStream.notifications.filter(
-                        (n) => n.event === "loop/terminated" && n.sessionId === mainSid,
+                        (n) => n.type === "xyz.plurnk.loop.terminated" && n.sessionid === mainSid,
                     ),
                 (items) => items.length === 1,
                 { timeoutMs: 15_000 },
@@ -1058,7 +1058,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             await waitFor(
                 () =>
                     acpStream.notifications.filter(
-                        (n) => n.event === "loop/terminated" && n.sessionId === mainSid,
+                        (n) => n.type === "xyz.plurnk.loop.terminated" && n.sessionid === mainSid,
                     ),
                 (items) => items.length === 2,
                 { timeoutMs: 10_000 },
@@ -1100,12 +1100,12 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             const actorScheduleFilteredStream = await openSse(
                 t,
                 port,
-                `/${rootedWs}?event=schedule/changed&since=now&passive=1`,
+                `/${rootedWs}?event=xyz.plurnk.schedule.changed&since=now&passive=1`,
                 { authorization: "Bearer actor-alice" },
             );
 
             // Schedule changes: owned by Alice, assigned to Alice, and cross-actor (Bob/Carol).
-            daemon.emitNotification(rootedWs, "schedule/changed", {
+            daemon.emitNotification(rootedWs, "xyz.plurnk.schedule.changed", {
                 workspaceId: rootedWs,
                 alias: "alice-owned",
                 event: "created",
@@ -1113,7 +1113,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 owner: "acp://alice",
                 assignee: "acp://bob",
             });
-            daemon.emitNotification(rootedWs, "schedule/changed", {
+            daemon.emitNotification(rootedWs, "xyz.plurnk.schedule.changed", {
                 workspaceId: rootedWs,
                 alias: "alice-assigned",
                 event: "updated",
@@ -1121,7 +1121,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 owner: "acp://bob",
                 assignee: "acp://alice",
             });
-            daemon.emitNotification(rootedWs, "schedule/changed", {
+            daemon.emitNotification(rootedWs, "xyz.plurnk.schedule.changed", {
                 workspaceId: rootedWs,
                 alias: "bob-only",
                 event: "triggered",
@@ -1152,7 +1152,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 actorScheduleFilteredStream,
             ]) {
                 await waitFor(
-                    () => s.notifications.filter((n) => n.event === "service/hibernating"),
+                    () => s.notifications.filter((n) => n.type === "xyz.plurnk.service.hibernating"),
                     (items) => items.length === 1,
                     { timeoutMs: 5_000 },
                 );
@@ -1160,13 +1160,13 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
 
             // 1. acp principal saw all 25 DAEMON_NOTIFICATION_EVENTS with unredacted nextWakeAt.
             assert.deepEqual(
-                [...new Set(acpStream.notifications.map((n) => n.event))].toSorted(),
+                [...new Set(acpStream.notifications.map((n) => n.type))].toSorted(),
                 [...DAEMON_NOTIFICATION_EVENTS].toSorted(),
                 "acp principal receives all 25 DAEMON_NOTIFICATION_EVENTS",
             );
             const acpHib = acpStream.notifications.find(
-                (n): n is Extract<DaemonNotification, { event: "service/hibernating" }> =>
-                    n.event === "service/hibernating",
+                (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.service.hibernating" }> =>
+                    n.type === "xyz.plurnk.service.hibernating",
             );
             assert.deepEqual(acpHib?.data, {
                 idleSince: "2026-12-21T00:00:00.000Z",
@@ -1182,112 +1182,112 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 actorScheduleFilteredStream,
             ]) {
                 const hib = nonAdminStream.notifications.find(
-                    (n): n is Extract<DaemonNotification, { event: "service/hibernating" }> =>
-                        n.event === "service/hibernating",
+                    (n): n is Extract<DaemonNotification, { type: "xyz.plurnk.service.hibernating" }> =>
+                        n.type === "xyz.plurnk.service.hibernating",
                 );
                 assert.deepEqual(
                     hib?.data,
                     { idleSince: "2026-12-21T00:00:00.000Z", nextWakeAt: null },
-                    "non-global-acp subscribers receive service/hibernating with nextWakeAt redacted to null",
+                    "non-global-acp subscribers receive xyz.plurnk.service.hibernating with nextWakeAt redacted to null",
                 );
             }
 
-            // 2. session + files:read principal receives workspace/entry-changed (rooted + headless) and all 3 schedule/changed frames.
+            // 2. session + files:read principal receives xyz.plurnk.workspace.entry-changed (rooted + headless) and all 3 xyz.plurnk.schedule.changed frames.
             assert.equal(
-                sessionStream.notifications.filter((n) => n.event === "workspace/entry-changed").length,
+                sessionStream.notifications.filter((n) => n.type === "xyz.plurnk.workspace.entry-changed").length,
                 2,
             );
             assert.equal(
-                sessionStream.notifications.filter((n) => n.event === "schedule/changed").length,
+                sessionStream.notifications.filter((n) => n.type === "xyz.plurnk.schedule.changed").length,
                 3,
             );
 
             // 3. actor-only principal (Alice without files:read):
-            // - NEVER receives workspace/entry-changed or workspace/file-changed
-            // - Receives schedule/changed ONLY where owner === acp://alice or assignee === acp://alice
-            // - Receives only Alice's loop/started, loop/interaction, loop/gate-settled(interaction), and session/replied
+            // - NEVER receives xyz.plurnk.workspace.entry-changed or xyz.plurnk.workspace.file-changed
+            // - Receives xyz.plurnk.schedule.changed ONLY where owner === acp://alice or assignee === acp://alice
+            // - Receives only Alice's xyz.plurnk.loop.started, xyz.plurnk.loop.interaction, xyz.plurnk.loop.gate-settled(interaction), and xyz.plurnk.session.replied
             assert.equal(
-                actorStream.notifications.some((n) => n.event === "workspace/entry-changed"),
+                actorStream.notifications.some((n) => n.type === "xyz.plurnk.workspace.entry-changed"),
                 false,
-                "actor-only principal without files:read never receives workspace/entry-changed",
+                "actor-only principal without files:read never receives xyz.plurnk.workspace.entry-changed",
             );
             assert.equal(
-                actorStream.notifications.some((n) => n.event === "workspace/file-changed"),
+                actorStream.notifications.some((n) => n.type === "xyz.plurnk.workspace.file-changed"),
                 false,
             );
             const actorSchedules = actorStream.notifications
-                .filter((n): n is Extract<DaemonNotification, { event: "schedule/changed" }> => n.event === "schedule/changed")
+                .filter((n): n is Extract<DaemonNotification, { type: "xyz.plurnk.schedule.changed" }> => n.type === "xyz.plurnk.schedule.changed")
                 .map((n) => n.data.alias);
             assert.deepEqual(actorSchedules, ["alice-owned", "alice-assigned"]);
-            const actorEvents = new Set(actorStream.notifications.map((n) => n.event));
+            const actorEvents = new Set(actorStream.notifications.map((n) => n.type));
             assert.deepEqual(
                 [...actorEvents].toSorted(),
                 [
-                    "loop/gate-settled",
-                    "loop/interaction",
-                    "loop/started",
-                    "schedule/changed",
-                    "service/hibernating",
-                    "session/replied",
+                    "xyz.plurnk.loop.gate-settled",
+                    "xyz.plurnk.loop.interaction",
+                    "xyz.plurnk.loop.started",
+                    "xyz.plurnk.schedule.changed",
+                    "xyz.plurnk.service.hibernating",
+                    "xyz.plurnk.session.replied",
                 ],
             );
             assert.deepEqual(
                 actorScheduleFilteredStream.notifications.map((n) =>
-                    n.event === "schedule/changed" ? `${n.event}:${n.data.alias}` : n.event,
+                    n.type === "xyz.plurnk.schedule.changed" ? `${n.type}:${n.data.alias}` : n.type,
                 ),
-                ["schedule/changed:alice-owned", "schedule/changed:alice-assigned", "service/hibernating"],
-                "scoped ?event=schedule/changed&passive=1 stream receives Alice's schedules plus stream-closing service/hibernating",
+                ["xyz.plurnk.schedule.changed:alice-owned", "xyz.plurnk.schedule.changed:alice-assigned", "xyz.plurnk.service.hibernating"],
+                "scoped ?event=xyz.plurnk.schedule.changed&passive=1 stream receives Alice's schedules plus stream-closing xyz.plurnk.service.hibernating",
             );
             assert.equal(
                 actorStream.notifications.some(
                     (n) =>
-                        n.event === "session/replied" &&
+                        n.type === "xyz.plurnk.session.replied" &&
                         n.data.reply.excerpt.includes("Bob confirmed"),
                 ),
                 false,
                 "Bob's reply is withheld from Alice's actor stream",
             );
 
-            // 4. actor + files:read principal DOES receive workspace/entry-changed alongside Alice's actor frames.
+            // 4. actor + files:read principal DOES receive xyz.plurnk.workspace.entry-changed alongside Alice's actor frames.
             assert.equal(
-                actorFilesStream.notifications.filter((n) => n.event === "workspace/entry-changed").length,
+                actorFilesStream.notifications.filter((n) => n.type === "xyz.plurnk.workspace.entry-changed").length,
                 2,
             );
 
-            // 5. files:read:rooted-ws receives only rootedWs workspace, file-changed, and entry-changed events plus stream-closing service/hibernating.
+            // 5. files:read:rooted-ws receives only rootedWs workspace, file-changed, and entry-changed events plus stream-closing xyz.plurnk.service.hibernating.
             assert.deepEqual(
-                [...new Set(filesRootedStream.notifications.map((n) => n.event))].toSorted(),
-                ["service/hibernating", "workspace/created", "workspace/entry-changed", "workspace/file-changed"],
+                [...new Set(filesRootedStream.notifications.map((n) => n.type))].toSorted(),
+                ["xyz.plurnk.service.hibernating", "xyz.plurnk.workspace.created", "xyz.plurnk.workspace.entry-changed", "xyz.plurnk.workspace.file-changed"],
             );
             assert.ok(
                 filesRootedStream.notifications.every(
-                    (n) => n.workspaceId === rootedWs || n.event === "service/hibernating",
+                    (n) => n.workspaceid === rootedWs || n.type === "xyz.plurnk.service.hibernating",
                 ),
             );
 
-            // 6. files:read:headless-ws receives workspace/entry-changed on headlessWs plus stream-closing service/hibernating without workspace/created leak!
+            // 6. files:read:headless-ws receives xyz.plurnk.workspace.entry-changed on headlessWs plus stream-closing xyz.plurnk.service.hibernating without xyz.plurnk.workspace.created leak!
             assert.deepEqual(
                 filesHeadlessStream.notifications.map((n) => ({
-                    event: n.event,
-                    workspaceId: n.workspaceId,
-                    target: n.event === "workspace/entry-changed" ? n.data.target : null,
+                    event: n.type,
+                    workspaceId: n.workspaceid ?? null,
+                    target: n.type === "xyz.plurnk.workspace.entry-changed" ? n.data.target : null,
                 })),
                 [
                     {
-                        event: "workspace/entry-changed",
+                        event: "xyz.plurnk.workspace.entry-changed",
                         workspaceId: headlessWs,
                         target: "workspace:///headless-entry.md",
                     },
                     {
-                        event: "service/hibernating",
+                        event: "xyz.plurnk.service.hibernating",
                         workspaceId: null,
                         target: null,
                     },
                 ],
             );
             assert.deepEqual(
-                headlessScopedStream.notifications.map((n) => n.event),
-                ["workspace/entry-changed", "service/hibernating"],
+                headlessScopedStream.notifications.map((n) => n.type),
+                ["xyz.plurnk.workspace.entry-changed", "xyz.plurnk.service.hibernating"],
             );
         },
     );

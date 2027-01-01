@@ -4,6 +4,7 @@ import test from "node:test";
 import {
     DAEMON_NOTIFICATION_EVENTS,
     Validator,
+    notificationSeqOf,
     toDaemonNotification,
     type ApplicationEventHandler,
     type ApplicationSessionOverview,
@@ -173,9 +174,9 @@ const startEndpoint = async (options?: {
         port: listener.httpAddress().port,
         epoch,
         emit(notification) {
-            latestId = Math.max(latestId, notification.id);
+            latestId = Math.max(latestId, notificationSeqOf(notification));
             for (const { handler } of handlers) {
-                handler(notification.workspaceId, notification.event, notification.data, notification);
+                handler(notification.workspaceid ?? null, notification.type, notification.data, notification);
             }
         },
         async close() {
@@ -185,12 +186,12 @@ const startEndpoint = async (options?: {
     };
 };
 
-test("{§notifications} {§http-host} Watch-by-default emits schema-valid notifications/snapshot on cold start and out-of-window Last-Event-ID while ?since=now emits notifications/resync", async (t) => {
+test("{§notifications} {§http-host} Watch-by-default emits schema-valid xyz.plurnk.notifications.snapshot on cold start and out-of-window Last-Event-ID while ?since=now emits xyz.plurnk.notifications.resync", async (t) => {
     const fx = await startEndpoint({ epoch: "0123456789abcdef", latestId: 12 });
     t.after(() => fx.close());
     const decoder = new TextDecoder();
 
-    // 1. Out-of-window Last-Event-ID in default Watch mode self-heals with notifications/snapshot(restarted)
+    // 1. Out-of-window Last-Event-ID in default Watch mode self-heals with xyz.plurnk.notifications.snapshot(restarted)
     const watchController = new AbortController();
     t.after(() => watchController.abort());
     const watchRes = await fetch(`http://127.0.0.1:${fx.port}/notifications`, {
@@ -205,7 +206,7 @@ test("{§notifications} {§http-host} Watch-by-default emits schema-valid notifi
     let watchText = "";
     for await (const chunk of watchRes.body!) {
         watchText += decoder.decode(chunk, { stream: true });
-        if (watchText.includes("event: notifications/snapshot") && watchText.endsWith("\n\n")) {
+        if (watchText.includes("event: xyz.plurnk.notifications.snapshot") && watchText.endsWith("\n\n")) {
             break;
         }
     }
@@ -215,16 +216,19 @@ test("{§notifications} {§http-host} Watch-by-default emits schema-valid notifi
     assert.equal(watchBlocks.length, 1);
     const watchLines = watchBlocks[0].split("\n");
     assert.equal(watchLines[0], "id: 0123456789abcdef:12");
-    assert.equal(watchLines[1], "event: notifications/snapshot");
+    assert.equal(watchLines[1], "event: xyz.plurnk.notifications.snapshot");
     const snapshotEnv = Validator.assertDaemonNotification(JSON.parse(watchLines[2].slice("data: ".length)));
-    assert.equal(snapshotEnv.event, "notifications/snapshot");
-    assert.equal(snapshotEnv.id, 12);
+    assert.equal(snapshotEnv.type, "xyz.plurnk.notifications.snapshot");
+    assert.equal(snapshotEnv.id, "0123456789abcdef:12");
+    assert.equal(snapshotEnv.specversion, "1.0");
+    assert.equal(snapshotEnv.source, "plurnk:///");
+    assert.equal(snapshotEnv.datacontenttype, "application/json");
     assert.equal(snapshotEnv.data.reason, "restarted");
     assert.equal(snapshotEnv.data.epoch, "0123456789abcdef");
     assert.equal(snapshotEnv.data.latestId, 12);
     assert.equal(snapshotEnv.data.workspaces.length, 1);
 
-    // 2. ?since=now opts into tail-only streaming and emits schema-valid notifications/resync Envelope on out-of-window Last-Event-ID
+    // 2. ?since=now opts into tail-only streaming and emits schema-valid xyz.plurnk.notifications.resync Envelope on out-of-window Last-Event-ID
     const tailController = new AbortController();
     t.after(() => tailController.abort());
     const tailRes = await fetch(`http://127.0.0.1:${fx.port}/notifications?since=now`, {
@@ -239,7 +243,7 @@ test("{§notifications} {§http-host} Watch-by-default emits schema-valid notifi
     let tailText = "";
     for await (const chunk of tailRes.body!) {
         tailText += decoder.decode(chunk, { stream: true });
-        if (tailText.includes("event: notifications/resync") && tailText.endsWith("\n\n")) {
+        if (tailText.includes("event: xyz.plurnk.notifications.resync") && tailText.endsWith("\n\n")) {
             break;
         }
     }
@@ -249,9 +253,9 @@ test("{§notifications} {§http-host} Watch-by-default emits schema-valid notifi
     assert.equal(tailBlocks.length, 1);
     const tailLines = tailBlocks[0].split("\n");
     assert.equal(tailLines[0], "id: 0123456789abcdef:12");
-    assert.equal(tailLines[1], "event: notifications/resync");
+    assert.equal(tailLines[1], "event: xyz.plurnk.notifications.resync");
     const resyncEnv = Validator.assertDaemonNotification(JSON.parse(tailLines[2].slice("data: ".length)));
-    assert.equal(resyncEnv.event, "notifications/resync");
+    assert.equal(resyncEnv.type, "xyz.plurnk.notifications.resync");
     assert.deepEqual(resyncEnv.data, {
         reason: "restarted",
         epoch: "0123456789abcdef",
@@ -263,7 +267,7 @@ test("{§notifications} {§http-host} Watch-by-default emits schema-valid notifi
     assert.equal(badSince.status, 400);
     assert.equal(((await badSince.json()) as { type?: string }).type, "https://problems.plurnk.xyz/daemon/notifications/invalid-filter");
 
-    // 4. Cold connect emits initial notifications/snapshot then live notifications stamped `<epoch>:<id>`
+    // 4. Cold connect emits initial xyz.plurnk.notifications.snapshot then live notifications stamped `<epoch>:<id>`
     const liveAbort = new AbortController();
     t.after(() => liveAbort.abort());
     const liveRes = await fetch(`http://127.0.0.1:${fx.port}/notifications`, {
@@ -274,18 +278,18 @@ test("{§notifications} {§http-host} Watch-by-default emits schema-valid notifi
     let emitted = false;
     for await (const chunk of liveRes.body!) {
         liveText += decoder.decode(chunk, { stream: true });
-        if (!emitted && liveText.includes("event: notifications/snapshot")) {
+        if (!emitted && liveText.includes("event: xyz.plurnk.notifications.snapshot")) {
             emitted = true;
-            fx.emit(toDaemonNotification(13, 1, "workspace/renamed", { id: 1, name: "alpha-v2" }));
+            fx.emit(toDaemonNotification(13, 1, "xyz.plurnk.workspace.renamed", { id: 1, name: "alpha-v2" }));
         }
-        if (liveText.includes("event: workspace/renamed")) break;
+        if (liveText.includes("event: xyz.plurnk.workspace.renamed")) break;
     }
     liveAbort.abort();
-    assert.match(liveText, /id: 0123456789abcdef:12\nevent: notifications\/snapshot\n/u);
-    assert.match(liveText, /id: 0123456789abcdef:13\nevent: workspace\/renamed\n/u);
+    assert.match(liveText, /id: 0123456789abcdef:12\nevent: xyz\.plurnk\.notifications\.snapshot\n/u);
+    assert.match(liveText, /id: 0123456789abcdef:13\nevent: xyz\.plurnk\.workspace\.renamed\n/u);
 });
 
-test("{§notifications} {§credential-authority} {§http-host} /notifications enforces bearer tokens, query tokens, and browser origin CSRF protection", async (t) => {
+test("{§notifications} {§credential-authority} {§http-host} /notifications enforces bearer tokens and browser origin CSRF protection", async (t) => {
     const fx = await startEndpoint({ oauth: true });
     t.after(() => fx.close());
     const baseUrl = `http://127.0.0.1:${fx.port}/notifications`;
@@ -374,20 +378,20 @@ test("{§notifications} {§http-host} PLURNK_SERVICE_NOTIFICATIONS_ALLOW_ORIGIN 
 
 test("{§notifications} {§credential-authority} {§workspace-files} files-only principal sees only granted workspace file/storage/hibernation events and receives non-enumerable 404 or 403", async (t) => {
     const replayEvents = [
-        toDaemonNotification(10, 1, "workspace/file-changed", {
+        toDaemonNotification(10, 1, "xyz.plurnk.workspace.file-changed", {
             workspaceId: 1,
             paths: ["a.md"],
             source: "client",
             event: "write",
             actor: "alice",
         }),
-        toDaemonNotification(11, 2, "workspace/file-changed", {
+        toDaemonNotification(11, 2, "xyz.plurnk.workspace.file-changed", {
             workspaceId: 2,
             paths: ["secret.md"],
             source: "client",
             event: "write",
         }),
-        toDaemonNotification(12, 1, "session/replied", {
+        toDaemonNotification(12, 1, "xyz.plurnk.session.replied", {
             workspaceId: 1,
             sessionId: 1,
             workspaceName: "alpha",
@@ -439,15 +443,15 @@ test("{§notifications} {§credential-authority} {§workspace-files} files-only 
     let sentLive = false;
     for await (const chunk of sse.body!) {
         sseText += decoder.decode(chunk, { stream: true });
-        if (!sentLive && sseText.includes("event: notifications/snapshot")) {
+        if (!sentLive && sseText.includes("event: xyz.plurnk.notifications.snapshot")) {
             sentLive = true;
-            fx.emit(toDaemonNotification(13, 2, "workspace/file-changed", {
+            fx.emit(toDaemonNotification(13, 2, "xyz.plurnk.workspace.file-changed", {
                 workspaceId: 2,
                 paths: ["leak.md"],
                 source: "client",
                 event: "write",
             }));
-            fx.emit(toDaemonNotification(14, 1, "session/created", {
+            fx.emit(toDaemonNotification(14, 1, "xyz.plurnk.session.created", {
                 workspaceId: 1,
                 workspaceName: "alpha",
                 projectRoot: "/tmp/alpha",
@@ -459,7 +463,7 @@ test("{§notifications} {§credential-authority} {§workspace-files} files-only 
                 kind: "root",
                 lifecycle: "idle",
             }));
-            fx.emit(toDaemonNotification(15, 1, "workspace/file-changed", {
+            fx.emit(toDaemonNotification(15, 1, "xyz.plurnk.workspace.file-changed", {
                 workspaceId: 1,
                 paths: ["ok.md"],
                 source: "client",
@@ -488,7 +492,7 @@ test("{§notifications} {§credential-authority} {§workspace-files} files-only 
         replayText += decoder.decode(chunk, { stream: true });
         if (!sentAfterReplay && replayText.includes("a.md")) {
             sentAfterReplay = true;
-            fx.emit(toDaemonNotification(16, 1, "workspace/file-changed", {
+            fx.emit(toDaemonNotification(16, 1, "xyz.plurnk.workspace.file-changed", {
                 workspaceId: 1,
                 paths: ["done.md"],
                 source: "client",
@@ -510,7 +514,7 @@ test("{§notifications} {§credential-authority} {§workspace-files} files-only 
     for await (const chunk of expiringRes.body!) {
         expiringText += decoder.decode(chunk, { stream: true });
     }
-    assert.match(expiringText, /event: notifications\/snapshot/u);
+    assert.match(expiringText, /event: xyz\.plurnk\.notifications\.snapshot/u);
 });
 
 test("{§notifications} {§http-host} GET /notifications?cwd=<absPath> resolves workspace without path-probing ungranted workspaces and rejects invalid combinations (#1813)", async (t) => {
@@ -544,7 +548,7 @@ test("{§notifications} {§http-host} GET /notifications?cwd=<absPath> resolves 
     // 3. Valid ?cwd=/tmp/alpha scopes live notifications strictly to workspace 1 (alpha)
     const ac = new AbortController();
     t.after(() => ac.abort());
-    const sse = await fetch(`${baseUrl}?cwd=%2Ftmp%2Falpha&event=workspace%2Ffile-changed&since=now&passive=1`, {
+    const sse = await fetch(`${baseUrl}?cwd=%2Ftmp%2Falpha&event=xyz.plurnk.workspace.file-changed&since=now&passive=1`, {
         headers: scopedHeaders,
         signal: ac.signal,
     });
@@ -555,13 +559,13 @@ test("{§notifications} {§http-host} GET /notifications?cwd=<absPath> resolves 
         text += decoder.decode(chunk, { stream: true });
         if (!emitted) {
             emitted = true;
-            fx.emit(toDaemonNotification(21, 2, "workspace/file-changed", {
+            fx.emit(toDaemonNotification(21, 2, "xyz.plurnk.workspace.file-changed", {
                 workspaceId: 2,
                 paths: ["beta-only.md"],
                 source: "client",
                 event: "write",
             }));
-            fx.emit(toDaemonNotification(22, 1, "workspace/file-changed", {
+            fx.emit(toDaemonNotification(22, 1, "xyz.plurnk.workspace.file-changed", {
                 workspaceId: 1,
                 paths: ["alpha-hit.md"],
                 source: "client",
@@ -583,13 +587,13 @@ test("{§notifications} {§workspace-files} {§http-host} 3-way parity across Da
     ]);
 
     const schema = JSON.parse(rawSchema) as {
-        oneOf: Array<{ properties: { event: { const: string } } }>;
+        oneOf: Array<{ properties: { type: { const: string } } }>;
         $defs: { WorkspaceFileChanged: { properties: { event: { enum: string[] } } } };
     };
 
     assert.equal(DAEMON_NOTIFICATION_EVENTS.length, 25);
-    const expectedAllEvents = ["notifications/snapshot", "notifications/resync", ...DAEMON_NOTIFICATION_EVENTS].toSorted();
-    const schemaEvents = schema.oneOf.map((branch) => branch.properties.event.const).toSorted();
+    const expectedAllEvents = ["xyz.plurnk.notifications.snapshot", "xyz.plurnk.notifications.resync", ...DAEMON_NOTIFICATION_EVENTS].toSorted();
+    const schemaEvents = schema.oneOf.map((branch) => branch.properties.type.const).toSorted();
     assert.deepEqual(schemaEvents, expectedAllEvents);
 
     const schemaFileEvents = schema.$defs.WorkspaceFileChanged.properties.event.enum;
@@ -606,17 +610,17 @@ test("{§notifications} {§workspace-files} {§http-host} 3-way parity across Da
         if (!line.startsWith("| Watch control") && !line.startsWith("| Discrete")) continue;
         const cells = line.split(/(?<!\\)\|/u).map((c) => c.trim());
         const eventCell = cells[2] ?? "";
-        for (const match of eventCell.matchAll(/`([a-z]+\/[a-z-]+)`/gu)) {
+        for (const match of eventCell.matchAll(/`(xyz\.plurnk\.[a-z]+\.[a-z-]+)`/gu)) {
             const ev = match[1];
             if (ev !== undefined) specWatchEvents.push(ev);
         }
     }
     assert.deepEqual(specWatchEvents.toSorted(), expectedAllEvents);
 
-    // Extract `workspace/file-changed` event union from both {§workspace-files} and {§notifications} in `plurnk-core/SPEC.md`
+    // Extract `xyz.plurnk.workspace.file-changed` event union from both {§workspace-files} and {§notifications} in `plurnk-core/SPEC.md`
     const extractFileChangedEvents = (snippet: string, label: string): string[] => {
         const match = /event:\s*("(?:[a-z]+"(?:\s*\\?\|\s*"[a-z]+")*))/u.exec(snippet);
-        assert.ok(match !== null, `expected workspace/file-changed event union in ${label}`);
+        assert.ok(match !== null, `expected xyz.plurnk.workspace.file-changed event union in ${label}`);
         const rawUnion = match[1] ?? "";
         const out: string[] = [];
         for (const m of rawUnion.matchAll(/"([a-z]+)"/gu)) {
@@ -626,19 +630,19 @@ test("{§notifications} {§workspace-files} {§http-host} 3-way parity across Da
     };
     const specWsFilesLine = specMd
         .split("\n")
-        .find((line) => line.startsWith("| `workspace/file-changed` |"));
-    assert.ok(specWsFilesLine !== undefined, "expected workspace/file-changed row in {§workspace-files}");
+        .find((line) => line.startsWith("| `xyz.plurnk.workspace.file-changed` |"));
+    assert.ok(specWsFilesLine !== undefined, "expected xyz.plurnk.workspace.file-changed row in {§workspace-files}");
     assert.deepEqual(extractFileChangedEvents(specWsFilesLine, "SPEC.md {§workspace-files}"), schemaFileEvents);
 
     const specNotifWsLine = notifSection
         .split("\n")
-        .find((line) => line.startsWith("| Discrete") && line.includes("`workspace/file-changed`"));
-    assert.ok(specNotifWsLine !== undefined, "expected workspace/file-changed row in {§notifications}");
+        .find((line) => line.startsWith("| Discrete") && line.includes("`xyz.plurnk.workspace.file-changed`"));
+    assert.ok(specNotifWsLine !== undefined, "expected xyz.plurnk.workspace.file-changed row in {§notifications}");
     const fileChangedPhrase = /workspace project-file mutations \(`\{[^`]+\}`/u.exec(specNotifWsLine);
     assert.ok(fileChangedPhrase !== null, "expected workspace project-file mutations shape in {§notifications}");
     assert.deepEqual(extractFileChangedEvents(fileChangedPhrase[0], "SPEC.md {§notifications}"), schemaFileEvents);
 
-    // Extract events and `workspace/file-changed` event union from `plurnk-core/docs/notifications.md`
+    // Extract events and `xyz.plurnk.workspace.file-changed` event union from `plurnk-core/docs/notifications.md`
     const docsTableStart = docsMd.indexOf("## Stream envelope alphabet");
     assert.ok(docsTableStart >= 0, "expected ## Stream envelope alphabet in docs/notifications.md");
     const docsSection = docsMd.slice(docsTableStart);
@@ -648,17 +652,17 @@ test("{§notifications} {§workspace-files} {§http-host} 3-way parity across Da
         if (!line.startsWith("| ") || line.startsWith("| Family ") || line.startsWith("| ---")) continue;
         const cells = line.split(/(?<!\\)\|/u).map((c) => c.trim());
         const eventCell = cells[2] ?? "";
-        const evMatch = /^`([a-z]+\/[a-z-]+)`$/u.exec(eventCell);
+        const evMatch = /^`(xyz\.plurnk\.[a-z]+\.[a-z-]+)`$/u.exec(eventCell);
         const evName = evMatch?.[1];
         if (evName !== undefined) {
             docsEvents.push(evName);
-            if (evName === "workspace/file-changed") {
+            if (evName === "xyz.plurnk.workspace.file-changed") {
                 docsFileChangedLine = line;
             }
         }
     }
     assert.deepEqual(docsEvents.toSorted(), expectedAllEvents);
-    assert.ok(docsFileChangedLine !== undefined, "expected workspace/file-changed row in docs/notifications.md");
+    assert.ok(docsFileChangedLine !== undefined, "expected xyz.plurnk.workspace.file-changed row in docs/notifications.md");
     assert.deepEqual(extractFileChangedEvents(docsFileChangedLine, "docs/notifications.md"), schemaFileEvents);
 
     // Verify unauthenticated loopback 403 omits WWW-Authenticate while OAuth-enabled 403 emits WWW-Authenticate: Bearer

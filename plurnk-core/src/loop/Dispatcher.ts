@@ -1217,7 +1217,7 @@ export default class Dispatcher {
         statement?: PlurnkStatement; fit?: ContextFit;
         client?: { readonly contextSessionId: number | null; readonly actor?: string; readonly capabilityScope?: readonly string[] | null };
     }): PlurnkSchemeContext {
-        const { workspaceId, sessionId, loopId, turnId, sequence, origin, statement, fit, client } = ids;
+        const { workspaceId, sessionId, loopId, turnId, sequence, origin, client } = ids;
         const context: PlurnkSchemeContext = {
             db: this.#db,
             workspaceId, sessionId, loopId, turnId,

@@ -1,6 +1,6 @@
 // Shared harness for the live + demo tiers — the ones that drive a REAL model.
 // Both tiers run the SAME prod loop production runs: boot the real Daemon,
-// create a workspace, fire loop.run, await loop/terminated. The ONLY things that
+// create a workspace, fire loop.run, await xyz.plurnk.loop.terminated. The ONLY things that
 // vary from the deterministic intg tier are the provider (a real one here, a
 // Mock there) and tasteful .env tunings. There is no engine reconstruction —
 // executors, the system prompt, and doc materialization all come from loop.run.
@@ -215,7 +215,7 @@ export const liveWorkspace = async (opts: {
 };
 
 // The live/demo profile declares server approval; this driver only submits input, awaits
-// loop/terminated, and return the outcome + the model's final reply. modelSessionId
+// xyz.plurnk.loop.terminated, and return the outcome + the model's final reply. modelSessionId
 // (the session the model's ops landed in, for session-filtered forensic queries) is
 // guaranteed by loop.run; absence is a hard failure, not a silent 0.
 export const liveLoop = async (
@@ -282,7 +282,7 @@ export const readBody = async (db: Db, pathname: string): Promise<string | undef
 
 // Forensic read-back: the latest rx the engine logged for an op in the model session
 // (what a READ actually sliced / a FIND actually matched). modelSessionId rides the
-// loop/terminated event (liveLoop returns it).
+// xyz.plurnk.loop.terminated event (liveLoop returns it).
 export const lastRx = async (db: Db, modelSessionId: number, op: string): Promise<string> => {
     const row = await db.test_get_log_rx_by_session_op.get<{ rx: string }>({ session_id: modelSessionId, op });
     return row?.rx ?? "";

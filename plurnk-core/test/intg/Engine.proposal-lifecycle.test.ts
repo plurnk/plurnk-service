@@ -554,7 +554,7 @@ test("{§proposal}: a WAIT over live work parks without a proposal", async () =>
         const parkRow = await db.test_get_log_entry_by_id.get<{ state: string; status_rx: number }>({ id: parkId });
         assert.equal(parkRow?.state, "resolved", "the wait SEND is a resolved row, not a proposed entry");
         assert.equal(parkRow?.status_rx, 202);
-        // ...and no loop/proposal was announced for it.
+        // ...and no xyz.plurnk.loop.proposal was announced for it.
         assert.ok(!proposed.includes(parkId), "no proposal announced for the broadcast wait");
 
         // Negative control: a genuine side-effecting EDIT[202] DOES propose — proving the
@@ -964,13 +964,13 @@ const harness = async (t: TestContext, env: Record<string, string>) => {
     const proposals: Proposal[] = [];
     const waiting: Array<(proposal: Proposal) => void> = [];
     daemon.subscribeToEvents((_workspaceId, method, params) => {
-        if (method === "loop/proposal") {
+        if (method === "xyz.plurnk.loop.proposal") {
             const proposal = params as Proposal;
             const waiter = waiting.shift();
             if (waiter === undefined) proposals.push(proposal); else waiter(proposal);
             return;
         }
-        if (method !== "notice/event") return;
+        if (method !== "xyz.plurnk.notice.event") return;
         const text = JSON.stringify(params);
         if (text.includes("member_added")) notices.push(text);
     });
@@ -1283,7 +1283,7 @@ test("{§membership-auto-add} READ x wait liveness matrix: unresolvable relative
     await writeFile(racedPath, "ephemeral\n");
     const proposalPromise = new Promise<{ logEntryId: number }>((resolve) => {
         const unsub = h.daemon.subscribeToEvents((_ws, method, params) => {
-            if (method === "loop/proposal") {
+            if (method === "xyz.plurnk.loop.proposal") {
                 unsub();
                 resolve(params as { logEntryId: number });
             }

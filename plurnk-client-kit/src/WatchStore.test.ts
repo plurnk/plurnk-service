@@ -58,7 +58,7 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
         0,
         null,
         null,
-        "notifications/snapshot",
+        "xyz.plurnk.notifications.snapshot",
         {
             reason: "initial",
             epoch: "a1b2c3d4e5f6",
@@ -96,13 +96,13 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
     assert.equal(state.epoch, "a1b2c3d4e5f6");
 
     const deltas = [
-        toDaemonNotification(1, null, "workspace/created", {
+        toDaemonNotification(1, null, "xyz.plurnk.workspace.created", {
             id: 2,
             name: "beta",
             projectRoot: null,
             projectLabel: null,
         }),
-        toDaemonNotification(2, 1, "session/created", {
+        toDaemonNotification(2, 1, "xyz.plurnk.session.created", {
             id: 11,
             workspaceId: 1,
             workspaceName: "alpha",
@@ -115,25 +115,25 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
             lifecycle: "idle",
             persona: "reviewer",
         }),
-        toDaemonNotification(3, 1, "loop/started", {
+        toDaemonNotification(3, 1, "xyz.plurnk.loop.started", {
             sessionId: 10,
             loopId: 3,
             loopSeq: 1,
             opening: "Audit notifications plane",
         }),
-        toDaemonNotification(4, 1, "loop/proposal", autoAcceptProposal),
-        toDaemonNotification(5, 1, "loop/proposal", proposal),
+        toDaemonNotification(4, 1, "xyz.plurnk.loop.proposal", autoAcceptProposal),
+        toDaemonNotification(5, 1, "xyz.plurnk.loop.proposal", proposal),
         // Duplicate delivery of the exact same review proposal must be idempotent (gates stays 1, not 2)
-        toDaemonNotification(5, 1, "loop/proposal", proposal),
-        toDaemonNotification(6, 1, "loop/interaction", interaction),
-        toDaemonNotification(7, 1, "session/titled", { id: 10, title: "Watch Overhaul" }),
-        toDaemonNotification(8, 1, "session/policy", {
+        toDaemonNotification(5, 1, "xyz.plurnk.loop.proposal", proposal),
+        toDaemonNotification(6, 1, "xyz.plurnk.loop.interaction", interaction),
+        toDaemonNotification(7, 1, "xyz.plurnk.session.titled", { id: 10, title: "Watch Overhaul" }),
+        toDaemonNotification(8, 1, "xyz.plurnk.session.policy", {
             sessionId: 11,
             model: null,
             childModel: null,
             persona: "architect",
         }),
-        toDaemonNotification(9, 1, "session/replied", {
+        toDaemonNotification(9, 1, "xyz.plurnk.session.replied", {
             sessionId: 10,
             workspaceName: "alpha",
             sessionName: "main",
@@ -152,8 +152,8 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
             repliedToActors: [{ id: "sub-1", handle: "alice", name: "Alice" }],
             repliedToMessageIds: ["msg-alice-1"],
         }),
-        toDaemonNotification(10, 1, "workspace/renamed", { id: 1, name: "alpha-renamed" }),
-        toDaemonNotification(11, 1, "loop/gate-settled", {
+        toDaemonNotification(10, 1, "xyz.plurnk.workspace.renamed", { id: 1, name: "alpha-renamed" }),
+        toDaemonNotification(11, 1, "xyz.plurnk.loop.gate-settled", {
             kind: "proposal",
             sessionId: 10,
             loopId: 3,
@@ -162,7 +162,7 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
             outcome: "approved",
         }),
         // Duplicate gate settlement is idempotent (gates stays 0, never negative)
-        toDaemonNotification(11, 1, "loop/gate-settled", {
+        toDaemonNotification(11, 1, "xyz.plurnk.loop.gate-settled", {
             kind: "proposal",
             sessionId: 10,
             loopId: 3,
@@ -170,7 +170,7 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
             decision: "accept",
             outcome: "approved",
         }),
-        toDaemonNotification(12, 1, "loop/parked", {
+        toDaemonNotification(12, 1, "xyz.plurnk.loop.parked", {
             sessionId: 10,
             loopId: 3,
             loopSeq: 1,
@@ -203,8 +203,8 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
         "Snapshot ⊕ Deltas round-trips losslessly through hydrateWatchState and projectWatchOverview",
     );
 
-    // loop/terminated clears any remaining open session gates and updates lifecycle
-    const terminated = toDaemonNotification(13, 1, "loop/terminated", {
+    // xyz.plurnk.loop.terminated clears any remaining open session gates and updates lifecycle
+    const terminated = toDaemonNotification(13, 1, "xyz.plurnk.loop.terminated", {
         sessionId: 11,
         loopId: 4,
         loopSeq: 1,
@@ -243,7 +243,7 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
     assert.equal(state.interactions.size, 0);
 
     // Subtree archive removes both parent and child sessions
-    const archived = toDaemonNotification(14, 1, "session/archived", {
+    const archived = toDaemonNotification(14, 1, "xyz.plurnk.session.archived", {
         id: 10,
         archivedAt: "2026-11-28T00:00:00.000Z",
         sessionIds: [10, 11],
@@ -252,7 +252,7 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
     assert.equal(state.sessions.size, 0);
 
     // ?since=now tail resync frame sets resyncRequired without wiping existing store
-    const entryChanged = toDaemonNotification(18, null, "workspace/entry-changed", {
+    const entryChanged = toDaemonNotification(18, null, "xyz.plurnk.workspace.entry-changed", {
         workspaceId: 1,
         target: "workspace:///media/photo.png",
         source: "client",
@@ -260,12 +260,12 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
         revision: "a".repeat(64),
     });
     Validator.assertDaemonNotification(entryChanged);
-    assert.equal(entryChanged.workspaceId, 1);
+    assert.equal(entryChanged.workspaceid, 1);
     const entryOutcome = reduceWatchNotification(state, entryChanged);
     assert.equal(entryOutcome.changed, false);
     assert.equal(entryOutcome.state.lastEventId, 18);
 
-    const scheduleChanged = toDaemonNotification(19, null, "schedule/changed", {
+    const scheduleChanged = toDaemonNotification(19, null, "xyz.plurnk.schedule.changed", {
         workspaceId: 1,
         alias: "daily-math",
         event: "status",
@@ -275,12 +275,12 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
         occurrence: "2026-12-21",
     });
     Validator.assertDaemonNotification(scheduleChanged);
-    assert.equal(scheduleChanged.workspaceId, 1);
+    assert.equal(scheduleChanged.workspaceid, 1);
     const scheduleOutcome = reduceWatchNotification(entryOutcome.state, scheduleChanged);
     assert.equal(scheduleOutcome.changed, false);
     assert.equal(scheduleOutcome.state.lastEventId, 19);
 
-    const resync = toDaemonControlEnvelope(20, null, null, "notifications/resync", {
+    const resync = toDaemonControlEnvelope(20, null, null, "xyz.plurnk.notifications.resync", {
         reason: "evicted",
         epoch: "a1b2c3d4e5f6",
         latestId: 20,
@@ -296,7 +296,7 @@ test("{§application-session-observation} {§notifications} WatchStore retains a
         10,
         1,
         null,
-        "notifications/snapshot",
+        "xyz.plurnk.notifications.snapshot",
         {
             reason: "initial",
             epoch: "e1",
@@ -355,8 +355,8 @@ test("{§application-session-observation} {§notifications} WatchStore retains a
     assert.deepEqual(heldInitial.sessions.map((s) => s.id), [3, 2, 4]);
     assert.equal(heldInitial.omitted, 1);
 
-    // Omitted session #1 wakes with a follow-up loop (`loop/started` carries `session` summary)
-    const wakeOmitted = toDaemonNotification(11, 1, "loop/started", {
+    // Omitted session #1 wakes with a follow-up loop (`xyz.plurnk.loop.started` carries `session` summary)
+    const wakeOmitted = toDaemonNotification(11, 1, "xyz.plurnk.loop.started", {
         sessionId: 1,
         loopId: 5,
         loopSeq: 2,
@@ -378,13 +378,13 @@ test("{§application-session-observation} {§notifications} WatchStore retains a
     });
     Validator.assertDaemonNotification(wakeOmitted);
     const wakeOutcome = reduceWatchNotification(state, wakeOmitted);
-    assert.equal(wakeOutcome.resyncRequired, false, "loop/started.session materializes omitted session without resync");
+    assert.equal(wakeOutcome.resyncRequired, false, "xyz.plurnk.loop.started.session materializes omitted session without resync");
     assert.equal(wakeOutcome.changed, true);
     state = wakeOutcome.state;
     assert.equal(state.omitted, 0, "materializing an omitted session decrements state.omitted");
 
     // Woken session #1 opens a review proposal — retained in both sessions and proposals!
-    const gateOnWoken = toDaemonNotification(12, 1, "loop/proposal", {
+    const gateOnWoken = toDaemonNotification(12, 1, "xyz.plurnk.loop.proposal", {
         logEntryId: 88,
         sessionId: 1,
         session: "oldest",
@@ -408,7 +408,7 @@ test("{§application-session-observation} {§notifications} WatchStore retains a
     // Woken session #1 settles gate, replies (`reply.id = 40`), and terminates (`completed`)
     state = reduceWatchNotification(
         state,
-        toDaemonNotification(13, 1, "loop/gate-settled", {
+        toDaemonNotification(13, 1, "xyz.plurnk.loop.gate-settled", {
             kind: "proposal",
             sessionId: 1,
             loopId: 5,
@@ -419,7 +419,7 @@ test("{§application-session-observation} {§notifications} WatchStore retains a
     ).state;
     state = reduceWatchNotification(
         state,
-        toDaemonNotification(14, 1, "session/replied", {
+        toDaemonNotification(14, 1, "xyz.plurnk.session.replied", {
             sessionId: 1,
             workspaceName: "alpha",
             sessionName: "s1",
@@ -432,7 +432,7 @@ test("{§application-session-observation} {§notifications} WatchStore retains a
     ).state;
     state = reduceWatchNotification(
         state,
-        toDaemonNotification(15, 1, "loop/terminated", {
+        toDaemonNotification(15, 1, "xyz.plurnk.loop.terminated", {
             sessionId: 1,
             loopId: 5,
             loopSeq: 2,
@@ -468,24 +468,24 @@ test("{§application-session-observation} {§notifications} WatchStore retains a
     assert.equal(
         reduceWatchNotification(
             fallbackState,
-            toDaemonNotification(16, 1, "loop/started", { sessionId: 999, loopId: 9, loopSeq: 1 }),
+            toDaemonNotification(16, 1, "xyz.plurnk.loop.started", { sessionId: 999, loopId: 9, loopSeq: 1 }),
         ).resyncRequired,
         true,
     );
     assert.equal(
         reduceWatchNotification(
             fallbackState,
-            toDaemonNotification(17, 1, "session/archived", { id: 2, archivedAt: null, sessionIds: [2] }),
+            toDaemonNotification(17, 1, "xyz.plurnk.session.archived", { id: 2, archivedAt: null, sessionIds: [2] }),
         ).resyncRequired,
         true,
     );
 });
 
-test("{§application-session-observation} reduceWatchNotification handles workspace/deleted and storage/changed", () => {
+test("{§application-session-observation} reduceWatchNotification handles xyz.plurnk.workspace.deleted and xyz.plurnk.storage.changed", () => {
     let state = createWatchState();
     state = reduceWatchNotification(
         state,
-        toDaemonNotification(1, null, "workspace/created", {
+        toDaemonNotification(1, null, "xyz.plurnk.workspace.created", {
             id: 1,
             name: "alpha",
             projectRoot: "/tmp/alpha",
@@ -494,7 +494,7 @@ test("{§application-session-observation} reduceWatchNotification handles worksp
     ).state;
     state = reduceWatchNotification(
         state,
-        toDaemonNotification(2, 1, "session/created", {
+        toDaemonNotification(2, 1, "xyz.plurnk.session.created", {
             id: 10,
             workspaceId: 1,
             workspaceName: "alpha",
@@ -509,7 +509,7 @@ test("{§application-session-observation} reduceWatchNotification handles worksp
     ).state;
     const storageUpdated = reduceWatchNotification(
         state,
-        toDaemonNotification(3, null, "storage/changed", {
+        toDaemonNotification(3, null, "xyz.plurnk.storage.changed", {
             state: "pressure",
             usedBytes: 900,
             quotaBytes: 1000,
@@ -523,7 +523,7 @@ test("{§application-session-observation} reduceWatchNotification handles worksp
 
     const deleted = reduceWatchNotification(
         storageUpdated.state,
-        toDaemonNotification(4, null, "workspace/deleted", {
+        toDaemonNotification(4, null, "xyz.plurnk.workspace.deleted", {
             id: 1,
             name: "alpha",
             deletedFiles: true,
@@ -569,7 +569,7 @@ test("{§application-session-observation} {§notifications} reduceWatchNotificat
     // 1. Standard room reply with attachments + hasData updates WatchSession.reply
     const roomUpdated = reduceWatchNotification(
         state,
-        toDaemonNotification(11, 1, "session/replied", {
+        toDaemonNotification(11, 1, "xyz.plurnk.session.replied", {
             sessionId: 1,
             workspaceName: "room",
             sessionName: "chat",
@@ -606,7 +606,7 @@ test("{§application-session-observation} {§notifications} reduceWatchNotificat
     // 2. Proactive model send to acp://<id> leaves public room reply unchanged
     const modelDirect = reduceWatchNotification(
         state,
-        toDaemonNotification(12, 1, "session/replied", {
+        toDaemonNotification(12, 1, "xyz.plurnk.session.replied", {
             sessionId: 1,
             workspaceName: "room",
             sessionName: "chat",
@@ -636,7 +636,7 @@ test("{§application-session-observation} {§notifications} reduceWatchNotificat
     // 3. Proactive _plurnk scheduled send on _plurnk runtime session does not trigger resyncRequired even with omitted > 0
     const runtimeDirect = reduceWatchNotification(
         state,
-        toDaemonNotification(13, 1, "session/replied", {
+        toDaemonNotification(13, 1, "xyz.plurnk.session.replied", {
             sessionId: 999,
             workspaceName: "room",
             sessionName: "_plurnk",

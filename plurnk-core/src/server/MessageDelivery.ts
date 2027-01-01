@@ -83,7 +83,7 @@ export default class MessageDelivery {
 
     // {§methods} — drive/steer a loop. The module supplies only workspace/session/prompt;
     // the provider and the law-file system prompt are core's and stay inside. Returns immediately — the
-    // loop runs async and its outcome arrives on the event source (loop/terminated). `cancelDrain` (public)
+    // loop runs async and its outcome arrives on the event source (xyz.plurnk.loop.terminated). `cancelDrain` (public)
     // is the cancel hook. Both funnel through the unified `inject`, which owns the drain lifecycle.
     async runLoop(args: { workspaceId: number; sessionId: number; loopId?: number; prompt: string; kind?: "message" | "event"; source?: string; messageAddress?: string; actor?: ExteriorActorProfile; attachments?: readonly MessageResource[]; envelope?: Readonly<Record<string, unknown>>; maxTurns?: number; openPaths?: string[]; selector?: string; childSelector?: string | null; proposalPolicy?: ProposalPolicy | null; reply?: boolean; wake?: boolean; outputSchema?: JsonSchema; traceContext?: TraceContextCarrier }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; turnSeq?: number }> {
         const workspaceId = ClientInput.assertId("runLoop", "workspaceId", args.workspaceId);

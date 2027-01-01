@@ -110,7 +110,7 @@ export interface PlurnkSchemeContext {
     // dialect answers from a complete index instead of refusing; absent in bare fixtures.
     readonly settleDerivations?: () => Promise<void>;
     // Push a transient Notice. The engine drains it into the next packet's
-    // Notices section and broadcasts it through `notice/event`.
+    // Notices section and broadcasts it through `xyz.plurnk.notice.event`.
     readonly pushNotice?: (notice: Notice) => void;
     // {§question-tool} — the asking session's face of the shared reserved tree. Absent in
     // bare fixtures, which register no interaction runtime to hide.

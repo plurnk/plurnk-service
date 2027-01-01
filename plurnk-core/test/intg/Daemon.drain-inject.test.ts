@@ -41,7 +41,7 @@ test("{§loop-completion} loop.run: enqueues + drains + returns first loop's res
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "drain-basic" });
-            // loop.run returns the accept (100 + action); the outcome rides loop/terminated.
+            // loop.run returns the accept (100 + action); the outcome rides xyz.plurnk.loop.terminated.
             const result = await runLoopToTerminal(ws, 2, { prompt: "say hello" });
             assert.equal(result.accepted, 100, "loop.run accepts immediately");
             assert.equal(result.action, "enqueued_new_loop");
@@ -149,7 +149,7 @@ test("{§executor-subprocess} loop.cancel terminates a backgrounded exec; the st
         try {
             const created = await rpcCall(ws, 1, "workspace.create", { name: "drain-cancel" });
             const workspaceId = (created.result as { id: number }).id;
-            const concluded = subscribeNotifications(ws, "stream/concluded");
+            const concluded = subscribeNotifications(ws, "xyz.plurnk.stream.concluded");
             const loopPromise = rpcCall(ws, 2, "loop.run", { prompt: "start slow job" });
             // Wait for the backgrounded exec's subscription to ACTUALLY open before
             // cancelling — a fixed sleep races the spawn (the resource directory + materialized
@@ -219,7 +219,7 @@ test("{§actor-boundary} loop.run: post-cancel, a fresh loop.run starts a new dr
         try {
             const created = await rpcCall(ws, 1, "workspace.create", { name: "drain-restart" });
             const workspaceId = (created.result as { id: number }).id;
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
 
             const firstPromise = rpcCall(ws, 2, "loop.run", {
                 prompt: "first",
@@ -237,7 +237,7 @@ test("{§actor-boundary} loop.run: post-cancel, a fresh loop.run starts a new dr
             const firstResp = await firstPromise;
             assert.equal((firstResp.result as { status: number }).status, 100,
                 "loop.run accepted (100); the cancelled loop's terminal arrives via events");
-            // Wait for the cancelled first loop to actually terminate (499 via loop/terminated)
+            // Wait for the cancelled first loop to actually terminate (499 via xyz.plurnk.loop.terminated)
             // so the session is genuinely idle before the second loop.run.
             const firstLoop = (firstResp.result as { loopId: number }).loopId;
             await waitFor(() => terminated() as Array<{ loopId: number }>,
@@ -271,8 +271,8 @@ test("{§methods-workspace-create}: an active-loop prompt carries its paths into
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "drain-inject-active" });
-            const proposals = subscribeNotifications(ws, "loop/proposal");
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const proposals = subscribeNotifications(ws, "xyz.plurnk.loop.proposal");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
 
             const firstPromise = rpcCall(ws, 2, "loop.run", { prompt: "kick off" });
             // Loop 1 is provably paused at the proposal → status=102.
@@ -357,7 +357,7 @@ test("{§methods-workspace-create}: a parked-loop prompt carries its paths into 
         try {
             const created = await rpcCall(ws, 1, "workspace.create", { name: "openpaths-parked" });
             const { sessionId } = await daemon.createSession({ workspaceId: (created.result as { id: number }).id, name: "parked" });
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             const started = await rpcCall(ws, 2, "loop.run", {
                 sessionId,
                 prompt: "start and park",
@@ -433,7 +433,7 @@ test("{§message-arrival}: an injection crossing the park transition is not stra
         try {
             const created = await rpcCall(ws, 1, "workspace.create", { name: "inject-at-park-boundary" });
             const { sessionId } = await daemon.createSession({ workspaceId: (created.result as { id: number }).id, name: "parked" });
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             const started = await rpcCall(ws, 2, "loop.run", {
                 sessionId,
                 prompt: "start and park",
@@ -493,8 +493,8 @@ test("{§message-arrival}: every orphaned message is recovered in order", async 
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "reconcile-orphan" });
-            const proposals = subscribeNotifications(ws, "loop/proposal");
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const proposals = subscribeNotifications(ws, "xyz.plurnk.loop.proposal");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
 
             const firstPromise = rpcCall(ws, 2, "loop.run", {
                 prompt: "kick off",
@@ -637,7 +637,7 @@ test("{§message-arrival} a cancelled session is not revived by its straggler st
         try {
             const created = await rpcCall(ws, 1, "workspace.create", { name: "no-resurrection" });
             const workspaceId = (created.result as { id: number }).id;
-            const concluded = subscribeNotifications(ws, "stream/concluded");
+            const concluded = subscribeNotifications(ws, "xyz.plurnk.stream.concluded");
 
             const loopPromise = rpcCall(ws, 2, "loop.run", { prompt: "spawn then leave" });
             await waitForDb(
@@ -705,7 +705,7 @@ for (const silent of [false, true]) {
             const ws = await connect(addr);
             try {
                 await rpcCall(ws, 1, "workspace.create", { name: "defer-to-prompts" });
-                const terminated = subscribeNotifications(ws, "loop/terminated");
+                const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
                 const firstPromise = rpcCall(ws, 2, "loop.run", { prompt: "kick off" });
                 // Turn 1's provider call is held open; two prompts arrive meanwhile.
                 await mock.entered;
@@ -1209,9 +1209,9 @@ for (const { gate, op, holder, emission, endings } of CASES) {
                     });
                 }
                 const offEvents = daemon.subscribeToEvents((_workspaceId: number | null, method: string, params: unknown) => {
-                    if (method === (gate === "proposal" ? "loop/proposal" : "loop/interaction")) order.push("held");
-                    if (method === "stream/concluded" && gate === "interaction") order.push("settled");
-                    if (method === "loop/terminated") order.push(`terminated ${(params as { loopId: number }).loopId}`);
+                    if (method === (gate === "proposal" ? "xyz.plurnk.loop.proposal" : "xyz.plurnk.loop.interaction")) order.push("held");
+                    if (method === "xyz.plurnk.stream.concluded" && gate === "interaction") order.push("settled");
+                    if (method === "xyz.plurnk.loop.terminated") order.push(`terminated ${(params as { loopId: number }).loopId}`);
                 });
                 const offRuntime = daemon.subscribeToRuntimeStream((_workspaceId: number, method: string, params: unknown) => {
                     const entry = (params as { entry?: { op?: string; statusRx?: number } }).entry;

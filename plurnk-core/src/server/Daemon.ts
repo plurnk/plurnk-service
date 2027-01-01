@@ -358,7 +358,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             hostPaths,
             ...(dbPath === undefined ? {} : { dbPath }),
             retention: () => this.#retention,
-            notifyChanged: (payload) => this.#notifications.broadcast("all", "storage/changed", payload),
+            notifyChanged: (payload) => this.#notifications.broadcast("all", "xyz.plurnk.storage.changed", payload),
         });
         this.#lifecycle = new LoopLifecycle(db);
         this.#schemes = schemes ?? new SchemeRegistry();
@@ -403,7 +403,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             this.#modules.register(new ShareEndpoint(), "@plurnk/plurnk-service");
         }
         this.#notifications.subscribeToEvents((_workspaceId, event) => {
-            if (event === "service/hibernating") return;
+            if (event === "xyz.plurnk.service.hibernating") return;
             this.noteActivity();
         });
         this.#notifications.subscribeToRuntimeStream(() => {
@@ -509,7 +509,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             preparationChanged: (workspaceId, preparation) =>
                 this.#notifications.emitRuntimeStream(workspaceId, "workspace/preparation", { workspaceId, preparation }),
             functionalityChanged: (workspaceId, sessionId, family) => {
-                this.#notifications.broadcast(workspaceId === null ? "all" : { workspaceId }, "functionality/changed", { workspaceId, sessionId, family });
+                this.#notifications.broadcast(workspaceId === null ? "all" : { workspaceId }, "xyz.plurnk.functionality.changed", { workspaceId, sessionId, family });
                 if (family === "members" && workspaceId !== null) {
                     void this.#workspaceFileRooms.reconcileWorkspaceMembership(workspaceId);
                 }
@@ -625,11 +625,11 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 this.#notifications.emitRuntimeStream(workspaceId, "loop/packet", payload);
             },
             fileChangedNotify: (payload) => {
-                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
+                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "xyz.plurnk.workspace.file-changed", payload);
                 this.#workspaceFileRooms.onFileChanged(payload);
             },
             entryChangedNotify: (payload) => {
-                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/entry-changed", payload);
+                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "xyz.plurnk.workspace.entry-changed", payload);
             },
         });
         this.#workspaceFiles = new WorkspaceFiles({
@@ -639,7 +639,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             storageAccounting: this.#storageAccounting,
             warmWorkspaceDerivations: (workspaceId, signal) => this.#engine.warmWorkspaceDerivations(workspaceId, signal),
             notifyFileChanged: (payload) => {
-                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
+                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "xyz.plurnk.workspace.file-changed", payload);
                 this.#workspaceFileRooms.onFileChanged(payload);
             },
         });
@@ -647,7 +647,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             workspaceFiles: this.#workspaceFiles,
             noteActivity: () => this.noteActivity(),
             notifyFileChanged: (payload) => {
-                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
+                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "xyz.plurnk.workspace.file-changed", payload);
             },
         });
         this.#drains = new DrainSupervisor({
@@ -676,9 +676,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             readLoopActors: (workspaceId, sessionId, loopId) =>
                 this.readSessionCausalActors({ workspaceId, sessionId, loopId }),
             emit: (workspaceId, method, params) => {
-                if (method === "notice/event") {
-                    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- method narrowed to "notice/event"
-                    this.notifyNotice(workspaceId, params as DaemonNotificationPayloadMap["notice/event"]);
+                if (method === "xyz.plurnk.notice.event") {
+                    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- method narrowed to "xyz.plurnk.notice.event"
+                    this.notifyNotice(workspaceId, params as DaemonNotificationPayloadMap["xyz.plurnk.notice.event"]);
                     return;
                 }
                 this.#notifications.broadcast({ workspaceId }, method, params);
@@ -686,15 +686,15 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         });
         this.#engine.onProposalPending((event) => {
             const { workspaceId, ...proposal } = event;
-            this.#notifications.broadcast({ workspaceId }, "loop/proposal", proposal);
+            this.#notifications.broadcast({ workspaceId }, "xyz.plurnk.loop.proposal", proposal);
         });
         this.#engine.onClientInteractionPending((event) => {
             const { workspaceId, ...interaction } = event;
-            this.#notifications.broadcast({ workspaceId }, "loop/interaction", interaction);
+            this.#notifications.broadcast({ workspaceId }, "xyz.plurnk.loop.interaction", interaction);
         });
         this.#engine.onGateSettled((event) => {
             const { workspaceId, ...settled } = event;
-            this.#notifications.broadcast({ workspaceId }, "loop/gate-settled", settled);
+            this.#notifications.broadcast({ workspaceId }, "xyz.plurnk.loop.gate-settled", settled);
         });
         this.#sessionModels = new SessionModels({
             db: this.#db,
@@ -850,7 +850,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 }
                 this.#notifications.broadcast(
                     event.workspaceId === null ? "all" : { workspaceId: event.workspaceId },
-                    "config/changed",
+                    "xyz.plurnk.config.changed",
                     event,
                 );
             },
@@ -884,7 +884,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             storageAccounting: this.#storageAccounting,
             notifyStreamEvent: (workspaceId, event) => this.notifyStreamEvent(workspaceId, event),
             notifyEntryChanged: (payload) =>
-                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/entry-changed", payload),
+                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "xyz.plurnk.workspace.entry-changed", payload),
             residency: this.#residency,
             workspaceGate: this.#workspaceGate,
             assertModelSession: (workspaceId, sessionId) =>
@@ -937,7 +937,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         if (options.force) {
             await this.#modules.reload();
             if (options.broadcastReload !== false) {
-                this.#notifications.broadcast("all", "config/changed", {
+                this.#notifications.broadcast("all", "xyz.plurnk.config.changed", {
                     workspaceId: null,
                     scope: "service",
                     key: "*",
@@ -2157,7 +2157,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     }
 
     announceHibernating(payload: { readonly idleSince: string; readonly nextWakeAt: string | null }): void {
-        this.#notifications.broadcast("all", "service/hibernating", payload);
+        this.#notifications.broadcast("all", "xyz.plurnk.service.hibernating", payload);
     }
 
     // {§service-quiescence} — daemon-wide idle readiness snapshot across loops, spawns,

@@ -138,7 +138,7 @@ const withWorkspaceDaemon = async (
         });
         const fileEvents: WorkspaceFileChangedNotification[] = [];
         const unsubscribe = daemon.subscribeToEvents((_ws, event, payload) => {
-            if (event === "workspace/file-changed") {
+            if (event === "xyz.plurnk.workspace.file-changed") {
                 fileEvents.push(payload as WorkspaceFileChangedNotification);
             }
         });
@@ -559,7 +559,7 @@ test("{§workspace-files} {§storage-quota} delete and shrinking writes stay adm
     });
 });
 
-test("{§workspace-files} workspace/file-changed fires for client, model (edit/kill/storage), and external sources", async (t) => {
+test("{§workspace-files} xyz.plurnk.workspace.file-changed fires for client, model (edit/kill/storage), and external sources", async (t) => {
     serverProposals(t, "accept");
     const provider = new Mock({
         contextWindow: 100_000,

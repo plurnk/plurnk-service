@@ -144,7 +144,7 @@ export const emitCommittedLogEntry = async (
                   .filter((id): id is string => id !== null)
             : [];
     const originMessageId = entry.originMessageId ?? null;
-    notifications.broadcast({ workspaceId }, "session/replied", {
+    notifications.broadcast({ workspaceId }, "xyz.plurnk.session.replied", {
         workspaceId,
         sessionId: entry.sessionId,
         workspaceName: row.workspaceName,
@@ -694,7 +694,7 @@ export const announceSessionPolicy = async (
     const visibility = hasVisibilityOverride ? override.visibility : session?.visibility;
     const hasScopeOverride = override !== undefined && Object.hasOwn(override, "capabilityScope");
     const capabilityScope = hasScopeOverride ? override.capabilityScope : session?.capabilityScope;
-    notifications.broadcast({ workspaceId }, "session/policy", {
+    notifications.broadcast({ workspaceId }, "xyz.plurnk.session.policy", {
         sessionId,
         model,
         childModel,

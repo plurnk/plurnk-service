@@ -192,7 +192,7 @@ test("{§module-workspace-residency}: a busy workspace refuses skill binding cha
     await action("add", { alias: "alpha", source });
     const proposal = Promise.withResolvers<number>();
     const unsubscribe = daemon.subscribeToEvents((_workspaceId, method, params) => {
-        if (method === "loop/proposal") proposal.resolve((params as { logEntryId: number }).logEntryId);
+        if (method === "xyz.plurnk.loop.proposal") proposal.resolve((params as { logEntryId: number }).logEntryId);
     });
     t.after(unsubscribe);
     const { loopId } = await daemon.runLoop({ workspaceId: workspace.workspaceId, sessionId: model, prompt: "Run the command." });
@@ -975,7 +975,7 @@ test("{§mcp-declarative-skills} {§skills-sources} {§functionality-inspection}
 
     const terminatedLoops: number[] = [];
     const off = daemon.subscribeToEvents((_wsId, method, params) => {
-        if (method === "loop/terminated") {
+        if (method === "xyz.plurnk.loop.terminated") {
             terminatedLoops.push((params as { loopSeq: number }).loopSeq);
         }
     });

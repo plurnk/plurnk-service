@@ -341,8 +341,8 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 });
             }
             emitEvent(workspaceId, "log/entry", { entry: row });
-            emitEvent(workspaceId, "session/replied", { workspaceId, sessionId, loopId, op: "done" });
-            emitEvent(workspaceId, "loop/terminated", { sessionId, loopId, loopSeq, result: { status: 200 } });
+            emitEvent(workspaceId, "xyz.plurnk.session.replied", { workspaceId, sessionId, loopId, op: "done" });
+            emitEvent(workspaceId, "xyz.plurnk.loop.terminated", { sessionId, loopId, loopSeq, result: { status: 200 } });
             return replyId;
         },
         completeFail({ workspaceId, sessionId, loopId, keyPath, text }) {
@@ -391,8 +391,8 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 });
             }
             emitEvent(workspaceId, "log/entry", { entry: row });
-            emitEvent(workspaceId, "session/replied", { workspaceId, sessionId, loopId, op: "fail" });
-            emitEvent(workspaceId, "loop/terminated", { sessionId, loopId, loopSeq, result: { status: 499 } });
+            emitEvent(workspaceId, "xyz.plurnk.session.replied", { workspaceId, sessionId, loopId, op: "fail" });
+            emitEvent(workspaceId, "xyz.plurnk.loop.terminated", { sessionId, loopId, loopSeq, result: { status: 499 } });
             return replyId;
         },
         completeSendAndPark({ workspaceId, sessionId, loopId, keyPath, text, attachments = [] }) {
@@ -444,7 +444,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 });
             }
             emitEvent(workspaceId, "log/entry", { entry: row });
-            emitEvent(workspaceId, "loop/parked", { sessionId, loopId, loopSeq, status: 202 });
+            emitEvent(workspaceId, "xyz.plurnk.loop.parked", { sessionId, loopId, loopSeq, status: 202 });
             return replyId;
         },
         parkIdleWithWait({ workspaceId, sessionId, loopId, aside }) {
@@ -482,7 +482,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 });
             }
             emitEvent(workspaceId, "log/entry", { entry: row });
-            emitEvent(workspaceId, "loop/parked", { sessionId, loopId, loopSeq, status: 202 });
+            emitEvent(workspaceId, "xyz.plurnk.loop.parked", { sessionId, loopId, loopSeq, status: 202 });
             return waitId;
         },
         failLoop({ workspaceId, sessionId, loopId, status, detail }) {
@@ -500,7 +500,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                     terminatedAt: new Date().toISOString(),
                     terminalResult: { status, detail },
                 });
-                emitEvent(workspaceId, "loop/terminated", {
+                emitEvent(workspaceId, "xyz.plurnk.loop.terminated", {
                     sessionId,
                     loopId,
                     loopSeq: loop.sequence,
@@ -894,7 +894,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                         terminatedAt: new Date().toISOString(),
                         terminalResult: { status: 499, detail: "Cancelled." },
                     });
-                    emitEvent(req.workspaceId, "loop/terminated", {
+                    emitEvent(req.workspaceId, "xyz.plurnk.loop.terminated", {
                         sessionId: req.sessionId,
                         loopId: id,
                         loopSeq: loop.sequence,
@@ -2171,8 +2171,8 @@ test("{§mcp-http-server} resources/read throws JSON-RPC protocol errors on miss
     const wsASessionB = await connectListener("/mcp/ws-a/session-b");
     const wsBSessionA = await connectListener("/mcp/ws-b/session-a");
 
-    h.emitEvent(2, "loop/terminated", { sessionId: 5, loopId: 77, result: { status: 200 } });
-    h.emitEvent(1, "loop/terminated", { sessionId: 3, loopId: 88, result: { status: 200 } });
+    h.emitEvent(2, "xyz.plurnk.loop.terminated", { sessionId: 5, loopId: 77, result: { status: 200 } });
+    h.emitEvent(1, "xyz.plurnk.loop.terminated", { sessionId: 3, loopId: 88, result: { status: 200 } });
     await waitForCondition(() => wsBSessionA.length === 1 && wsASessionB.length === 1, "isolated loop notifications");
     assert.deepEqual(wsASessionA, []);
 
@@ -2405,7 +2405,7 @@ test("{§mcp-http-server} /mcp[/<workspace>] exposes SEP-2640 io.modelcontextpro
             "SKILL.md": "---\nname: audit\ndescription: Security audit workflow.\n---\n# Audit\n",
         },
     });
-    h.emitEvent(1, "functionality/changed", { workspaceId: 1, family: "skills" });
+    h.emitEvent(1, "xyz.plurnk.functionality.changed", { workspaceId: 1, family: "skills" });
 
     await listChanged.promise;
     const updatedAlphaListing = await alpha.skills.list();

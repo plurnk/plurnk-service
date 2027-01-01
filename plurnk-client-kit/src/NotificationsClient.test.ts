@@ -40,18 +40,18 @@ test("{§notifications} buildNotificationsUrl normalizes origins, /acp URLs, ws:
         buildNotificationsUrl("wss://portal.example.com/tenant/acp/", {
             workspace: "my/ws",
             session: "main",
-            events: ["session/replied", "service/hibernating"],
+            events: ["xyz.plurnk.session.replied", "xyz.plurnk.service.hibernating"],
             sinceNow: true,
             passive: true,
         }),
-        "https://portal.example.com/tenant/notifications/my%2Fws/main?event=session%2Freplied%2Cservice%2Fhibernating&since=now&passive=1",
+        "https://portal.example.com/tenant/notifications/my%2Fws/main?event=xyz.plurnk.session.replied%2Cxyz.plurnk.service.hibernating&since=now&passive=1",
     );
 });
 
 test("{§notifications} parseSseByteStream handles BOM, comments, multi-line data, retry, and split CRLF/CR/LF chunk boundaries", async () => {
     const stream = makeStream([
         "\uFEFF: heartbeat\r",
-        "\nid: boot:1\r\nevent: workspace/created\rdata: {\"a\":1}\r",
+        "\nid: boot:1\r\nevent: xyz.plurnk.workspace.created\rdata: {\"a\":1}\r",
         "data: {\"b\":2}\nretry: 250\n\n: keepalive\n\n",
         "event: tail\ndata: single\r",
         "\n\n",
@@ -63,7 +63,7 @@ test("{§notifications} parseSseByteStream handles BOM, comments, multi-line dat
     assert.deepEqual(frames, [
         {
             id: "boot:1",
-            event: "workspace/created",
+            event: "xyz.plurnk.workspace.created",
             data: "{\"a\":1}\n{\"b\":2}",
             retry: 250,
         },
@@ -75,13 +75,13 @@ test("{§notifications} parseSseByteStream handles BOM, comments, multi-line dat
     ]);
 });
 
-test("{§application-session-observation} {§notifications} {§service-quiescence} NotificationsClient hydrates WatchState, refreshes on 401, replays Last-Event-ID, and pauses on ?passive=1 service/hibernating until wake()", async () => {
+test("{§application-session-observation} {§notifications} {§service-quiescence} NotificationsClient hydrates WatchState, refreshes on 401, replays Last-Event-ID, and pauses on ?passive=1 xyz.plurnk.service.hibernating until wake()", async () => {
     const requests: Array<{ url: string; headers: Record<string, string> }> = [];
     const states: NotificationsConnectionState[] = [];
     let currentToken = "expired-token";
     let callCount = 0;
 
-    const snapshotEnv = toDaemonControlEnvelope(1, null, null, "notifications/snapshot", {
+    const snapshotEnv = toDaemonControlEnvelope(1, null, null, "xyz.plurnk.notifications.snapshot", {
         reason: "initial",
         epoch: "ep1",
         latestId: 1,
@@ -94,7 +94,7 @@ test("{§application-session-observation} {§notifications} {§service-quiescenc
     const createdSessionEnv = toDaemonNotification(
         2,
         1,
-        "session/created",
+        "xyz.plurnk.session.created",
         {
             id: 10,
             workspaceId: 1,
@@ -112,7 +112,7 @@ test("{§application-session-observation} {§notifications} {§service-quiescenc
     const hibernatingEnv = toDaemonNotification(
         3,
         null,
-        "service/hibernating",
+        "xyz.plurnk.service.hibernating",
         {
             idleSince: "2026-12-03T20:00:00.000Z",
             nextWakeAt: "2026-12-03T21:00:00.000Z",
@@ -136,8 +136,8 @@ test("{§application-session-observation} {§notifications} {§service-quiescenc
             return new Response(
                 makeStream([
                     ": heartbeat\n\n",
-                    `id: ep1:1\nevent: notifications/snapshot\ndata: ${JSON.stringify(snapshotEnv)}\n\n`,
-                    `id: ep1:2\nevent: session/created\ndata: ${JSON.stringify(createdSessionEnv)}\n\n`,
+                    `id: ep1:1\nevent: xyz.plurnk.notifications.snapshot\ndata: ${JSON.stringify(snapshotEnv)}\n\n`,
+                    `id: ep1:2\nevent: xyz.plurnk.session.created\ndata: ${JSON.stringify(createdSessionEnv)}\n\n`,
                 ]),
                 { status: 200, headers: { "content-type": "text/event-stream" } },
             );
@@ -145,7 +145,7 @@ test("{§application-session-observation} {§notifications} {§service-quiescenc
         if (callCount === 3) {
             return new Response(
                 makeStream([
-                    `id: ep1:3\nevent: service/hibernating\ndata: ${JSON.stringify(hibernatingEnv)}\n\n`,
+                    `id: ep1:3\nevent: xyz.plurnk.service.hibernating\ndata: ${JSON.stringify(hibernatingEnv)}\n\n`,
                 ]),
                 { status: 200, headers: { "content-type": "text/event-stream" } },
             );
@@ -218,19 +218,19 @@ test("{§notifications} {§client-session-status} buildNotificationsUrl and Noti
     assert.equal(
         buildNotificationsUrl("ws://127.0.0.1:1066/acp", {
             cwd: "/srv/funishments/gookie",
-            events: ["schedule/changed"],
+            events: ["xyz.plurnk.schedule.changed"],
             sinceNow: true,
             passive: true,
         }),
-        "http://127.0.0.1:1066/notifications?cwd=%2Fsrv%2Ffunishments%2Fgookie&event=schedule%2Fchanged&since=now&passive=1",
+        "http://127.0.0.1:1066/notifications?cwd=%2Fsrv%2Ffunishments%2Fgookie&event=xyz.plurnk.schedule.changed&since=now&passive=1",
     );
     assert.equal(
         buildNotificationsUrl("https://agent.example.com/acp", {
             workspace: "gookie",
             cwd: "/srv/funishments/gookie",
-            events: ["schedule/changed"],
+            events: ["xyz.plurnk.schedule.changed"],
         }),
-        "https://agent.example.com/notifications/gookie?event=schedule%2Fchanged",
+        "https://agent.example.com/notifications/gookie?event=xyz.plurnk.schedule.changed",
     );
     const client = new NotificationsClient({
         url: "https://agent.example.com/acp",
@@ -244,7 +244,7 @@ test("{§notifications} {§client-session-status} buildNotificationsUrl and Noti
     client.close();
 });
 
-test("{§notifications} {§service-quiescence} NotificationsClient with filtered events pauses on service/hibernating without leaking service/hibernating into onNotification (#1818)", async () => {
+test("{§notifications} {§service-quiescence} NotificationsClient with filtered events pauses on xyz.plurnk.service.hibernating without leaking xyz.plurnk.service.hibernating into onNotification (#1818)", async () => {
     let fetchCalls = 0;
     const deliveredEvents: string[] = [];
     const hibernatingPayloads: unknown[] = [];
@@ -252,7 +252,7 @@ test("{§notifications} {§service-quiescence} NotificationsClient with filtered
     const schedEnv = toDaemonNotification(
         7,
         2,
-        "schedule/changed",
+        "xyz.plurnk.schedule.changed",
         {
             workspaceId: 2,
             alias: "daily-piano",
@@ -264,7 +264,7 @@ test("{§notifications} {§service-quiescence} NotificationsClient with filtered
     const hibEnv = toDaemonNotification(
         8,
         null,
-        "service/hibernating",
+        "xyz.plurnk.service.hibernating",
         {
             idleSince: "2026-12-27T20:00:00.000Z",
             nextWakeAt: null,
@@ -275,7 +275,7 @@ test("{§notifications} {§service-quiescence} NotificationsClient with filtered
     const client = new NotificationsClient({
         url: "http://127.0.0.1:1066/acp",
         cwd: "/srv/funishments/gookie",
-        events: ["schedule/changed"],
+        events: ["xyz.plurnk.schedule.changed"],
         sinceNow: true,
         passive: true,
         reconnectBaseMs: 10,
@@ -285,14 +285,14 @@ test("{§notifications} {§service-quiescence} NotificationsClient with filtered
             return new Response(
                 makeStream([
                     ": heartbeat\n\n",
-                    `id: ep9:7\nevent: schedule/changed\ndata: ${JSON.stringify(schedEnv)}\n\n`,
-                    `id: ep9:8\nevent: service/hibernating\ndata: ${JSON.stringify(hibEnv)}\n\n`,
+                    `id: ep9:7\nevent: xyz.plurnk.schedule.changed\ndata: ${JSON.stringify(schedEnv)}\n\n`,
+                    `id: ep9:8\nevent: xyz.plurnk.service.hibernating\ndata: ${JSON.stringify(hibEnv)}\n\n`,
                 ]),
                 { status: 200, headers: { "content-type": "text/event-stream" } },
             );
         },
         onNotification: (n) => {
-            deliveredEvents.push(n.event);
+            deliveredEvents.push(n.type);
         },
         onHibernating: (payload) => {
             hibernatingPayloads.push(payload);
@@ -306,12 +306,12 @@ test("{§notifications} {§service-quiescence} NotificationsClient with filtered
         }
         assert.equal(client.state, "hibernated");
         assert.equal(client.lastEventId, "ep9:8");
-        assert.deepEqual(deliveredEvents, ["schedule/changed"]);
+        assert.deepEqual(deliveredEvents, ["xyz.plurnk.schedule.changed"]);
         assert.deepEqual(hibernatingPayloads, [{ idleSince: "2026-12-27T20:00:00.000Z", nextWakeAt: null }]);
         assert.deepEqual(client.hibernating, { idleSince: "2026-12-27T20:00:00.000Z", nextWakeAt: null });
 
         await delay(50);
-        assert.equal(fetchCalls, 1, "filtered ?passive=1 watcher must pause on service/hibernating without reconnecting");
+        assert.equal(fetchCalls, 1, "filtered ?passive=1 watcher must pause on xyz.plurnk.service.hibernating without reconnecting");
     } finally {
         client.close();
     }

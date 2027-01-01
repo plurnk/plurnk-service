@@ -510,7 +510,7 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
     // 6. /notifications SSE filters to granted workspaces and carries ephemeral `actor: "collab"` without leaking `sub`.
     const fileEvents: WorkspaceFileChangedNotification[] = [];
     const unsub = ctx.daemon.subscribeToEvents((_ws, event, payload) => {
-        if (event === "workspace/file-changed") {
+        if (event === "xyz.plurnk.workspace.file-changed") {
             fileEvents.push(payload as WorkspaceFileChangedNotification);
         }
     });
@@ -537,7 +537,7 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
             sseText += decoder.decode(value, { stream: true });
         }
     };
-    await readUntil("event: notifications/snapshot");
+    await readUntil("event: xyz.plurnk.notifications.snapshot");
     assert.doesNotMatch(sseText, /ws3|secret|headless|outside/u);
     assert.match(sseText, /"sessions":\[\]/u);
 
@@ -776,7 +776,7 @@ test("{§credential-authority} {§http-admission} {§acp-http-authorization} una
     const reader = sseRes.body!.getReader();
     const decoder = new TextDecoder();
     let sseText = "";
-    while (!sseText.includes("event: notifications/snapshot")) {
+    while (!sseText.includes("event: xyz.plurnk.notifications.snapshot")) {
         const { done, value } = await reader.read();
         if (done) break;
         sseText += decoder.decode(value, { stream: true });

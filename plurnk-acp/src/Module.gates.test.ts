@@ -94,7 +94,7 @@ describe("{§acp-proposal-resolve} plurnk-acp gates & topology", { concurrency: 
                         subject: { type: "command", command: "rm -rf build", cwd: "/workspace/alpha" },
                     };
                     h.port.proposals.push(proposal);
-                    h.port.emitEvent(1, "loop/proposal", proposal);
+                    h.port.emitEvent(1, "xyz.plurnk.loop.proposal", proposal);
 
                     const interaction: ClientInteractionProjection = {
                         interactionId: 601,
@@ -114,7 +114,7 @@ describe("{§acp-proposal-resolve} plurnk-acp gates & topology", { concurrency: 
                         },
                     };
                     h.port.interactions.push(interaction);
-                    h.port.emitEvent(1, "loop/interaction", interaction);
+                    h.port.emitEvent(1, "xyz.plurnk.loop.interaction", interaction);
 
                     await waitFor(
                         () =>
@@ -263,8 +263,8 @@ describe("{§acp-proposal-resolve} plurnk-acp gates & topology", { concurrency: 
                         mimetypeRx: "text/markdown",
                     }),
                 });
-                h.port.emitEvent(1, "loop/proposal", siblingProposal);
-                h.port.emitEvent(1, "loop/terminated", makeTerminatedEvent({ sessionId: 3, loopId: 3 }));
+                h.port.emitEvent(1, "xyz.plurnk.loop.proposal", siblingProposal);
+                h.port.emitEvent(1, "xyz.plurnk.loop.terminated", makeTerminatedEvent({ sessionId: 3, loopId: 3 }));
 
                 // Bodiless done on descendant session 2 ("helper") emits subagent_update but NOT session_message("done")
                 h.port.emitEvent(1, "log/entry", {
@@ -301,7 +301,7 @@ describe("{§acp-proposal-resolve} plurnk-acp gates & topology", { concurrency: 
                 assert.equal(
                     permissionRequests.length,
                     0,
-                    "sibling session proposals never dispatch to 1#session1 on resume or live loop/proposal",
+                    "sibling session proposals never dispatch to 1#session1 on resume or live xyz.plurnk.loop.proposal",
                 );
 
                 // Descendant proposal on session 2 ("helper") DOES dispatch to "1#session1",
@@ -322,7 +322,7 @@ describe("{§acp-proposal-resolve} plurnk-acp gates & topology", { concurrency: 
                     subject: { type: "command", command: "echo child", cwd: "/workspace/alpha" },
                 };
                 h.port.proposals.push(childProposal);
-                h.port.emitEvent(1, "loop/proposal", childProposal);
+                h.port.emitEvent(1, "xyz.plurnk.loop.proposal", childProposal);
 
                 await waitFor(() => permissionRequests.length === 1);
                 // Simulate proposal already settled in Core before client response arrives
@@ -518,7 +518,7 @@ describe("{§acp-proposal-resolve} plurnk-acp gates & topology", { concurrency: 
                 });
                 await waitFor(() => completedElicitations.includes("mcp-oauth:1:github"));
 
-                // 3. Descendant log/entry followed immediately by loop/terminated preserves FIFO subagent_update order
+                // 3. Descendant log/entry followed immediately by xyz.plurnk.loop.terminated preserves FIFO subagent_update order
                 updates.length = 0;
                 h.port.emitEvent(1, "log/entry", {
                     entry: makeLogEntry({
@@ -534,7 +534,7 @@ describe("{§acp-proposal-resolve} plurnk-acp gates & topology", { concurrency: 
                         rx: { status: 200, completion: 200, content: "Done working" },
                     }),
                 });
-                h.port.emitEvent(1, "loop/terminated", {
+                h.port.emitEvent(1, "xyz.plurnk.loop.terminated", {
                     sessionId: 2,
                     loopId: 2,
                     turnIds: [1],
@@ -655,7 +655,7 @@ describe("{§acp-proposal-resolve} plurnk-acp gates & topology", { concurrency: 
                     subject: { type: "command", command: "echo one", cwd: "/workspace/alpha" },
                 };
                 h.port.proposals.push(p901);
-                h.port.emitEvent(1, "loop/proposal", p901);
+                h.port.emitEvent(1, "xyz.plurnk.loop.proposal", p901);
                 await waitFor(() => sessionScopedRequests.length === 1);
                 assert.deepEqual(
                     sessionScopedRequests[0]?.options.map((o) => o.optionId),
@@ -672,7 +672,7 @@ describe("{§acp-proposal-resolve} plurnk-acp gates & topology", { concurrency: 
                 bobSelectedOption = "allow_once";
                 const p902: ProposalProjection = { ...p901, logEntryId: 902, coordinate: "1/1/10" };
                 h.port.proposals.push(p902);
-                h.port.emitEvent(1, "loop/proposal", p902);
+                h.port.emitEvent(1, "xyz.plurnk.loop.proposal", p902);
                 await waitFor(() => h.port.resolvedProposals.length === 1);
                 assert.equal(h.port.resolvedProposals[0]?.resolution.decision, "accept");
                 assert.equal(h.port.resolvedProposals[0]?.resolution.scope, "once");
@@ -709,7 +709,7 @@ describe("{§acp-proposal-resolve} plurnk-acp gates & topology", { concurrency: 
                     subject: { type: "command", command: "echo admin", cwd: "/workspace/alpha" },
                 };
                 h.port.proposals.push(p903);
-                h.port.emitEvent(1, "loop/proposal", p903);
+                h.port.emitEvent(1, "xyz.plurnk.loop.proposal", p903);
                 await waitFor(() => h.port.resolvedProposals.length === 2);
                 assert.deepEqual(
                     adminScopedRequests[0]?.options.map((o) => o.optionId),

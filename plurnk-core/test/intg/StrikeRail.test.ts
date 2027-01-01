@@ -1235,7 +1235,7 @@ const withEnv = async (overrides: Record<string, string>, run: () => Promise<voi
 const untilTerminated = async (events: Terminated[], seen: number): Promise<Terminated> => {
     const start = Date.now();
     while (events.length <= seen) {
-        if (Date.now() - start > 60_000) throw new Error("no loop/terminated within 60s");
+        if (Date.now() - start > 60_000) throw new Error("no xyz.plurnk.loop.terminated within 60s");
         await new Promise((resolve) => setTimeout(resolve, 10));
     }
     return events[seen];
@@ -1251,7 +1251,7 @@ test("{§engine-rails} two dropped provider calls are absorbed inside the turn; 
         const daemon = new Daemon({ db, provider });
         await daemon.start();
         const terminated: Terminated[] = [];
-        daemon.subscribeToEvents((_w, method, params) => { if (method === "loop/terminated") terminated.push(params as Terminated); });
+        daemon.subscribeToEvents((_w, method, params) => { if (method === "xyz.plurnk.loop.terminated") terminated.push(params as Terminated); });
         try {
             const started = await daemon.runLoop({ workspaceId, sessionId, prompt: "hello" });
             const done = await untilTerminated(terminated, 0);
@@ -1318,7 +1318,7 @@ test("{§engine-rails} a whole-call deadline recovers through the real provider 
         const daemon = new Daemon({ db, provider });
         await daemon.start();
         const terminated: Terminated[] = [];
-        daemon.subscribeToEvents((_w, method, params) => { if (method === "loop/terminated") terminated.push(params as Terminated); });
+        daemon.subscribeToEvents((_w, method, params) => { if (method === "xyz.plurnk.loop.terminated") terminated.push(params as Terminated); });
         try {
             const started = await daemon.runLoop({ workspaceId, sessionId, prompt: "Inspect the workspace and conclude." });
             const done = await untilTerminated(terminated, 0);
@@ -1353,7 +1353,7 @@ test("{§engine-rails} the panel's ceiling bounds the doubling delay", async (ap
         const daemon = new Daemon({ db, provider });
         await daemon.start();
         const terminated: Terminated[] = [];
-        daemon.subscribeToEvents((_w, method, params) => { if (method === "loop/terminated") terminated.push(params as Terminated); });
+        daemon.subscribeToEvents((_w, method, params) => { if (method === "xyz.plurnk.loop.terminated") terminated.push(params as Terminated); });
         try {
             await daemon.runLoop({ workspaceId, sessionId, prompt: "hello" });
             const done = await untilTerminated(terminated, 0);
@@ -1379,7 +1379,7 @@ test("{§engine-rails} a spent recovery budget parks the loop as 202; the next p
         const daemon = new Daemon({ db, provider });
         await daemon.start();
         const terminated: Terminated[] = [];
-        daemon.subscribeToEvents((_w, method, params) => { if (method === "loop/terminated") terminated.push(params as Terminated); });
+        daemon.subscribeToEvents((_w, method, params) => { if (method === "xyz.plurnk.loop.terminated") terminated.push(params as Terminated); });
         try {
             const started = await daemon.runLoop({ workspaceId, sessionId, prompt: "hello" });
             // A parked loop is not terminated: it is the [202] wait, observed on the loop itself.

@@ -3,7 +3,7 @@ import type { NoticeNotify } from "../schemes/ChannelWrite.ts";
 import type { Db } from "../sql/Db.ts";
 
 // {§operation-results} — the transient notice channel. Progress and diagnostic events broadcast live via
-// `notice/event`; packet-eligible loop notices persist in `loop_notices` until a completed emission call
+// `xyz.plurnk.notice.event`; packet-eligible loop notices persist in `loop_notices` until a completed emission call
 // acknowledges them so restarts across parked loops never drop pending feedback.
 export default class NoticeChannel {
     #buffer = new Map<number, Notice[]>();

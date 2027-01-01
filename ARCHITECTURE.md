@@ -6,7 +6,7 @@ algebra). Three principals — `model` (stochastic reasoning), `client` (humans 
 applications), and `_plurnk` (deterministic schedules, sentinels, and derivations) — share one
 workspace address space, statement AST, consent gate, and causal journal, whether or not a filesystem
 `project_root` or an active model route is configured. At its exterior boundaries, Plurnk speaks
-standard ACPv2, MCPv2, Agent Skills, OAuth 2.1, OpenTelemetry, and SSE (`/notifications`). Package
+standard ACPv2, MCPv2, Agent Skills, OAuth 2.1, OpenTelemetry, and CloudEvents 1.0 over SSE (`/notifications`). Package
 specifications own behavior; design history lives in Git and Forge issues.
 
 ## Specification-first constitution

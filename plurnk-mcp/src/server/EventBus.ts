@@ -41,21 +41,21 @@ export interface PublishScope {
 }
 
 export const MCP_SERVER_SUBSCRIBED_EVENTS = Object.freeze([
-    "workspace/deleted",
-    "functionality/changed",
-    "session/created",
-    "session/archived",
-    "session/deleted",
-    "session/titled",
-    "session/policy",
-    "session/replied",
-    "loop/started",
-    "loop/parked",
-    "loop/proposal",
-    "loop/interaction",
-    "loop/gate-settled",
-    "loop/terminated",
-    "notice/event",
+    "xyz.plurnk.workspace.deleted",
+    "xyz.plurnk.functionality.changed",
+    "xyz.plurnk.session.created",
+    "xyz.plurnk.session.archived",
+    "xyz.plurnk.session.deleted",
+    "xyz.plurnk.session.titled",
+    "xyz.plurnk.session.policy",
+    "xyz.plurnk.session.replied",
+    "xyz.plurnk.loop.started",
+    "xyz.plurnk.loop.parked",
+    "xyz.plurnk.loop.proposal",
+    "xyz.plurnk.loop.interaction",
+    "xyz.plurnk.loop.gate-settled",
+    "xyz.plurnk.loop.terminated",
+    "xyz.plurnk.notice.event",
 ] as const);
 
 export const logCoordinateOf = (row: Readonly<Record<string, unknown>> | undefined): string | null => {

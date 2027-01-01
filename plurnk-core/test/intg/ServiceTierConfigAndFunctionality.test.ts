@@ -839,13 +839,13 @@ describe("service-tier-config-and-functionality", () => {
             assert.equal(addMcp.status, 201);
             assert.equal(addMcp.definition?.origin, "service");
 
-            // Provider readiness reacts live to service.config.{set,unset} and emits config/changed.
+            // Provider readiness reacts live to service.config.{set,unset} and emits xyz.plurnk.config.changed.
             const configEvents: Array<{ workspaceId: number | null; scope: string; key: string }> = [];
             const offConfig = daemon.subscribeToEvents(
                 (_wsId, _event, payload) => {
                     configEvents.push(payload as { workspaceId: number | null; scope: string; key: string });
                 },
-                { events: ["config/changed"] },
+                { events: ["xyz.plurnk.config.changed"] },
             );
             t.after(offConfig);
             const beforeProviders = await daemon.listModelProviders();
@@ -1102,7 +1102,7 @@ describe("service-tier-config-and-functionality", () => {
                 const sessionId = await namedModelSession(daemon, ws.workspaceId, "alpha");
                 const policyEvents: number[] = [];
                 const unsubscribe = daemon.subscribeToEvents((wsId, method, params) => {
-                    if (wsId === ws.workspaceId && method === "session/policy" && typeof (params as { sessionId?: unknown }).sessionId === "number") {
+                    if (wsId === ws.workspaceId && method === "xyz.plurnk.session.policy" && typeof (params as { sessionId?: unknown }).sessionId === "number") {
                         policyEvents.push((params as { sessionId: number }).sessionId);
                     }
                 });
@@ -1148,7 +1148,7 @@ describe("service-tier-config-and-functionality", () => {
                 ) as ConfigListResult;
                 assert.deepEqual(sessQueryFiltered.entries.map((e) => e.key), ["PLURNK_SERVICE_PROPOSALS"]);
 
-                // 3. Override all 4 session-ring keys and verify origin="session", shadows, and session/policy events.
+                // 3. Override all 4 session-ring keys and verify origin="session", shadows, and xyz.plurnk.session.policy events.
                 const setProposals = await daemon.invokeModuleAction(
                     "session.config.set",
                     { key: "PLURNK_SERVICE_PROPOSALS", value: "accept" },
@@ -1187,7 +1187,7 @@ describe("service-tier-config-and-functionality", () => {
                 assert.equal(setEffort.entry?.shadows?.origin, "host");
                 assert.equal(setEffort.entry?.shadows?.value, "off");
 
-                assert.ok(policyEvents.length >= 4, "session.config.set announces session/policy");
+                assert.ok(policyEvents.length >= 4, "session.config.set announces xyz.plurnk.session.policy");
 
                 const overridden = await daemon.invokeModuleAction(
                     "session.config.list",
@@ -1577,7 +1577,7 @@ describe("service-tier-config-and-functionality", () => {
         assert.equal(checkValid.stdout.includes(secretV1), false);
         assert.equal(checkValid.stderr.includes(secretV1), false);
 
-        // 2. Standalone Daemon: StartedModule.reload() runs before Watch `config/changed` broadcast, and SIGHUP/reload rotates key file live.
+        // 2. Standalone Daemon: StartedModule.reload() runs before Watch `xyz.plurnk.config.changed` broadcast, and SIGHUP/reload rotates key file live.
         await withRestoredEnv(
             {
                 PLURNK_MODEL_localbox: "localbox/local-test-model",
@@ -1617,8 +1617,8 @@ describe("service-tier-config-and-functionality", () => {
                 await daemon.start();
                 const watchedEvents: Array<{ event: string; data: unknown }> = [];
                 const unsub = daemon.subscribeToEvents((_workspaceId, event, data) => {
-                    if (event === "config/changed") {
-                        eventsOrder.push("watch:config/changed");
+                    if (event === "xyz.plurnk.config.changed") {
+                        eventsOrder.push("watch:xyz.plurnk.config.changed");
                         watchedEvents.push({ event, data });
                     }
                 });
@@ -1651,10 +1651,10 @@ describe("service-tier-config-and-functionality", () => {
                     await writeFile(keyFilePath, `${secretV2}\r\n`, { mode: 0o600 });
                     await daemon.reloadEnvironmentNow({ force: true });
 
-                    assert.deepEqual(eventsOrder, ["module:reload", "watch:config/changed"]);
+                    assert.deepEqual(eventsOrder, ["module:reload", "watch:xyz.plurnk.config.changed"]);
                     assert.deepEqual(watchedEvents, [
                         {
-                            event: "config/changed",
+                            event: "xyz.plurnk.config.changed",
                             data: { workspaceId: null, scope: "service", key: "*" },
                         },
                     ]);
@@ -1796,7 +1796,7 @@ describe("service-tier-config-and-functionality", () => {
                     let resolveSettled: (() => void) | null = null;
                     const allSettled = new Promise<void>((res) => { resolveSettled = res; });
                     const unsub = daemon.subscribeToEvents((wsId, event, data) => {
-                        if (wsId === ws.workspaceId && event === "loop/terminated" && typeof (data as { sessionId?: number }).sessionId === "number") {
+                        if (wsId === ws.workspaceId && event === "xyz.plurnk.loop.terminated" && typeof (data as { sessionId?: number }).sessionId === "number") {
                             terminated.add((data as { sessionId: number }).sessionId);
                             if (terminated.size >= 3) resolveSettled?.();
                         }
@@ -2062,7 +2062,7 @@ describe("service-tier-config-and-functionality", () => {
                 let resolveLoop: (() => void) | null = null;
                 const loopDone = new Promise<void>((res) => { resolveLoop = res; });
                 const unsub = daemon.subscribeToEvents((wsId, event, data) => {
-                    if (wsId === ws.workspaceId && event === "loop/terminated" && (data as { sessionId?: number }).sessionId === sessionId) {
+                    if (wsId === ws.workspaceId && event === "xyz.plurnk.loop.terminated" && (data as { sessionId?: number }).sessionId === sessionId) {
                         resolveLoop?.();
                     }
                 });

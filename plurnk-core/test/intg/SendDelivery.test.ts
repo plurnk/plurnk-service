@@ -427,7 +427,7 @@ test("{§message-completion}: a delivered reply names the open messages it answe
             const waitDone = new Promise<void>((resolve) => {
                 const unsub = daemon.subscribeToEvents((_wsId, method, params) => {
                     if (
-                        method === "loop/terminated" &&
+                        method === "xyz.plurnk.loop.terminated" &&
                         (params as { sessionId?: number } | undefined)?.sessionId === waitSession.sessionId
                     ) {
                         unsub();
@@ -964,7 +964,7 @@ describe("self-session-send-reno-and-watch-reply", () => {
 
                 const repliedEvents: Array<{ sessionId: number; loopSeq: number; excerpt: string }> = [];
                 const unsub = daemon.subscribeToEvents((_wsId, method, params) => {
-                    if (method === "session/replied") {
+                    if (method === "xyz.plurnk.session.replied") {
                         const p = params as { sessionId: number; loopSeq: number; reply: { excerpt: string } };
                         repliedEvents.push({ sessionId: p.sessionId, loopSeq: p.loopSeq, excerpt: p.reply.excerpt });
                     }
@@ -1069,7 +1069,7 @@ describe("self-session-send-reno-and-watch-reply", () => {
         });
     });
 
-    test("{§message-completion} {§application-session-observation} {§notifications}: silent DONE and lateral peer completions suppress Watch session/replied while delegated child conclusions emit and WatchStore stays homomorphic (#1614)", async (approvalContext) => {
+    test("{§message-completion} {§application-session-observation} {§notifications}: silent DONE and lateral peer completions suppress Watch xyz.plurnk.session.replied while delegated child conclusions emit and WatchStore stays homomorphic (#1614)", async (approvalContext) => {
         serverProposals(approvalContext, "accept");
         const mock = new Mock({
             contextWindow: 32_768,
@@ -1125,7 +1125,7 @@ describe("self-session-send-reno-and-watch-reply", () => {
                         assert.equal(reduced.resyncRequired, false);
                         watch = reduced.state;
                     }
-                    if (method === "session/replied") {
+                    if (method === "xyz.plurnk.session.replied") {
                         const p = params as { sessionId: number; reply: { excerpt: string } };
                         repliedNotifications.push({ sessionId: p.sessionId, excerpt: p.reply.excerpt });
                     }
@@ -1160,7 +1160,7 @@ describe("self-session-send-reno-and-watch-reply", () => {
                         { sessionId: chat.sessionId, excerpt: "Initial exterior answer." },
                     ]);
 
-                    // Step 2: Silent done({ text: "" }) on chat -> zero new session/replied, preserves "Initial exterior answer."
+                    // Step 2: Silent done({ text: "" }) on chat -> zero new xyz.plurnk.session.replied, preserves "Initial exterior answer."
                     assert.equal(
                         (await runLoopToTerminal(ws, 3, {
                             workspaceId,
@@ -1176,7 +1176,7 @@ describe("self-session-send-reno-and-watch-reply", () => {
                         "Initial exterior answer.",
                         "silent done preserves prior exterior reply in overview",
                     );
-                    assert.equal(repliedNotifications.length, 1, "silent done emits zero session/replied");
+                    assert.equal(repliedNotifications.length, 1, "silent done emits zero xyz.plurnk.session.replied");
 
                     // Step 3-5: Lateral peer -> chat -> peer
                     assert.equal(
@@ -1204,10 +1204,10 @@ describe("self-session-send-reno-and-watch-reply", () => {
                             { sessionId: chat.sessionId, excerpt: "Initial exterior answer." },
                             { sessionId: peer.sessionId, excerpt: "Peer report." },
                         ],
-                        "lateral reply on chat stayed off Watch session/replied while peer's exterior conclusion emitted",
+                        "lateral reply on chat stayed off Watch xyz.plurnk.session.replied while peer's exterior conclusion emitted",
                     );
 
-                    // Step 6-8: Parent-delegated work child -> worker's conclusion DOES emit session/replied and populate worker.reply
+                    // Step 6-8: Parent-delegated work child -> worker's conclusion DOES emit xyz.plurnk.session.replied and populate worker.reply
                     assert.equal(
                         (await runLoopToTerminal(ws, 5, {
                             workspaceId,
@@ -1419,7 +1419,7 @@ describe("passive-and-cast-message-delivery", () => {
                     // 4. Parked (202) session: passive message publishes immediately without waking the parked loop
                     const parkedPromise = new Promise<void>((resolve) => {
                         const off = daemon.subscribeToEvents((_w, method, params) => {
-                            if (method === "loop/parked" && (params as { sessionId?: number }).sessionId === room.sessionId) {
+                            if (method === "xyz.plurnk.loop.parked" && (params as { sessionId?: number }).sessionId === room.sessionId) {
                                 off();
                                 resolve();
                             }
@@ -1427,7 +1427,7 @@ describe("passive-and-cast-message-delivery", () => {
                     });
                     const parkedTerminated = new Promise<{ status: number }>((resolve) => {
                         const off = daemon.subscribeToEvents((_w, method, params) => {
-                            if (method === "loop/terminated" && (params as { sessionId?: number }).sessionId === room.sessionId) {
+                            if (method === "xyz.plurnk.loop.terminated" && (params as { sessionId?: number }).sessionId === room.sessionId) {
                                 off();
                                 resolve((params as { result: { status: number } }).result);
                             }
@@ -1469,7 +1469,7 @@ describe("passive-and-cast-message-delivery", () => {
                     // Passive message flushes in trailing maintenance turn with zero extra LLM call, and loop still settles 499!
                     const runningTerminated = new Promise<{ status: number }>((resolve) => {
                         const off = daemon.subscribeToEvents((_w, method, params) => {
-                            if (method === "loop/terminated" && (params as { sessionId?: number }).sessionId === room.sessionId) {
+                            if (method === "xyz.plurnk.loop.terminated" && (params as { sessionId?: number }).sessionId === room.sessionId) {
                                 off();
                                 resolve((params as { result: { status: number } }).result);
                             }
@@ -1509,7 +1509,7 @@ describe("passive-and-cast-message-delivery", () => {
                     // sender dispatches cast + done in 1 turn (zero sender hold!) while room wakes with zero Open Messages and concludes 200 after note!
                     const roomCastDone = new Promise<{ status: number }>((resolve) => {
                         const off = daemon.subscribeToEvents((_w, method, params) => {
-                            if (method === "loop/terminated" && (params as { sessionId?: number }).sessionId === room.sessionId) {
+                            if (method === "xyz.plurnk.loop.terminated" && (params as { sessionId?: number }).sessionId === room.sessionId) {
                                 off();
                                 resolve((params as { result: { status: number } }).result);
                             }

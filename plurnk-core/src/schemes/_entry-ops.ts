@@ -3,7 +3,6 @@ import EntryReadable from "./_entry-readable.ts";
 import type { LineMarker, RangeExtent, ReadStatement, TextRegion } from "@plurnk/plurnk-contracts";
 import { entryCoordinateOf, missDetail, missExtensions, renderAddress } from "../sql/plurnk-uri.ts";
 import type { PlurnkSchemeContext, SchemeManifest } from "./scheme-types.ts";
-import type { ByteSource } from "@plurnk/plurnk-schemes";
 import EntryManifest from "./_entry-manifest.ts";
 import { EDIT_NOOP_DETAIL, EditCollision, LineAnchors, MimetypeBinary, ReadProjector, editReceipt } from "../content/index.ts";
 import type { AnchoredReadResult } from "../content/read-projector.ts";
@@ -11,7 +10,7 @@ import type { EditBatchReceipt, LineAnchorPrecondition } from "../content/index.
 import Results, { type SchemeResultBase } from "../sql/results.ts";
 import { isSqliteTooBig } from "./file-materialization.ts";
 import ChannelSegments from "./ChannelSegments.ts";
-import { PathMimetype, Slicer, TEXT_PRIMITIVE_MIMETYPE, type MatchEvidence, type ResolvedEditStatement, type ScopeNormalization, type StoredEntryData } from "@plurnk/plurnk-schemes";
+import { PathMimetype, Slicer, TEXT_PRIMITIVE_MIMETYPE, type ByteSource, type MatchEvidence, type ResolvedEditStatement, type ScopeNormalization, type StoredEntryData } from "@plurnk/plurnk-schemes";
 import { contentHash } from "../sql/content-hash.ts";
 import DbProjectionCaps from "./caps/DbProjectionCaps.ts";
 import NativeContent from "./NativeContent.ts";

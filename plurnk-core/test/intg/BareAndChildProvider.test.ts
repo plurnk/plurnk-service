@@ -727,7 +727,7 @@ test("{§session-model-selection}: an oversized FORK fails as an ordinary child 
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: `fork-capacity-${crypto.randomUUID()}` });
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             const result = await runLoopToTerminal(ws, 2, {
                 prompt: `fork work to a much smaller child\n${"history ".repeat(400)}`,
                 selector: parentSpec.alias,

@@ -295,11 +295,11 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
         this.#functionality.scheduler.start(seam);
         if (seam.subscribeToEvents !== undefined) {
             this.#unsubscribe = seam.subscribeToEvents((workspaceId, method, params) => {
-                if (method === "workspace/created" && isRecord(params) && typeof params.id === "number") {
+                if (method === "xyz.plurnk.workspace.created" && isRecord(params) && typeof params.id === "number") {
                     void this.#syncWorkspace(params.id);
                     return;
                 }
-                if (method === "workspace/archived" && workspaceId !== null && isRecord(params)) {
+                if (method === "xyz.plurnk.workspace.archived" && workspaceId !== null && isRecord(params)) {
                     if (typeof params.archivedAt === "string") {
                         void this.#functionality.scheduler.sync(workspaceId, new Map(), { preserveLedger: true });
                     } else if (params.archivedAt === null) {
@@ -307,13 +307,13 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                     }
                     return;
                 }
-                if (method === "functionality/changed" && isRecord(params)) {
+                if (method === "xyz.plurnk.functionality.changed" && isRecord(params)) {
                     if (params.family === "mcp") {
                         this.#functionality.scheduler.rearmMcpWatches(workspaceId);
                     }
                     return;
                 }
-                if (method === "workspace/file-changed" && workspaceId !== null && isRecord(params)) {
+                if (method === "xyz.plurnk.workspace.file-changed" && workspaceId !== null && isRecord(params)) {
                     const paths: string[] = [];
                     if (Array.isArray(params.paths)) {
                         for (const p of params.paths) if (typeof p === "string" && p.length > 0) paths.push(p);
@@ -325,7 +325,7 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                     this.#functionality.scheduler.onWorkspaceFileChanged(workspaceId, paths, changeEvent);
                     return;
                 }
-                if (method === "workspace/entry-changed" && workspaceId !== null && isRecord(params)) {
+                if (method === "xyz.plurnk.workspace.entry-changed" && workspaceId !== null && isRecord(params)) {
                     if (typeof params.target === "string" && params.target.length > 0) {
                         const changeEvent = typeof params.event === "string" ? params.event : "write";
                         this.#functionality.scheduler.onWorkspaceEntryChanged(
@@ -336,7 +336,7 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                     }
                     return;
                 }
-                if (method === "schedule/changed" && workspaceId !== null && isRecord(params)) {
+                if (method === "xyz.plurnk.schedule.changed" && workspaceId !== null && isRecord(params)) {
                     if (
                         typeof params.alias === "string"
                         && typeof params.event === "string"
@@ -351,7 +351,7 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                     }
                     return;
                 }
-                if (method === "stream/concluded" && workspaceId !== null && isRecord(params)) {
+                if (method === "xyz.plurnk.stream.concluded" && workspaceId !== null && isRecord(params)) {
                     const sessionId = typeof params.sessionId === "number" ? params.sessionId : null;
                     const target = typeof params.target === "string" ? params.target : null;
                     if (sessionId !== null && target !== null) {
@@ -360,7 +360,7 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                     }
                     return;
                 }
-                if (method === "loop/terminated" && workspaceId !== null && isRecord(params)) {
+                if (method === "xyz.plurnk.loop.terminated" && workspaceId !== null && isRecord(params)) {
                     const loopId = typeof params.loopId === "number" ? params.loopId : null;
                     const parsedProblem = isRecord(params.result) ? Problems.fromError({ problem: params.result.problem }) : null;
                     const result = isRecord(params.result) && typeof params.result.status === "number"
@@ -375,14 +375,14 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                 }
             }, {
                 events: [
-                    "workspace/created",
-                    "workspace/archived",
-                    "functionality/changed",
-                    "workspace/file-changed",
-                    "workspace/entry-changed",
-                    "schedule/changed",
-                    "loop/terminated",
-                    "stream/concluded",
+                    "xyz.plurnk.workspace.created",
+                    "xyz.plurnk.workspace.archived",
+                    "xyz.plurnk.functionality.changed",
+                    "xyz.plurnk.workspace.file-changed",
+                    "xyz.plurnk.workspace.entry-changed",
+                    "xyz.plurnk.schedule.changed",
+                    "xyz.plurnk.loop.terminated",
+                    "xyz.plurnk.stream.concluded",
                 ],
             });
         }

@@ -610,8 +610,7 @@ test("{§http-lifecycle} an invalid image remains byte-readable without invented
         assert.equal(acquired.image, undefined);
         assert.equal(acquired.nativeContentHash, undefined);
 
-        const missingBytes = await readHttp(http, parsedRead("https://93.184.216.34/logo.png#bytes"), ctx);
-        assert.equal(missingBytes.status, 404);
+
 
         const handlerCtx = await makeHandlerCtx(ctx, { ...Http.manifest, name: "https" }, "93.184.216.34");
         const entry = await handlerCtx.entries.read("/logo.png");

@@ -46,23 +46,23 @@ export type WorkspaceFileAccessDecision =
     | { readonly ok: false; readonly reason: "not-found" | "insufficient-scope"; readonly requiredScope?: string };
 
 const WORKSPACE_LIFECYCLE_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
-    "workspace/created",
-    "workspace/renamed",
-    "workspace/archived",
-    "workspace/deleted",
+    "xyz.plurnk.workspace.created",
+    "xyz.plurnk.workspace.renamed",
+    "xyz.plurnk.workspace.archived",
+    "xyz.plurnk.workspace.deleted",
 ]);
 
 const FILE_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
-    "workspace/file-changed",
+    "xyz.plurnk.workspace.file-changed",
 ]);
 
 const ENTRY_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
-    "workspace/entry-changed",
+    "xyz.plurnk.workspace.entry-changed",
 ]);
 
 const SCHEDULE_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
-    "schedule/changed",
-    "functionality/changed",
+    "xyz.plurnk.schedule.changed",
+    "xyz.plurnk.functionality.changed",
 ]);
 
 const FAIL_CLOSED_CAPABILITIES: PrincipalCapabilities = {
@@ -267,45 +267,45 @@ export const filterWorkspacesForPrincipal = async <T extends WorkspaceAuthorizat
 
 export const isPrincipalNotificationVisible = (
     capabilities: PrincipalCapabilities,
-    notification: Pick<DaemonNotification, "event" | "workspaceId">,
+    notification: Pick<DaemonNotification, "type" | "workspaceid">,
     grantedWorkspaceIds: ReadonlySet<number>,
     grantedWorkspaceNames?: ReadonlyMap<number, string>,
 ): boolean => {
     if (isPrincipalFullAuthority(capabilities)) {
         return true;
     }
-    if (notification.workspaceId === null) {
+    if (notification.workspaceid === undefined) {
         return false;
     }
-    if (!grantedWorkspaceIds.has(notification.workspaceId)) {
+    if (!grantedWorkspaceIds.has(notification.workspaceid)) {
         return false;
     }
     const target = {
-        id: notification.workspaceId,
-        ...(grantedWorkspaceNames?.get(notification.workspaceId) !== undefined
-            ? { name: grantedWorkspaceNames.get(notification.workspaceId) }
+        id: notification.workspaceid,
+        ...(grantedWorkspaceNames?.get(notification.workspaceid) !== undefined
+            ? { name: grantedWorkspaceNames.get(notification.workspaceid) }
             : {}),
     };
     if (hasWorkspaceParticipantAccess(capabilities, target)) {
         return true;
     }
-    if (WORKSPACE_LIFECYCLE_NOTIFICATION_EVENTS.has(notification.event)) {
+    if (WORKSPACE_LIFECYCLE_NOTIFICATION_EVENTS.has(notification.type)) {
         return true;
     }
     if (
-        FILE_NOTIFICATION_EVENTS.has(notification.event) &&
+        FILE_NOTIFICATION_EVENTS.has(notification.type) &&
         effectiveWorkspaceFileAccess(capabilities, target) !== "none"
     ) {
         return true;
     }
     if (
-        ENTRY_NOTIFICATION_EVENTS.has(notification.event) &&
+        ENTRY_NOTIFICATION_EVENTS.has(notification.type) &&
         effectiveWorkspaceEntryAccess(capabilities, target) !== "none"
     ) {
         return true;
     }
     if (
-        SCHEDULE_NOTIFICATION_EVENTS.has(notification.event) &&
+        SCHEDULE_NOTIFICATION_EVENTS.has(notification.type) &&
         effectiveWorkspaceScheduleAccess(capabilities, target) !== "none"
     ) {
         return true;

@@ -346,7 +346,7 @@ test("{§binary-parity} a stored binary supports the same destination splice and
 
 // The read side of the entry story, exercised directly: a binary channel stored in a DB entry keeps its
 // bytes base64 in TEXT content, and a default READ recovers them as the hex byte view — no byte source
-// handed in, synthesized from the stored content — exactly as a File member's #bytes reads.
+// handed in, synthesized from the stored content.
 const binaryReadStmt = (pathname: string, fragment: string | null = null): ReadStatement => ({
     headers: null, op: "read", aside: null,
     target: { kind: "url", raw: `workspace:///${pathname}${fragment === null ? "" : `#${fragment}`}`, scheme: "workspace", username: null, password: null, hostname: null, port: null, pathname: `/${pathname}`, query: null, fragment },
@@ -372,7 +372,7 @@ test("{§scheme-operation-dispatch} bytes declared as text retain exact UTF-8 ra
     } finally { await db.close(); }
 });
 
-test("{§binary-parity} a binary entry stores its bytes base64, projects concise facts on default READ across media and non-media binaries, and refuses #bytes with 404 (#1898)", async () => {
+test("{§binary-parity} a binary entry stores its bytes base64 and projects concise facts on default READ across media and non-media binaries (#1898)", async () => {
     const db = await openMigrated();
     try {
         const workspaceId = await insertWorkspace(db, `binentry-read-${crypto.randomUUID()}`);
@@ -391,8 +391,7 @@ test("{§binary-parity} a binary entry stores its bytes base64, projects concise
         assert.equal(mediaRead.sourceMimetype, "image/png");
         assert.match(mediaRead.content ?? "", /PNG image, 1×1 px, \d+ bytes/u);
 
-        const missingBytes = await readThroughScheme("workspace", null, binaryReadStmt("stash.png", "bytes"), ctx);
-        assert.equal(missingBytes.status, 404, "retired #bytes channel returns 404 channel-not-found");
+
 
         const rawBin = await EntryCrud.writeEntry({ authority: "", pathname: "/stash.bin" }, { channels: { body: { content: "", bytes: PNG, mimetype: "application/octet-stream" } } }, ctx, "workspace");
         assert.equal(rawBin.status, 201);

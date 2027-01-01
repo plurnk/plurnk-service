@@ -1187,51 +1187,67 @@ test("{§notifications} {§application-session-observation} {§provider-request-
         assert.notEqual(Validator.schemaByRef(ref), null, ref);
     }
     const validFunctionality = {
-        id: 1,
-        event: "functionality/changed",
-        timestamp: 1700000000000,
-        workspaceId: 4,
-        sessionId: null,
+        specversion: "1.0" as const,
+        id: "cafebabe1234:1",
+        source: "plurnk:///workspaces/4",
+        type: "xyz.plurnk.functionality.changed" as const,
+        time: "2023-11-14T22:13:20.000Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 4,
         data: { workspaceId: 4, sessionId: null, family: "schedule" },
     };
     const validGateSettled = {
-        id: 2,
-        event: "loop/gate-settled",
-        timestamp: 1700000000001,
-        workspaceId: 4,
-        sessionId: 7,
+        specversion: "1.0" as const,
+        id: "cafebabe1234:2",
+        source: "plurnk:///workspaces/4/sessions/7",
+        type: "xyz.plurnk.loop.gate-settled" as const,
+        time: "2023-11-14T22:13:20.001Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 4,
+        sessionid: 7,
         data: { kind: "proposal", sessionId: 7, loopId: 9, logEntryId: 12, decision: "accept", outcome: "approved" },
     };
     const validLoopStarted = {
-        id: 3,
-        event: "loop/started",
-        timestamp: 1700000000002,
-        workspaceId: 4,
-        sessionId: 7,
+        specversion: "1.0" as const,
+        id: "cafebabe1234:3",
+        source: "plurnk:///workspaces/4/sessions/7",
+        type: "xyz.plurnk.loop.started" as const,
+        time: "2023-11-14T22:13:20.002Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 4,
+        sessionid: 7,
         data: { sessionId: 7, loopId: 9, loopSeq: 1, opening: "Inspect notification schema" },
     };
     const validLoopParked = {
-        id: 4,
-        event: "loop/parked",
-        timestamp: 1700000000003,
-        workspaceId: 4,
-        sessionId: 7,
+        specversion: "1.0" as const,
+        id: "cafebabe1234:4",
+        source: "plurnk:///workspaces/4/sessions/7",
+        type: "xyz.plurnk.loop.parked" as const,
+        time: "2023-11-14T22:13:20.003Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 4,
+        sessionid: 7,
         data: { sessionId: 7, loopId: 9, loopSeq: 1, status: 202 },
     };
     const validWorkspaceArchived = {
-        id: 5,
-        event: "workspace/archived",
-        timestamp: 1700000000004,
-        workspaceId: 4,
-        sessionId: null,
+        specversion: "1.0" as const,
+        id: "cafebabe1234:5",
+        source: "plurnk:///workspaces/4",
+        type: "xyz.plurnk.workspace.archived" as const,
+        time: "2023-11-14T22:13:20.004Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 4,
         data: { id: 4, archivedAt: "2026-11-10T00:00:00.000Z" },
     };
     const validStreamConcluded = {
-        id: 6,
-        event: "stream/concluded",
-        timestamp: 1700000000005,
-        workspaceId: 4,
-        sessionId: 7,
+        specversion: "1.0" as const,
+        id: "cafebabe1234:6",
+        source: "plurnk:///workspaces/4/sessions/7",
+        type: "xyz.plurnk.stream.concluded" as const,
+        time: "2023-11-14T22:13:20.005Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 4,
+        sessionid: 7,
         data: {
             sessionId: 7,
             entryId: 11,
@@ -1247,19 +1263,25 @@ test("{§notifications} {§application-session-observation} {§provider-request-
         },
     };
     const validSessionPolicy = {
-        id: 7,
-        event: "session/policy",
-        timestamp: 1700000000006,
-        workspaceId: 4,
-        sessionId: 7,
+        specversion: "1.0" as const,
+        id: "cafebabe1234:7",
+        source: "plurnk:///workspaces/4/sessions/7",
+        type: "xyz.plurnk.session.policy" as const,
+        time: "2023-11-14T22:13:20.006Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 4,
+        sessionid: 7,
         data: { sessionId: 7, model: null, childModel: null, persona: null },
     };
     const validSessionReplied = {
-        id: 8,
-        event: "session/replied",
-        timestamp: 1700000000007,
-        workspaceId: 4,
-        sessionId: 7,
+        specversion: "1.0" as const,
+        id: "cafebabe1234:8",
+        source: "plurnk:///workspaces/4/sessions/7",
+        type: "xyz.plurnk.session.replied" as const,
+        time: "2023-11-14T22:13:20.007Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 4,
+        sessionid: 7,
         data: {
             sessionId: 7,
             workspaceName: "alpha",
@@ -1281,11 +1303,12 @@ test("{§notifications} {§application-session-observation} {§provider-request-
         },
     };
     const validSnapshot = {
-        id: 0,
-        event: "notifications/snapshot",
-        timestamp: 1700000000000,
-        workspaceId: null,
-        sessionId: null,
+        specversion: "1.0" as const,
+        id: "cafebabe1234:0",
+        source: "plurnk:///",
+        type: "xyz.plurnk.notifications.snapshot" as const,
+        time: "2023-11-14T22:13:20.000Z",
+        datacontenttype: "application/json" as const,
         data: {
             reason: "initial",
             epoch: "cafebabe1234",
@@ -1311,11 +1334,12 @@ test("{§notifications} {§application-session-observation} {§provider-request-
         },
     };
     const validResync = {
-        id: 12,
-        event: "notifications/resync",
-        timestamp: 1700000000008,
-        workspaceId: null,
-        sessionId: null,
+        specversion: "1.0" as const,
+        id: "cafebabe1234:12",
+        source: "plurnk:///",
+        type: "xyz.plurnk.notifications.resync" as const,
+        time: "2023-11-14T22:13:20.008Z",
+        datacontenttype: "application/json" as const,
         data: {
             reason: "evicted",
             epoch: "cafebabe1234",
@@ -1338,10 +1362,12 @@ test("{§notifications} {§application-session-observation} {§provider-request-
         assert.equal(Validator.validateDaemonNotification(value).valid, true);
     }
     for (const invalid of [
-        { ...validFunctionality, event: "stream/event" },
-        { ...validFunctionality, event: "reasoning/event" },
-        { ...validFunctionality, event: "log/entry" },
-        { ...validFunctionality, id: 0 },
+        { ...validFunctionality, type: "stream/event" },
+        { ...validFunctionality, type: "reasoning/event" },
+        { ...validFunctionality, type: "log/entry" },
+        { ...validFunctionality, specversion: "0.3" },
+        { ...validFunctionality, id: "" },
+        { ...validFunctionality, workspaceid: null },
         { ...validGateSettled, data: { kind: "proposal", sessionId: 7, loopId: 9, logEntryId: 12, decision: "maybe", outcome: "approved" } },
         { ...validLoopParked, data: { sessionId: 7, loopId: 9, loopSeq: 1, status: 200 } },
         { ...validWorkspaceArchived, data: { id: 4 } },
@@ -1398,17 +1424,18 @@ test("{§op-shapes} ExecStatement validates optional structural env records with
     }
 });
 
-test("{§proposal-and-model-contracts} {§notifications} config/changed envelope and ModelProvidersResult validate cleanly", () => {
+test("{§proposal-and-model-contracts} {§notifications} xyz.plurnk.config.changed CloudEvents 1.0 envelope and ModelProvidersResult validate cleanly", () => {
     const validConfigChanged = {
-        id: 10,
-        event: "config/changed",
-        timestamp: 1700000000010,
-        workspaceId: null,
-        sessionId: null,
+        specversion: "1.0",
+        id: "10",
+        source: "plurnk:///",
+        type: "xyz.plurnk.config.changed",
+        time: "2023-11-14T22:13:20.010Z",
+        datacontenttype: "application/json",
         data: { workspaceId: null, scope: "service", key: "OPENROUTER_API_KEY" },
     };
     assert.equal(Validator.validateDaemonNotification(validConfigChanged).valid, true);
-    assert.equal(Validator.assertDaemonNotification(validConfigChanged).event, "config/changed");
+    assert.equal(Validator.assertDaemonNotification(validConfigChanged).type, "xyz.plurnk.config.changed");
     assert.equal(
         Validator.assertModelProvidersResult({
             providers: [
@@ -1697,11 +1724,13 @@ test("{§workspace-files} WorkspaceFile* and workspace/file-changed schemas vali
     assert.equal(Validator.assertWorkspaceFileDeleteResult(del), del);
 
     const fileChanged = {
-        id: 7,
-        event: "workspace/file-changed" as const,
-        timestamp: 1733000000000,
-        workspaceId: 3,
-        sessionId: null,
+        specversion: "1.0" as const,
+        id: "7",
+        source: "plurnk:///workspaces/3",
+        type: "xyz.plurnk.workspace.file-changed" as const,
+        time: "2024-11-30T19:33:20.000Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 3,
         data: {
             workspaceId: 3,
             paths: ["docs/bylaws.md"],
@@ -1837,11 +1866,14 @@ test("{§contract-representations} {§provider-request-accounting} {§applicatio
     );
 
     const sessionCreated = {
-        id: 10,
-        event: "session/created" as const,
-        timestamp: 1733000000000,
-        workspaceId: 1,
-        sessionId: 42,
+        specversion: "1.0" as const,
+        id: "10",
+        source: "plurnk:///workspaces/1/sessions/42",
+        type: "xyz.plurnk.session.created" as const,
+        time: "2024-11-30T19:33:20.000Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 1,
+        sessionid: 42,
         data: {
             id: 42,
             workspaceId: 1,
@@ -1861,11 +1893,14 @@ test("{§contract-representations} {§provider-request-accounting} {§applicatio
     assert.equal(Validator.validateDaemonNotification(sessionCreated).valid, true);
 
     const sessionPolicy = {
-        id: 11,
-        event: "session/policy" as const,
-        timestamp: 1733000000001,
-        workspaceId: 1,
-        sessionId: 42,
+        specversion: "1.0" as const,
+        id: "11",
+        source: "plurnk:///workspaces/1/sessions/42",
+        type: "xyz.plurnk.session.policy" as const,
+        time: "2024-11-30T19:33:20.001Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 1,
+        sessionid: 42,
         data: {
             sessionId: 42,
             model: null,
@@ -1878,11 +1913,14 @@ test("{§contract-representations} {§provider-request-accounting} {§applicatio
     assert.equal(Validator.validateDaemonNotification(sessionPolicy).valid, true);
 
     const loopStarted = {
-        id: 12,
-        event: "loop/started" as const,
-        timestamp: 1733000000002,
-        workspaceId: 1,
-        sessionId: 42,
+        specversion: "1.0" as const,
+        id: "12",
+        source: "plurnk:///workspaces/1/sessions/42",
+        type: "xyz.plurnk.loop.started" as const,
+        time: "2024-11-30T19:33:20.002Z",
+        datacontenttype: "application/json" as const,
+        workspaceid: 1,
+        sessionid: 42,
         data: {
             sessionId: 42,
             loopId: 7,

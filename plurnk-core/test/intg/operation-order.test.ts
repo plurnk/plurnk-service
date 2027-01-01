@@ -393,7 +393,7 @@ for (const readers of [undefined, 1]) test(`{§scheme-address} a client read acq
         await daemon.registerScheme("remote", remote);
         const terminated = new Set<number>();
         const off = daemon.subscribeToEvents((_workspaceId: number | null, method: string, params: unknown) => {
-            if (method === "loop/terminated") terminated.add((params as { loopId: number }).loopId);
+            if (method === "xyz.plurnk.loop.terminated") terminated.add((params as { loopId: number }).loopId);
         });
         try {
             const { loopId } = await daemon.runLoop({ workspaceId, sessionId, prompt: "Think, then answer.", source: minted, messageAddress: minted });

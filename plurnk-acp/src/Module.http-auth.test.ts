@@ -477,7 +477,7 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
         }
     });
 
-    test("{§acp-overview} {§acp-plurnk-metadata} {§acp-http-authorization}: scoped session/list overview metadata, immediate SSE open flush, and workspace/renamed updates (#1393 #1394 #1395)", async () => {
+    test("{§acp-overview} {§acp-plurnk-metadata} {§acp-http-authorization}: scoped session/list overview metadata, immediate SSE open flush, and xyz.plurnk.workspace.renamed updates (#1393 #1394 #1395)", async () => {
         const h = await createHarness({
             env: { PLURNK_ACP_HEARTBEAT_MS: "60000" },
         });
@@ -512,7 +512,7 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
             sseAbort.abort();
             await reader.cancel().catch(() => undefined);
 
-            // 2. Full session/list overview contract, workspace scoping, validation, and workspace/renamed (#1394 #1395)
+            // 2. Full session/list overview contract, workspace scoping, validation, and xyz.plurnk.workspace.renamed (#1394 #1395)
             const updates: SessionUpdate[] = [];
             const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
             const app = createAcpClient()

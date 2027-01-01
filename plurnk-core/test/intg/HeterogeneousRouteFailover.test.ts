@@ -248,7 +248,7 @@ test("{§engine-rails} {§session-model-selection} {§alias-parse} heterogeneous
         const daemon = new Daemon({ db, provider: localGpu });
         const notices: Notice[] = [];
         daemon.subscribeToEvents((_wsId, method, params) => {
-            if (method === "notice/event" && typeof params === "object" && params !== null && "notice" in params) {
+            if (method === "xyz.plurnk.notice.event" && typeof params === "object" && params !== null && "notice" in params) {
                 notices.push((params as { notice: Notice }).notice);
             }
         });
@@ -580,7 +580,7 @@ test("{§engine-rails} {§session-model-selection} {§alias-parse} healthy text-
         const daemon = new Daemon({ db, mimetypes: DEFAULT_MIMETYPES, provider: localText });
         const notices: Notice[] = [];
         daemon.subscribeToEvents((_wsId, method, params) => {
-            if (method === "notice/event" && typeof params === "object" && params !== null && "notice" in params) {
+            if (method === "xyz.plurnk.notice.event" && typeof params === "object" && params !== null && "notice" in params) {
                 notices.push((params as { notice: Notice }).notice);
             }
         });

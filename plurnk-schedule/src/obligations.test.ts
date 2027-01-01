@@ -406,7 +406,7 @@ const createHarness = async (envOverrides: Record<string, string> = {}) => {
         notifications,
         scheduleNotifications: (): ScheduleChangedNotification[] =>
             notifications
-                .filter((n) => n.event === "schedule/changed")
+                .filter((n) => n.event === "xyz.plurnk.schedule.changed")
                 .map((n) => n.data as ScheduleChangedNotification),
         createdSessions,
         loopRuns,
@@ -463,7 +463,7 @@ test("{§schedule-ledger} workspace_module_entries occurrence persistence migrat
     assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "legacy-once")?.status, "done");
     assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "legacy-once")?.loopId, 77);
 
-    // Removing the obligation deletes its workspace_module_entries row and emits schedule/changed removed.
+    // Removing the obligation deletes its workspace_module_entries row and emits xyz.plurnk.schedule.changed removed.
     await h.removeAlias("legacy-once");
     assert.equal(h.entryStore.has("1:@plurnk/plurnk-schedule:occurrence:legacy-once"), false);
     assert.ok(h.scheduleNotifications().some((n) => n.alias === "legacy-once" && n.event === "removed"));
@@ -615,7 +615,7 @@ test("{§schedule-ledger} sticky vs non-sticky VALUE=DATE rollover, midnight day
 
     // Advance across midnight to Day 2 (Tuesday 2026-12-22T00:05:00Z):
     // - `non-sticky-chore` & `sticky-homework` advance from `done` to `open` (`2026-12-22`) at 0 model loops, preserving `lastDoneAt`!
-    // - `weekly-trash` (unsettled `review`) and `single-day-form` (unsettled `open`) expire at midnight to `{ status: "open", occurrence: null, reviewAt: null }`, emitting `schedule/changed`!
+    // - `weekly-trash` (unsettled `review`) and `single-day-form` (unsettled `open`) expire at midnight to `{ status: "open", occurrence: null, reviewAt: null }`, emitting `xyz.plurnk.schedule.changed`!
     const notifsBeforeMidnight = h.scheduleNotifications().length;
     await h.time.advance(Date.UTC(2026, 11, 22, 0, 5, 0));
     assert.equal(h.loopRuns.length, 0, "declarative midnight rollover and expiry consume 0 model tokens");
@@ -1032,7 +1032,7 @@ test("{§schedule-principals} narrow schedule:read and schedule:write capability
     assert.equal(playerSelfDone.status, "done");
 });
 
-test("{§schedule-principals} automatic session://<owner> review wakeup auto-creates owner session with causal actor and preserves status across loop/terminated", async (t) => {
+test("{§schedule-principals} automatic session://<owner> review wakeup auto-creates owner session with causal actor and preserves status across xyz.plurnk.loop.terminated", async (t) => {
     const h = await createHarness();
     t.after(() => h.mod.stop());
 
@@ -1066,8 +1066,8 @@ test("{§schedule-principals} automatic session://<owner> review wakeup auto-cre
     assert.match(h.loopRuns[0].prompt, /submittedBy: acp:\/\/kid1 \(kid1\)/u);
     assert.match(h.loopRuns[0].prompt, /"status": "done"/u);
 
-    // If `loop/terminated` fires after `coach` left it in `"review"` (e.g. asked a question), status stays `"review"`!
-    h.emitEvent(1, "loop/terminated", {
+    // If `xyz.plurnk.loop.terminated` fires after `coach` left it in `"review"` (e.g. asked a question), status stays `"review"`!
+    h.emitEvent(1, "xyz.plurnk.loop.terminated", {
         sessionId: h.loopRuns[0].sessionId,
         loopId: h.loopRuns[0].loopId,
         loopSeq: 1,
@@ -1105,7 +1105,7 @@ test("{§schedule-triggers} URI event triggers (MCP stream/event ?k=v, workspace
     const h = await createHarness({ PLURNK_SCHEDULE_MIN_INTERVAL_SEC: "10" });
     t.after(() => h.mod.stop());
 
-    // 1. `<server>:///events/<topic>?branch=main` arms `workspace.mcp.events.watch`, filters query pairs, and re-arms on `functionality/changed` (`family: "mcp"`).
+    // 1. `<server>:///events/<topic>?branch=main` arms `workspace.mcp.events.watch`, filters query pairs, and re-arms on `xyz.plurnk.functionality.changed` (`family: "mcp"`).
     await h.upsert("ci-main", {
         on: "github:///events/push?branch=main",
         target: "session://ops",
@@ -1120,9 +1120,9 @@ test("{§schedule-triggers} URI event triggers (MCP stream/event ?k=v, workspace
         },
     ]);
 
-    h.emitEvent(1, "functionality/changed", { workspaceId: 1, sessionId: null, family: "mcp" });
+    h.emitEvent(1, "xyz.plurnk.functionality.changed", { workspaceId: 1, sessionId: null, family: "mcp" });
     await flush();
-    assert.equal(h.externalActionCalls.length, 2, "MCP functionality/changed re-arms active event watch");
+    assert.equal(h.externalActionCalls.length, 2, "MCP xyz.plurnk.functionality.changed re-arms active event watch");
 
     // Non-matching branch (`dev`) does NOT trigger `ci-main`.
     h.appendStreamLine("github:///events/push", { branch: "dev", sha: "aaa111" });
@@ -1137,7 +1137,7 @@ test("{§schedule-triggers} URI event triggers (MCP stream/event ?k=v, workspace
     assert.match(h.loopRuns[0].prompt, /bbb222/u);
 
     // Complete first loop so it's no longer in-flight, then emit a burst of 3 matching events within the 10s cooldown window!
-    h.emitEvent(1, "loop/terminated", {
+    h.emitEvent(1, "xyz.plurnk.loop.terminated", {
         sessionId: h.loopRuns[0].sessionId,
         loopId: h.loopRuns[0].loopId,
         loopSeq: 1,
@@ -1194,14 +1194,14 @@ test("{§schedule-triggers} URI event triggers (MCP stream/event ?k=v, workspace
         prompt: "Check TypeScript change.",
     });
 
-    h.emitEvent(1, "workspace/entry-changed", {
+    h.emitEvent(1, "xyz.plurnk.workspace.entry-changed", {
         workspaceId: 1,
         target: "workspace:///notes/ignore.md",
         source: "client",
         event: "write",
         revision: "r1",
     });
-    h.emitEvent(1, "workspace/file-changed", {
+    h.emitEvent(1, "xyz.plurnk.workspace.file-changed", {
         workspaceId: 1,
         paths: ["docs/readme.md"],
         source: "client",
@@ -1210,14 +1210,14 @@ test("{§schedule-triggers} URI event triggers (MCP stream/event ?k=v, workspace
     await flush();
     assert.equal(h.loopRuns.length, 2);
 
-    h.emitEvent(1, "workspace/entry-changed", {
+    h.emitEvent(1, "xyz.plurnk.workspace.entry-changed", {
         workspaceId: 1,
         target: "workspace:///submissions/kid1/ch4.jpg",
         source: "client",
         event: "create",
         revision: "r2",
     });
-    h.emitEvent(1, "workspace/file-changed", {
+    h.emitEvent(1, "xyz.plurnk.workspace.file-changed", {
         workspaceId: 1,
         paths: ["src/engine/core.ts"],
         source: "client",
@@ -1360,11 +1360,11 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-delivery} exhausted tr
     assert.equal(h.entryStore.has("1:@plurnk/plurnk-schedule:occurrence:ephemeral-script"), false, "occurrence ledger row deleted");
     assert.equal(h.defs.has("hostonce"), true, "host-origin ephemeral schedule is exempt from auto-removal");
     const scriptEvents = h.notifications
-        .filter((n) => n.event === "schedule/changed" && (n.data as ScheduleChangedNotification).alias === "ephemeral-script")
+        .filter((n) => n.event === "xyz.plurnk.schedule.changed" && (n.data as ScheduleChangedNotification).alias === "ephemeral-script")
         .map((n) => (n.data as ScheduleChangedNotification).event);
     assert.deepEqual(scriptEvents, ["triggered", "status", "removed"]);
 
-    // 4. Ephemeral agentic `prompt` waits for `loop/terminated`: preserves `status === "fail"` on loop error, retires on loop 200.
+    // 4. Ephemeral agentic `prompt` waits for `xyz.plurnk.loop.terminated`: preserves `status === "fail"` on loop error, retires on loop 200.
     await h.upsert("ephemeral-fail-prompt", {
         rule: "+10s",
         ephemeral: true,
@@ -1394,7 +1394,7 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-delivery} exhausted tr
     };
     const failLoop = h.loopRuns.find((l) => l.source === "schedule://ephemeral-fail-prompt")!;
     const okLoop = h.loopRuns.find((l) => l.source === "schedule://ephemeral-ok-prompt")!;
-    h.emitEvent(1, "loop/terminated", {
+    h.emitEvent(1, "xyz.plurnk.loop.terminated", {
         sessionId: 1,
         loopId: failLoop.loopId,
         loopSeq: 1,
@@ -1417,7 +1417,7 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-delivery} exhausted tr
     assert.equal(h.defs.has("ephemeral-fail-prompt"), true, "failed ephemeral schedule is retained for diagnostics");
     assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "ephemeral-fail-prompt")?.status, "fail");
 
-    h.emitEvent(1, "loop/terminated", {
+    h.emitEvent(1, "xyz.plurnk.loop.terminated", {
         sessionId: 1,
         loopId: okLoop.loopId,
         loopSeq: 2,
@@ -1503,7 +1503,7 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-delivery} exhausted tr
     assert.equal((day2Outcomes.get("sticky-assignment") as { detail: { exhausted: boolean } }).detail.exhausted, false);
 });
 
-test("{§schedule-ledger} {§schedule-triggers} overdue sticky+ephemeral VALUE=DATE obligations retire at completion-day midnight in rule zone, reopen disarms expiry, agentic on.done hooks hold retirement until loop/terminated, and ACTION_OUTPUT projects exhausted (#1810)", async (t) => {
+test("{§schedule-ledger} {§schedule-triggers} overdue sticky+ephemeral VALUE=DATE obligations retire at completion-day midnight in rule zone, reopen disarms expiry, agentic on.done hooks hold retirement until xyz.plurnk.loop.terminated, and ACTION_OUTPUT projects exhausted (#1810)", async (t) => {
     const h = await createHarness();
     t.after(() => h.mod.stop());
 
@@ -1630,7 +1630,7 @@ test("{§schedule-ledger} {§schedule-triggers} overdue sticky+ephemeral VALUE=D
     );
     const hookLoop = h.loopRuns.find((l) => l.source === "schedule:///rules/ephemeral-agentic-hook#done");
     assert.ok(hookLoop !== undefined);
-    h.emitEvent(1, "loop/terminated", {
+    h.emitEvent(1, "xyz.plurnk.loop.terminated", {
         sessionId: 1,
         loopId: hookLoop.loopId,
         loopSeq: 1,
@@ -1659,7 +1659,7 @@ test("{§schedule-ledger} {§schedule-triggers} overdue sticky+ephemeral VALUE=D
         run: [{ server: "plurnk", tool: "note", arguments: { text: "graded" } }],
     });
     await h.time.advance(Date.UTC(2026, 11, 24, 12, 0, 0));
-    h.emitEvent(1, "workspace/entry-changed", {
+    h.emitEvent(1, "xyz.plurnk.workspace.entry-changed", {
         workspaceId: 1,
         target: "workspace:///homework/essay.md",
         source: "client",

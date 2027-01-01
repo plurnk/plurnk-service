@@ -471,7 +471,7 @@ test("{§tokenomics} {§operation-results}: over budget but under the wall, the 
         );
         assert.ok(
             liveNotices.some((n) => n.source === "engine:capacity" && n.kind === "budget_exceeded"),
-            "live notice/event broadcasts engine:capacity / budget_exceeded",
+            "live xyz.plurnk.notice.event broadcasts engine:capacity / budget_exceeded",
         );
         const minted = await db.test_log_entries_by_turn.all<{ op: string; status_rx: number }>({ turn_id: second.turnId });
         assert.equal(minted.some(({ op }) => op === "error"), false, "no op='error' row is persisted for the over-budget mandate");

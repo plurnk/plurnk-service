@@ -81,7 +81,7 @@ for (const mimetype of ["image/png", "application/pdf", "audio/wav"]) {
     });
 }
 
-test("{§binary-parity} {§tokenomics} default-channel binary READ projects concise summary without reading disk bytes, and #bytes returns 404 channel-not-found (#1898)", async () => {
+test("{§binary-parity} {§tokenomics} default-channel binary READ projects concise summary without reading disk bytes (#1898)", async () => {
     const maximumBytes = binaryInputMaximum();
     const mimetypes = new Mimetypes();
     await mimetypes.ready();
@@ -125,21 +125,21 @@ test("{§binary-parity} {§tokenomics} default-channel binary READ projects conc
     assert.equal(defaultSummary.sourceMimetype, "application/gzip");
     assert.equal(reads, 0, "default-channel binary summary reads only size(), never disk bytes");
 
-    const missingBytesChannel = await ReadProjector.project({
+    const missingChannel = await ReadProjector.project({
         statement: {
-            op: "read", target: parsePath("vendor/archive.tar.gz#bytes"), matcher: null, body: null, headers: null,
+            op: "read", target: parsePath("vendor/archive.tar.gz#nonexistent"), matcher: null, body: null, headers: null,
             lineMarker: { marks: [1, 4] }, aside: null, position: { line: 1, column: 1 },
         },
         manifest,
         publishesLineAnchors: false,
         target: "vendor/archive.tar.gz",
-        identity: "vendor/archive.tar.gz#bytes",
+        identity: "vendor/archive.tar.gz#nonexistent",
         mimetypes,
         representation,
         bytes: hugeSource,
     });
-    assert.equal(missingBytesChannel.status, 404);
-    assert.equal(missingBytesChannel.problem?.type, "https://problems.plurnk.xyz/scheme/file/channel-not-found");
+    assert.equal(missingChannel.status, 404);
+    assert.equal(missingChannel.problem?.type, "https://problems.plurnk.xyz/scheme/file/channel-not-found");
     assert.equal(reads, 0);
 });
 });

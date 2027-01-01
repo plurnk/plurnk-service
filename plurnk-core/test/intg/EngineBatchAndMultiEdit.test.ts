@@ -394,7 +394,7 @@ test("{§op-methods-op-dispatch} {§proposal} same-turn numeric-range batch prop
                 await rpcCall(ws, 1, "workspace.create", { name: "review-batch", projectRoot: root });
                 const proposals: number[] = [];
                 daemon.subscribeToEvents((_wsId, method, params) => {
-                    if (method === "loop/proposal") {
+                    if (method === "xyz.plurnk.loop.proposal") {
                         const { logEntryId } = params as { logEntryId: number };
                         proposals.push(logEntryId);
                         void rpcCall(ws, 10 + proposals.length, "loop.resolve", { logEntryId, decision: "reject" });

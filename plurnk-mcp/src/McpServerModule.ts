@@ -282,7 +282,7 @@ export default class McpServerModule implements DaemonModule<never> {
             workspaceId ??
             (typeof params.workspaceId === "number"
                 ? params.workspaceId
-                : method === "workspace/deleted" && typeof params.id === "number"
+                : method === "xyz.plurnk.workspace.deleted" && typeof params.id === "number"
                   ? params.id
                   : null);
         if (resolvedWorkspaceId === null) return;
@@ -296,7 +296,7 @@ export default class McpServerModule implements DaemonModule<never> {
                 }
                 return;
             }
-            case "functionality/changed": {
+            case "xyz.plurnk.functionality.changed": {
                 const runtime = this.#runtime;
                 if (runtime === null) return;
                 const family =
@@ -381,20 +381,20 @@ export default class McpServerModule implements DaemonModule<never> {
                 }
                 return;
             }
-            case "session/replied":
-            case "notice/event": {
+            case "xyz.plurnk.session.replied":
+            case "xyz.plurnk.notice.event": {
                 const sessionId = typeof params.sessionId === "number" ? params.sessionId : null;
                 this.#delegations.notifyActivity(resolvedWorkspaceId, sessionId);
                 return;
             }
-            case "session/policy":
-            case "session/titled":
-            case "loop/started":
-            case "loop/parked":
-            case "loop/proposal":
-            case "loop/interaction":
-            case "loop/gate-settled":
-            case "loop/terminated": {
+            case "xyz.plurnk.session.policy":
+            case "xyz.plurnk.session.titled":
+            case "xyz.plurnk.loop.started":
+            case "xyz.plurnk.loop.parked":
+            case "xyz.plurnk.loop.proposal":
+            case "xyz.plurnk.loop.interaction":
+            case "xyz.plurnk.loop.gate-settled":
+            case "xyz.plurnk.loop.terminated": {
                 const sessionId =
                     typeof params.sessionId === "number"
                         ? params.sessionId
@@ -408,11 +408,11 @@ export default class McpServerModule implements DaemonModule<never> {
                         : typeof params.session === "string"
                           ? params.session
                           : String(sessionId);
-                    if (method === "loop/started" || method === "loop/parked" || method === "loop/terminated") {
+                    if (method === "xyz.plurnk.loop.started" || method === "xyz.plurnk.loop.parked" || method === "xyz.plurnk.loop.terminated") {
                         const status =
-                            method === "loop/started"
+                            method === "xyz.plurnk.loop.started"
                                 ? "running"
-                                : method === "loop/parked"
+                                : method === "xyz.plurnk.loop.parked"
                                   ? "parked"
                                   : "idle";
                         this.#runtime.events.recordEvent({
@@ -427,8 +427,8 @@ export default class McpServerModule implements DaemonModule<never> {
                                 ...(typeof params.reason === "string" ? { reason: params.reason } : {}),
                             },
                         });
-                    } else if (method === "loop/proposal" || method === "loop/interaction") {
-                        const kind = method === "loop/proposal" ? "proposal" : "interaction";
+                    } else if (method === "xyz.plurnk.loop.proposal" || method === "xyz.plurnk.loop.interaction") {
+                        const kind = method === "xyz.plurnk.loop.proposal" ? "proposal" : "interaction";
                         const gateId =
                             kind === "proposal"
                                 ? (typeof params.logEntryId === "number" ? params.logEntryId : 0)
@@ -450,7 +450,7 @@ export default class McpServerModule implements DaemonModule<never> {
                         { kind: "resource_updated", uri: "plurnk:///status.json" },
                         { workspaceId: resolvedWorkspaceId, sessionId, pinnedOnly: true },
                     );
-                    if (method === "session/policy") {
+                    if (method === "xyz.plurnk.session.policy") {
                         this.#eventBus.publishScoped(
                             { kind: "tools_list_changed" },
                             { workspaceId: resolvedWorkspaceId, sessionId, pinnedOnly: true },
@@ -459,15 +459,15 @@ export default class McpServerModule implements DaemonModule<never> {
                 }
                 return;
             }
-            case "workspace/deleted": {
+            case "xyz.plurnk.workspace.deleted": {
                 this.#delegations.notifyActivity(resolvedWorkspaceId, null);
                 this.#runtime?.catalogSkills.invalidate(resolvedWorkspaceId);
                 this.#runtime?.events.workspaceDeleted(resolvedWorkspaceId);
                 return;
             }
-            case "session/created":
-            case "session/archived":
-            case "session/deleted": {
+            case "xyz.plurnk.session.created":
+            case "xyz.plurnk.session.archived":
+            case "xyz.plurnk.session.deleted": {
                 const sessionId =
                     typeof params.id === "number"
                         ? params.id

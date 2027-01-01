@@ -520,7 +520,7 @@ test("{§session-wait-timing} {§loop-completion} explicit positive wait({ secon
             const created = await rpcCall(ws, 1, "workspace.create", { name: `timed-wait-${crypto.randomUUID()}` });
             const workspaceId = (created.result as { id: number }).id;
             assert.ok(workspaceId > 0);
-            const parked = subscribeNotifications(ws, "loop/parked");
+            const parked = subscribeNotifications(ws, "xyz.plurnk.loop.parked");
             const term = await runLoopToTerminal(ws, 2, { prompt: "Wait one second, then finish." }, { timeoutMs: 10_000 });
             assert.equal(term.finalStatus, 200);
             assert.equal(await lastReply(db, term.loopId), "Timer elapsed.");

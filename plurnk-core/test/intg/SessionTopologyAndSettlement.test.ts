@@ -168,7 +168,7 @@ test("{§session-causal-admission} near-simultaneous child conclusions share one
             const ws = await connect(addr);
             try {
                 await rpcCall(ws, 1, "workspace.create", { name: "optimistic-child-fanout" });
-                const terminated = subscribeNotifications(ws, "loop/terminated");
+                const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
                 const accepted = await rpcCall(ws, 2, "loop.run", {
                     prompt: "delegate two independent jobs and await both",
                 });
@@ -231,7 +231,7 @@ test("{§session-causal-admission} a lone child conclusion resumes immediately w
             const ws = await connect(addr);
             try {
                 await rpcCall(ws, 1, "workspace.create", { name: "optimistic-child-single" });
-                const terminated = subscribeNotifications(ws, "loop/terminated");
+                const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
                 const accepted = await rpcCall(ws, 2, "loop.run", {
                     prompt: "delegate one job and await it",
                 });
@@ -319,7 +319,7 @@ test("{§session-causal-admission} a child and stream conclusion share the same 
             const ws = await connect(addr);
             try {
                 await rpcCall(ws, 1, "workspace.create", { name: "optimistic-mixed-fanout" });
-                const terminated = subscribeNotifications(ws, "loop/terminated");
+                const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
                 const accepted = await rpcCall(ws, 2, "loop.run", {
                     prompt: "run one child and one stream and await both",
                 });
@@ -386,7 +386,7 @@ test("{§session-causal-admission} the settlement deadline is bounded and does n
             const ws = await connect(addr);
             try {
                 await rpcCall(ws, 1, "workspace.create", { name: "optimistic-non-sliding" });
-                const terminated = subscribeNotifications(ws, "loop/terminated");
+                const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
                 const accepted = await rpcCall(ws, 2, "loop.run", {
                     prompt: "delegate three jobs and await all three",
                 });
@@ -659,8 +659,8 @@ test("{§session-loop-lifecycle} a child session concluding wakes a parent parke
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "session-topology" });
-            const terminated = subscribeNotifications(ws, "loop/terminated");
-            // runLoopToTerminal awaits the PARENT's loop/terminated. If the child-wake doesn't fire,
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
+            // runLoopToTerminal awaits the PARENT's xyz.plurnk.loop.terminated. If the child-wake doesn't fire,
             // the parent stays parked at 202 forever and this times out — so reaching 200 IS the proof.
             const { finalStatus, turnIds, modelSessionId } = await runLoopToTerminal(ws, 2, { prompt: "spawn a session and wait for it" });
             assert.equal(finalStatus, 200, "the parent resumed from 202 (woken by the child) and concluded");
@@ -813,7 +813,7 @@ test("{§session-loop-lifecycle} an empty failed child stream is observed by the
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "child-empty-failed-stream" });
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             const { finalStatus, modelSessionId } = await runLoopToTerminal(ws, 2, {
                 prompt: "delegate a failing stream and wait for its result",
             });
@@ -959,7 +959,7 @@ test("{§session-causal-admission} an irc (SEND session://name) wakes a CONCLUDE
         try {
             const created = await rpcCall(ws, 1, "workspace.create", { name: "irc-wake" });
             const workspaceId = (created.result as { id: number }).id;
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             const response = await rpcCall(ws, 2, "loop.run", { prompt: "be a butler; await the entry code" });
             const modelSessionId = (response.result as { modelSessionId: number }).modelSessionId;
             const loopId = (response.result as { loopId: number }).loopId;
@@ -999,10 +999,10 @@ test("{§session-loop-lifecycle} an empty wait continues through the real loop u
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "idle-concludes" });
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             await rpcCall(ws, 2, "loop.run", { prompt: "nothing to do" });
             const t = await waitFor(() => terminated() as Array<{ result: { status: number }; loopId?: number }>, (items) => items.length > 0, { timeoutMs: 8000 });
-            assert.equal(t.length, 1, "the loop concluded — one loop/terminated, no held-open 202");
+            assert.equal(t.length, 1, "the loop concluded — one xyz.plurnk.loop.terminated, no held-open 202");
             assert.equal(t[0].result.status, 200, "the answered assignment concludes the loop");
             const rows = await db.test_log_entries_by_loop.all<{ op: string; origin: string; status_rx: number }>({ loop_id: t[0].loopId! });
             assert.deepEqual(rows.filter(({ op, origin }) => origin === "model" && (op === "wait" || op === "done")).map(({ status_rx }) => status_rx), [102, 200]);
@@ -1044,7 +1044,7 @@ test("{§loop-completion} a wake re-queue (100) mid-drain is re-claimed and cont
     serverProposals(approvalContext, "accept");
     // The delegation-policy race: a conclusion-wake re-queues a parent's loop (202→100) between its
     // turn-end and its drain's next status check; pre-fix, runLoop read the queued 100 as an external
-    // terminal and broadcast a QUEUED loop as loop/terminated{100}.
+    // terminal and broadcast a QUEUED loop as xyz.plurnk.loop.terminated{100}.
     // Under {§loop-completion} a loop blocks at 202 only on a live obligation, so the wake is a
     // REAL child-wake: the parent blocks on a spawned child, the child's conclusion re-queues the parent
     // (202→100) and the drain re-claims it (100→102). Exactly one terminal must fire for the parent, 200.
@@ -1059,7 +1059,7 @@ test("{§loop-completion} a wake re-queue (100) mid-drain is re-claimed and cont
         const ws = await connect(addr);
         try {
             await rpcCall(ws, 1, "workspace.create", { name: "wake-requeue" });
-            const terminated = subscribeNotifications(ws, "loop/terminated");
+            const terminated = subscribeNotifications(ws, "xyz.plurnk.loop.terminated");
             const accept = await rpcCall(ws, 2, "loop.run", { prompt: "spawn a helper and await it" });
             const loopId = (accept.result as { loopId: number }).loopId;
             // The parent's loop is re-queued in place by the child-wake, then continues to its own terminal.
