@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-agent-skills",
-    "version": "14.12.0",
+    "version": "14.12.1",
     "description": "Source-preserving loader for standard Agent Skills directories.",
     "keywords": [
         "plurnk",

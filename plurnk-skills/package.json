@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-skills",
-    "version": "14.12.0",
+    "version": "14.12.1",
     "description": "Agent Skills workspace management and read-only resource trees for Plurnk",
     "keywords": [
         "plurnk",

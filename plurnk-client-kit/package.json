@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-client-kit",
-    "version": "14.12.0",
+    "version": "14.12.1",
     "description": "DOM-safe interactive client, slash-command, WatchStore, OAuth 2.1 PKCE, session-status, elicitation-schema, and storage projection toolkit for Plurnk.",
     "keywords": [
         "plurnk",

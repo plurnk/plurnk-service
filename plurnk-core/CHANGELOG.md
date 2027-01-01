@@ -1,5 +1,46 @@
 # @plurnk/plurnk-service
 
+## 14.12.1
+
+### Patch Changes
+
+- ba21a52: Project concise `<mimetype>, <N> bytes` Markdown summaries on default-channel
+  patternless binary `read`s instead of vertical hex octets, and guard explicit
+  `#bytes` / byte-range windows against `PLURNK_MIMETYPES_BINARY_INPUT_MAX_BYTES`
+  and `{§tokenomics}` token ceilings before reading `ByteSource` bytes (#1891).
+- ef14e75: Keep the built-in `plurnk` skill enabled across positive `PERSONA.md`
+  `skills` allowlists in `evaluateSessionSelection` (#1888).
+- eb6238a: Bump `glob` to `^15.0.21` (#1894).
+- fe64ecc: Bump `minimatch` to `^11.0.33` (#1889).
+- 6122318: Materialize point-in-time prefixes for actively appended member files during
+  `read` and `find` (preserving `409 edit-collision` until quiescent) and return
+  `404 entry-not-found` instead of `404 channel-not-found` on absent channel-less
+  file markers (#1892).
+- Updated dependencies [aace167]
+- Updated dependencies [057b786]
+  - @plurnk/plurnk-acp@14.12.1
+  - @plurnk/plurnk-parser@14.12.1
+  - @plurnk/plurnk-agent-skills@14.12.1
+  - @plurnk/plurnk-auth@14.12.1
+  - @plurnk/plurnk-client-kit@14.12.1
+  - @plurnk/plurnk-contracts@14.12.1
+  - @plurnk/plurnk-digest@14.12.1
+  - @plurnk/plurnk-execs@14.12.1
+  - @plurnk/plurnk-mcp@14.12.1
+  - @plurnk/plurnk-meta@14.12.1
+  - @plurnk/plurnk-mimetypes@14.12.1
+  - @plurnk/plurnk-mimetypes-application-json@14.12.1
+  - @plurnk/plurnk-mimetypes-text-diff@14.12.1
+  - @plurnk/plurnk-mimetypes-text-markdown@14.12.1
+  - @plurnk/plurnk-mimetypes-text-plain@14.12.1
+  - @plurnk/plurnk-models@14.12.1
+  - @plurnk/plurnk-modules@14.12.1
+  - @plurnk/plurnk-personas@14.12.1
+  - @plurnk/plurnk-providers@14.12.1
+  - @plurnk/plurnk-schedule@14.12.1
+  - @plurnk/plurnk-schemes@14.12.1
+  - @plurnk/plurnk-skills@14.12.1
+
 ## 14.12.0
 
 ### Minor Changes
