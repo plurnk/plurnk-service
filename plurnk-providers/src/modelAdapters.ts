@@ -701,10 +701,9 @@ export const resolveCompatibleEndpoint = (
         const rawUrl =
             baseUrlOverride
             ?? env.PLURNK_PROVIDERS_PROVIDER_OPENAI_BASE_URL
-            ?? env.OPENAI_BASE_URL
-            ?? env.OPENAI_API_BASE;
+            ?? env.OPENAI_BASE_URL;
         if (rawUrl === undefined || rawUrl.length === 0) {
-            throw new Error("openai provider: OPENAI_BASE_URL or OPENAI_API_BASE must be set");
+            throw new Error("openai provider: OPENAI_BASE_URL must be set");
         }
         const expanded = expandEnv(rawUrl, env, "openai");
         const source = configuredCredentialSource("openai", env);

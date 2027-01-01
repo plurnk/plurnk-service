@@ -271,7 +271,6 @@ export default class ConfigPolicy {
         if (key.startsWith("PLURNK_PROVIDERS_")) return true;
         if (
             key === "OPENAI_BASE_URL"
-            || key === "OPENAI_API_BASE"
             || key === "OLLAMA_BASE_URL"
             || key === "OLLAMA_HOST"
             || (!key.startsWith("PLURNK_") && key.endsWith("_BASE_URL"))
