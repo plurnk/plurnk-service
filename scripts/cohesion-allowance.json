@@ -4,7 +4,6 @@
         "plurnk-acp/src/actions/builtin.ts": 1973,
         "plurnk-acp/src/agent/session-lifecycle.ts": 1363,
         "plurnk-acp/src/events.ts": 1514,
-        "plurnk-acp/src/PlurnkAcpClient.ts": 2240,
         "plurnk-acp/src/PlurnkActorSession.ts": 1853,
         "plurnk-acp/src/transport.ts": 1426,
         "plurnk-client-kit/src/FamilyCommands.ts": 1650,

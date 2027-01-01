@@ -1,7 +1,7 @@
 {
-    "plurnk-acp/src/PlurnkAcpClient.ts:STARTUP_RETRY_BASE_MS": "browser/DOM ACP client SDK initial exponential backoff delay on retryable 503 service-starting waits when callers omit startupRetryBaseMs; browser bundles have no process.env",
-    "plurnk-acp/src/PlurnkAcpClient.ts:STARTUP_RETRY_MAX_MS": "browser/DOM ACP client SDK upper per-step clamp on retryable 503 service-starting waits; browser bundles have no process.env",
-    "plurnk-acp/src/PlurnkAcpClient.ts:STARTUP_TIMEOUT_MS": "browser/DOM ACP client SDK total window on retryable 503 service-starting startup waits when callers omit startupTimeoutMs; browser bundles have no process.env",
+    "plurnk-acp/src/client/helpers.ts:STARTUP_RETRY_BASE_MS": "browser/DOM ACP client SDK initial exponential backoff delay on retryable 503 service-starting waits when callers omit startupRetryBaseMs; browser bundles have no process.env",
+    "plurnk-acp/src/client/helpers.ts:STARTUP_RETRY_MAX_MS": "browser/DOM ACP client SDK upper per-step clamp on retryable 503 service-starting waits; browser bundles have no process.env",
+    "plurnk-acp/src/client/helpers.ts:STARTUP_TIMEOUT_MS": "browser/DOM ACP client SDK total window on retryable 503 service-starting startup waits when callers omit startupTimeoutMs; browser bundles have no process.env",
     "plurnk-auth/src/Module.ts:MAX_TOKEN_FORM_BYTES": "wire protocol safety bound (64 KiB) on unauthenticated RFC 7523 POST /auth/token form bodies",
     "plurnk-auth/src/WagTokenExchange.ts:MAX_REPLAY_ENTRIES": "bounded in-memory cap on single-use WAG jti replay entries between expiry sweeps; assertion TTL is PLURNK_AUTH_WAG_TTL_SECONDS",
     "plurnk-client-kit/src/NotificationsClient.ts:SSE_RECONNECT_MAX_MS": "upper clamp on exponential SSE reconnect backoff when callers omit reconnectMaxMs",
