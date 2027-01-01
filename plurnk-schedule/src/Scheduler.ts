@@ -43,6 +43,7 @@ import {
     continuityHashOfRule,
     currentWindowOccurrence,
     executionPayloadHash,
+    hasExecutionPayload,
     isRetryableStatus,
     isShutdownCancellation,
     isTerminalObligation,
@@ -64,6 +65,8 @@ import { executeSync, executeTimedFire, type ScheduleSyncHost } from "./schedule
 export * from "./scheduler/types.ts";
 export {
     advanceWindowEntry,
+    currentWindowOccurrence,
+    executionPayloadHash,
     hashDefinition,
     isScheduleExhausted,
     matchesContinuity,
