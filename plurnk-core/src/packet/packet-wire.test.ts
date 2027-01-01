@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { resolveInjectPath } from "./packet-inject.ts";
 import { parseLogRecords } from "../../test/LogRecords.ts";
 import { contentWeight } from "../sql/content-weight.ts";
+import ByteView from "../content/byte-view.ts";
 import { NOTICE_RESERVE } from "./ContextFit.ts";
 
 import ReadResolve from "../content/read-resolve.ts";
@@ -2444,5 +2445,30 @@ test("{§exec-stream} {§env-functionality}: settled stream READ receipts projec
         tx: "",
         rx: { status: 200, terminal: true, exitCode: 0, env: [], content: "" },
     }], contentWeight), /malformed env list/u);
+});
+
+test("{§tokenomics} {§binary-parity} byteWindowRowTokens equals materialized rowTokens across decimal widths (#1891)", () => {
+    for (const [start, end, total] of [[1, 1, 10], [1, 8, 40], [90, 120, 500], [980, 1024, 2048]] as const) {
+        const count = end - start + 1;
+        const sample = Uint8Array.from({ length: count }, (_, i) => (start + i) & 0xff);
+        const range = { unit: "byte" as const, total, requested: [start, end] as [number, number], returned: [start, end] as [number, number] };
+        const baseView = {
+            coordinate: "1/2/3",
+            origin: "model",
+            op: "read",
+            status: 200,
+            target: { scheme: null, pathname: "vendor/archive.tar.gz" },
+            tx: { op: "read", aside: "inspect bytes", target: { kind: "local", raw: "vendor/archive.tar.gz", fragment: null }, lineMarker: { marks: [start, end] }, matcher: null, headers: null, body: null },
+        };
+        const materialized = PacketWire.rowTokens({
+            ...baseView,
+            rx: { status: 200, content: ByteView.hexLines(sample), mimetype: "application/gzip", channel: "body", startLine: start, range, projection: "hex" },
+        }, contentWeight);
+        const unmaterialized = PacketWire.byteWindowRowTokens({
+            ...baseView,
+            rx: { status: 200, content: "00", mimetype: "application/gzip", channel: "body", startLine: start, range, projection: "hex" },
+        }, start, end, contentWeight);
+        assert.equal(unmaterialized, materialized, `range [${start},${end}]`);
+    }
 });
 });

@@ -372,7 +372,7 @@ test("{§scheme-operation-dispatch} bytes declared as text retain exact UTF-8 ra
     } finally { await db.close(); }
 });
 
-test("{§binary-parity} a binary entry stores its bytes base64, projects media facts on default READ, and READs back as the hex byte view on #bytes and non-media binaries (#1696)", async () => {
+test("{§binary-parity} a binary entry stores its bytes base64, projects concise facts on default READ across media and non-media binaries, and READs back as the hex byte view on #bytes (#1696, #1891)", async () => {
     const db = await openMigrated();
     try {
         const workspaceId = await insertWorkspace(db, `binentry-read-${crypto.randomUUID()}`);
@@ -400,11 +400,16 @@ test("{§binary-parity} a binary entry stores its bytes base64, projects media f
 
         const rawBin = await EntryCrud.writeEntry({ authority: "", pathname: "/stash.bin" }, { channels: { body: { content: "", bytes: PNG, mimetype: "application/octet-stream" } } }, ctx, "workspace");
         assert.equal(rawBin.status, 201);
-        const binRead = await readThroughScheme("workspace", null, binaryReadStmt("stash.bin"), ctx);
-        assert.equal(binRead.status, 200);
-        assert.equal(binRead.mimetype, "application/octet-stream");
-        assert.equal(binRead.projection, "hex");
-        assert.match(binRead.content ?? "", /^89\n50\n4e\n47\n/);
+        const binSummary = await readThroughScheme("workspace", null, binaryReadStmt("stash.bin"), ctx);
+        assert.equal(binSummary.status, 200);
+        assert.equal(binSummary.mimetype, "text/markdown");
+        assert.equal(binSummary.sourceMimetype, "application/octet-stream");
+        assert.equal(binSummary.content, `application/octet-stream, ${PNG.length} bytes`);
+        const binBytes = await readThroughScheme("workspace", null, binaryReadStmt("stash.bin", "bytes"), ctx);
+        assert.equal(binBytes.status, 200);
+        assert.equal(binBytes.mimetype, "application/octet-stream");
+        assert.equal(binBytes.projection, "hex");
+        assert.match(binBytes.content ?? "", /^89\n50\n4e\n47\n/);
     } finally { await db.close(); }
 });
 

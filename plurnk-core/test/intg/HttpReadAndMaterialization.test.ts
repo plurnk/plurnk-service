@@ -586,8 +586,13 @@ for (const size of [0, 3]) {
         const http = new Http();
         for (const fragment of ["", "#bytes"]) {
             const read = await readHttp(http, parsedRead(`https://93.184.216.34/result.bin${fragment}`), ctx);
-            assert.equal(read.status, status === 404 ? 404 : size === 0 ? 204 : 200, JSON.stringify(read));
-            assert.equal(read.content, size === 0 ? "" : "01\n02\n03");
+            if (fragment === "") {
+                assert.equal(read.status, status === 404 ? 404 : 200, JSON.stringify(read));
+                assert.equal(read.content, `application/octet-stream, ${size} bytes`);
+            } else {
+                assert.equal(read.status, status === 404 ? 404 : size === 0 ? 204 : 200, JSON.stringify(read));
+                assert.equal(read.content, size === 0 ? "" : "01\n02\n03");
+            }
             if (status === 404) assert.equal(read.problem?.type, "https://problems.plurnk.xyz/scheme/http/http-response-status");
         }
     });
@@ -608,10 +613,14 @@ test("{§http-lifecycle} an invalid image remains byte-readable without invented
         const ctx = makeSchemeCtx({ db, workspaceId, sessionId });
         const acquired = await readHttp(http, statement(), ctx);
         assert.equal(acquired.status, 200);
-        assert.equal(acquired.content, "89\n50\n4e\n47\n00\nff");
-        assert.equal(acquired.projection, "hex");
+        assert.equal(acquired.content, "image/png, 6 bytes");
         assert.equal(acquired.image, undefined);
         assert.equal(acquired.nativeContentHash, undefined);
+
+        const acquiredBytes = await readHttp(http, parsedRead("https://93.184.216.34/logo.png#bytes"), ctx);
+        assert.equal(acquiredBytes.status, 200);
+        assert.equal(acquiredBytes.content, "89\n50\n4e\n47\n00\nff");
+        assert.equal(acquiredBytes.projection, "hex");
 
         const handlerCtx = await makeHandlerCtx(ctx, { ...Http.manifest, name: "https" }, "93.184.216.34");
         const entry = await handlerCtx.entries.read("/logo.png");

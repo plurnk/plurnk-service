@@ -8,6 +8,7 @@ import type {
 import { Slicer } from "@plurnk/plurnk-schemes";
 import type { SchemeManifest, PlurnkSchemeContext } from "../schemes/scheme-types.ts";
 import Results from "../sql/results.ts";
+import { contentWeight } from "../sql/content-weight.ts";
 import LineAnchors from "./line-anchors.ts";
 import BodyPreview from "./body-preview.ts";
 import ByteView, { type ByteSource } from "./byte-view.ts";
@@ -61,6 +62,7 @@ export interface AnchoredReadResult extends EntryReadResult {
     readonly lineAnchors?: readonly string[];
     readonly lineNumberWidth?: number;
     readonly nativeContentHash?: string;
+    readonly unmaterializedByteWindow?: readonly [number, number];
 }
 
 interface ReadProjectionOptions {
@@ -72,6 +74,7 @@ interface ReadProjectionOptions {
     readonly representation: StoredEntryData;
     readonly mimetypes: Mimetypes | undefined;
     readonly context?: PlurnkSchemeContext;
+    readonly readTokenLimit?: () => Promise<number | null>;
     readonly bytes?: ByteSource;
     readonly visibleLines?: Readonly<Record<string, readonly number[]>>;
     readonly retainNative?: (bytes: Uint8Array) => Promise<string>;
@@ -121,6 +124,7 @@ export default class ReadProjector {
         sourceMimetype: string,
         channel: string | null,
         failure: (code: string, status: number, detail: string, fields?: Readonly<Record<string, unknown>>, extensions?: Readonly<Record<string, unknown>>) => EntryReadResult,
+        fitOpts?: Pick<ReadProjectionOptions, "context" | "readTokenLimit" | "weigh">,
     ): Promise<AnchoredReadResult> {
         if (LineAnchors.hasAnchor(statement.lineMarker)) {
             return failure(
@@ -167,6 +171,33 @@ export default class ReadProjector {
         }
         if (window.start === null || window.start === undefined || window.end === null || window.end === undefined) {
             return { status: 204, content: "", mimetype: sourceMimetype, channel, range: window.range };
+        }
+        const requestedBytes = window.end - window.start + 1;
+        const ceiling = binaryInputMaximum();
+        if (ceiling >= 0 && requestedBytes > ceiling) {
+            return failure(
+                "bytes-too-large",
+                413,
+                `'${target}' selection holds ${requestedBytes} bytes; the byte read ceiling is ${ceiling}.`,
+                {},
+                { target, requestedBytes, total, ceiling, retryable: false },
+            );
+        }
+        const readTokenLimit = fitOpts?.readTokenLimit ?? fitOpts?.context?.readTokenLimit;
+        const tokenLimit = fitOpts?.weigh === contentWeight && readTokenLimit !== undefined
+            ? await readTokenLimit()
+            : null;
+        if (tokenLimit !== null && Math.ceil(ByteView.renderedHexBodyChars(window.start, window.end) / 2) > tokenLimit) {
+            return {
+                status: 200,
+                content: "00",
+                unmaterializedByteWindow: [window.start, window.end],
+                mimetype: sourceMimetype,
+                channel,
+                startLine: window.start,
+                range: window.range,
+                projection: ByteView.PROJECTION,
+            };
         }
         const content = ByteView.hexLines(await source.read(window.start, window.end));
         return {
@@ -284,6 +315,7 @@ export default class ReadProjector {
                 sourceMimetype,
                 ByteView.CHANNEL,
                 failure,
+                { context: opts.context, readTokenLimit: opts.readTokenLimit, weigh: opts.weigh },
             )), defaultRepresentation);
         }
         let selectedRepresentation = Object.hasOwn(representation.channels, selected)
@@ -326,29 +358,24 @@ export default class ReadProjector {
             && rawMarker.marks[0] === 1
             && rawMarker.marks[1] === -1;
         const hasReadableSibling = Object.hasOwn(representation.channels, "readable");
-        const nativeMediaMimetype = selectedRepresentation.mimetype.startsWith("image/")
-            || selectedRepresentation.mimetype.startsWith("audio/")
-            || selectedRepresentation.mimetype.startsWith("video/")
-            || selectedRepresentation.mimetype === "application/pdf";
         const sourceProjectionOverLimit = isRecord(representation.attributes?.sourceProjection)
             && representation.attributes.sourceProjection.disposition === "input-limit";
         if (
             selected === manifest.defaultChannel
             && statement.matcher === null
-            && nativeMediaMimetype
             && !sourceProjectionOverLimit
             && ((!hasReadableSibling && (rawMarker === null || wholeResourceRead)) || (hasReadableSibling && wholeResourceRead))
             && await MimetypeBinary.isBinaryMimetype(selectedRepresentation.mimetype, mimetypes)
         ) {
-            const mediaSummary = projection !== null
+            const binarySummary = projection !== null
                 ? projection.content
-                : selectedRepresentation.mimetype.startsWith("video/") && bytes !== undefined
+                : bytes !== undefined
                     ? `${selectedRepresentation.mimetype}, ${(await bytes.size()) ?? 0} bytes`
                     : null;
-            if (mediaSummary !== null) {
+            if (binarySummary !== null) {
                 selectedRepresentation = {
                     ...selectedRepresentation,
-                    content: mediaSummary,
+                    content: binarySummary,
                     mimetype: "text/markdown",
                 };
                 mediaProjected = true;
@@ -365,6 +392,7 @@ export default class ReadProjector {
                     selectedRepresentation.mimetype,
                     channel,
                     failure,
+                    { context: opts.context, readTokenLimit: opts.readTokenLimit, weigh: opts.weigh },
                 )), selectedRepresentation, manifest.channels[selected] === "text/stream");
             }
             return failure(
