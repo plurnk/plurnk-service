@@ -10,7 +10,6 @@ import {
 } from "@plurnk/plurnk-contracts";
 import { workingCall } from "../ExpressionSerializer.ts";
 import {
-    COMMENTARY_ASIDE_KEYS,
     EDIT_ITEM_KEYS,
     EDIT_KEYS,
     KILL_KEYS,
@@ -18,6 +17,7 @@ import {
     READ_FIND_KEYS,
     TRANSFER_KEYS,
     applyModelRegexModifiers,
+    findCommentaryAside,
     oldTextToMatcher,
     parseSelectionInput,
     toFindLineMarker,
@@ -270,10 +270,8 @@ export const buildEdit = (
         const resolveItemOwnAside = (item: Readonly<Record<string, unknown>>): string | null => {
             if (typeof item.aside === "string" && item.aside.trim().length > 0) return item.aside.trim();
             if (tier === "model") {
-                for (const key of COMMENTARY_ASIDE_KEYS) {
-                    const val = item[key];
-                    if (typeof val === "string" && val.trim().length > 0) return val.trim();
-                }
+                const found = findCommentaryAside(item);
+                if (found !== null) return found;
             }
             return aside;
         };
