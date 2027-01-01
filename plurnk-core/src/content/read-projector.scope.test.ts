@@ -5,6 +5,7 @@ import { parsePath } from "@plurnk/plurnk-parser";
 import { type LineMarker } from "@plurnk/plurnk-contracts";
 import { Results } from "@plurnk/plurnk-schemes";
 import { Mimetypes, binaryInputMaximum, MimetypeInputLimitError } from "@plurnk/plurnk-mimetypes";
+import { contentWeight } from "../sql/content-weight.ts";
 
 describe("read-projector.scope", () => {
 const project = (marks: LineMarker["marks"], content: string, binary = false) => ReadProjector.project({
@@ -86,4 +87,110 @@ for (const mimetype of ["image/png", "application/pdf", "audio/wav"]) {
         assert.equal(reads, 0);
     });
 }
+
+test("{§binary-parity} {§tokenomics} byte-window READ enforces binaryInputMaximum and readTokenLimit before reading disk bytes (#1891)", async () => {
+    const maximumBytes = binaryInputMaximum();
+    const mimetypes = new Mimetypes();
+    await mimetypes.ready();
+    let reads = 0;
+    const hugeSource = {
+        size: async () => maximumBytes + 64,
+        read: async (start: number, end: number) => {
+            reads += 1;
+            return Uint8Array.from({ length: end - start + 1 }, (_, i) => (start + i) & 0xff);
+        },
+    };
+    const manifest = {
+        name: "file",
+        category: "data" as const,
+        channels: { readable: "text/markdown" },
+        defaultChannel: "body",
+        writableBy: [],
+        volatile: false,
+        modelVisible: true,
+    };
+    const representation = {
+        channels: { body: { content: "", mimetype: "application/gzip", state: "static" as const } },
+    };
+
+    const overBinaryCeiling = await ReadProjector.project({
+        statement: {
+            op: "read", target: parsePath("vendor/archive.tar.gz#bytes"), matcher: null, body: null, headers: null,
+            lineMarker: { marks: [1, -1] }, aside: null, position: { line: 1, column: 1 },
+        },
+        manifest,
+        publishesLineAnchors: false,
+        target: "vendor/archive.tar.gz",
+        identity: "vendor/archive.tar.gz#bytes",
+        mimetypes,
+        representation,
+        bytes: hugeSource,
+    });
+    assert.equal(overBinaryCeiling.status, 413);
+    assert.equal(overBinaryCeiling.problem?.type, "https://problems.plurnk.xyz/scheme/file/bytes-too-large");
+    assert.equal(reads, 0, "oversized #bytes range 1,-1 must not touch ByteSource.read");
+
+    const defaultSummary = await ReadProjector.project({
+        statement: {
+            op: "read", target: parsePath("vendor/archive.tar.gz"), matcher: null, body: null, headers: null,
+            lineMarker: { marks: [1, -1] }, aside: null, position: { line: 1, column: 1 },
+        },
+        manifest,
+        publishesLineAnchors: false,
+        target: "vendor/archive.tar.gz",
+        identity: "vendor/archive.tar.gz",
+        mimetypes,
+        representation,
+        bytes: hugeSource,
+    });
+    assert.equal(defaultSummary.status, 200);
+    assert.equal(defaultSummary.content, `application/gzip, ${maximumBytes + 64} bytes`);
+    assert.equal(defaultSummary.mimetype, "text/markdown");
+    assert.equal(defaultSummary.sourceMimetype, "application/gzip");
+    assert.equal(reads, 0, "default-channel binary summary reads only size(), never disk bytes");
+
+    const smallSlice = await ReadProjector.project({
+        statement: {
+            op: "read", target: parsePath("vendor/archive.tar.gz#bytes"), matcher: null, body: null, headers: null,
+            lineMarker: { marks: [1, 4] }, aside: null, position: { line: 1, column: 1 },
+        },
+        manifest,
+        publishesLineAnchors: false,
+        target: "vendor/archive.tar.gz",
+        identity: "vendor/archive.tar.gz#bytes",
+        mimetypes,
+        representation,
+        bytes: hugeSource,
+    });
+    assert.equal(smallSlice.status, 200);
+    assert.equal(smallSlice.content, "01\n02\n03\n04");
+    assert.equal(reads, 1, "bounded #bytes slice on an oversized binary file still streams O(window) bytes");
+
+    reads = 0;
+    const mediumSource = {
+        size: async () => 14_000_000,
+        read: async () => {
+            reads += 1;
+            throw new Error("14 MiB #bytes read should short-circuit under readTokenLimit before disk I/O");
+        },
+    };
+    const tokenBounded = await ReadProjector.project({
+        statement: {
+            op: "read", target: parsePath("vendor/sqlite-fossil-release.tar.gz#bytes"), matcher: null, body: null, headers: null,
+            lineMarker: { marks: [1, -1] }, aside: null, position: { line: 1, column: 1 },
+        },
+        manifest,
+        publishesLineAnchors: false,
+        target: "vendor/sqlite-fossil-release.tar.gz",
+        identity: "vendor/sqlite-fossil-release.tar.gz#bytes",
+        mimetypes,
+        representation,
+        weigh: contentWeight,
+        readTokenLimit: async () => 65_536,
+        bytes: mediumSource,
+    });
+    assert.equal(tokenBounded.status, 200);
+    assert.deepEqual(tokenBounded.unmaterializedByteWindow, [1, 14_000_000]);
+    assert.equal(reads, 0, "token-bounded 14 MiB range 1,-1 short-circuits before reading disk bytes");
+});
 });

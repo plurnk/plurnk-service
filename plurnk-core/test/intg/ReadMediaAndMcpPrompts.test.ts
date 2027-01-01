@@ -10,7 +10,7 @@ import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
 import { type LineMarker, type ReadStatement } from "@plurnk/plurnk-contracts";
 import { openMigrated, insertWorkspace, insertSession, rootWorkspace } from "./_db.ts";
 import { readThroughScheme, makeSchemeCtx, DEFAULT_MIMETYPES } from "./_scheme.ts";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parsePath } from "@plurnk/plurnk-parser";
@@ -145,12 +145,22 @@ const setup = async () => {
     return { root, db, ctx };
 };
 
-test("{§binary-parity} a binary member reads as hex lines: the first page without a scope, ranges, and 416", async () => {
+test("{§binary-parity} a binary member projects concise default facts and reads raw hex lines on #bytes and byte sub-ranges", async () => {
     const { root, db, ctx } = await setup();
     try {
-        const head = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin"), ctx);
+        const summary = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin"), ctx);
+        assert.equal(summary.status, 200, JSON.stringify(summary.problem));
+        assert.equal(summary.content, "application/octet-stream, 40 bytes");
+        assert.equal(summary.mimetype, "text/markdown");
+        assert.equal(summary.sourceMimetype, "application/octet-stream");
+
+        const wholeSummary = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", { marks: [1, -1] }), ctx);
+        assert.equal(wholeSummary.status, 200);
+        assert.equal(wholeSummary.content, "application/octet-stream, 40 bytes");
+
+        const head = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", undefined, "bytes"), ctx);
         assert.equal(head.status, 200, JSON.stringify(head.problem));
-        assert.equal(head.content, ByteView.hexLines(BLOB), "without a scope, the first page of bytes: 40 fit it ({§packet})");
+        assert.equal(head.content, ByteView.hexLines(BLOB), "without a scope, #bytes returns the first page of bytes: 40 fit it ({§packet})");
         assert.equal(head.startLine, 1);
         assert.equal(head.mimetype, "application/octet-stream", "the source mimetype is never relabelled");
         assert.deepEqual(head.range, { unit: "byte", total: 40, requested: [1, PAGE], returned: [1, 40] });
@@ -162,8 +172,8 @@ test("{§binary-parity} a binary member reads as hex lines: the first page witho
         assert.equal(tail.content, ByteView.hexLines(BLOB.subarray(16)));
         assert.deepEqual(tail.range?.returned, [17, 40]);
 
-        const all = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", { marks: [1, -1] }), ctx);
-        assert.equal(all.content?.split("\n").length, 40, "<1,-1> is the whole resource");
+        const all = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", { marks: [1, -1] }, "bytes"), ctx);
+        assert.equal(all.content?.split("\n").length, 40, "<1,-1> on #bytes is the whole byte view");
 
         const word = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", { marks: [9, 18] }), ctx);
         assert.equal(word.content, ByteView.hexLines(Buffer.from("testword02")), "a byte window pastes straight from FIND evidence");
@@ -225,7 +235,7 @@ test("{§packet} a retrieval without a scope is its first page, whatever its uni
             await EntryCrud.writeEntry({ authority: "", pathname: `page${n}.md` }, { channels: { body: { content: "findable\n", mimetype: "text/markdown" } } }, ctx, "file");
         }
 
-        const bytes = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin"), ctx);
+        const bytes = await readThroughScheme("file", null, bytesReadStmt(root, "blob.bin", undefined, "bytes"), ctx);
         assert.deepEqual(bytes.range, { unit: "byte", total: 40, requested: [1, PAGE], returned: [1, 40] }, "the first page of a byte view, in bytes");
 
         const found = await new File().find(bytesFindStmt("page*.md", "findable"), ctx);
@@ -1122,5 +1132,49 @@ ${step("note")}`),
     });
 }
 }
+});
+
+test("{§read} {§binary-parity} {§tokenomics} glob range \"1,-1\" across a multi-megabyte .tar.gz projects concise binary facts while explicit #bytes range \"1,-1\" short-circuits 413 without reading archive bytes (#1891)", { timeout: 20_000 }, async (t) => {
+    serverProposals(t, "accept");
+    const root = await mkdtemp(join(tmpdir(), "plurnk-tar-glob-1891-"));
+    try {
+        await mkdir(join(root, "vendor"), { recursive: true });
+        const archivePath = join(root, "vendor", "sqlite-fossil-release.tar.gz");
+        await writeFile(archivePath, Buffer.from([0x1f, 0x8b, 0x08, 0x00]));
+        await truncate(archivePath, 14_000_000);
+        await writeFile(
+            join(root, "vendor", "sqlite-fossil-release.tar.gz.sha256"),
+            "0123456789abcdef  sqlite-fossil-release.tar.gz\n",
+        );
+
+        const provider = new Mock({
+            contextWindow: 1_000_000,
+            responses: [
+                mcpMockTurn(
+                    'await plurnk.read({"path":"vendor/**","range":"1,-1"});\n\n'
+                    + 'await plurnk.read({"path":"vendor/sqlite-fossil-release.tar.gz#bytes","range":"1,-1"});\n\n'
+                    + 'await plurnk.note({"text":"Inspected vendor directory."});',
+                ),
+                mcpMockTurn('await plurnk.done({"text":"Completed inspection."});'),
+            ],
+        });
+
+        await withDaemon(provider, async (db, daemon) => {
+            const { workspaceId } = await daemon.createWorkspace({ name: "tar-glob-1891", projectRoot: root });
+            const sessionId = await namedModelSession(daemon, workspaceId, "main");
+            const run = await daemon.runLoop({ workspaceId, sessionId, prompt: "Inspect vendor/**." });
+            const lifecycle = new LoopLifecycle(db);
+            await waitForDb(() => lifecycle.status(run.loopId), (status) => status === 200, { timeoutMs: 15_000 });
+
+            assert.equal(provider.received.length, 2);
+            const turn2Text = provider.received[1].map(chatMessageText).join("\n");
+            assert.match(turn2Text, /application\/octet-stream, 14000000 bytes/u, "default-channel glob read projects concise binary facts with zero error friction");
+            assert.match(turn2Text, /0123456789abcdef {2}sqlite-fossil-release\.tar\.gz/u, "sibling .sha256 text file lands 200 in the same fanout");
+            assert.match(turn2Text, /result-exceeds-budget/u, "explicit #bytes range 1,-1 reports 413 result-exceeds-budget without OOM");
+            assert.match(turn2Text, /14000000 bytes \(\d+ tokens\) exceeds single-read limit/u);
+        });
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
 });
 

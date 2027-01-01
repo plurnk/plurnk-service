@@ -5,6 +5,8 @@ import { Matcher, Results, Slicer, type MatchResult, type ByteSource, type Schem
 import PatternEdits from "./pattern-edits.ts";
 export type { ByteSource } from "@plurnk/plurnk-schemes";
 
+const HEX_ASCII = Uint8Array.from("0123456789abcdef", (ch) => ch.charCodeAt(0));
+
 // The byte view of a resource: one hexadecimal octet per line, so coordinate = line = byte and
 // the text READ/FIND algebra applies unchanged ({§binary-parity}, {§binary-parity}).
 export default class ByteView {
@@ -12,11 +14,27 @@ export default class ByteView {
     static readonly PROJECTION = "hex";
 
     static hex(bytes: Uint8Array): string {
-        return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+        return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("hex");
     }
 
     static hexLines(bytes: Uint8Array): string {
-        return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("\n");
+        if (bytes.byteLength === 0) return "";
+        const out = Buffer.allocUnsafe(bytes.byteLength * 3 - 1);
+        let offset = 0;
+        for (let i = 0; i < bytes.byteLength; i += 1) {
+            if (i > 0) out[offset++] = 0x0a;
+            const byte = bytes[i];
+            out[offset++] = HEX_ASCII[byte >> 4];
+            out[offset++] = HEX_ASCII[byte & 0x0f];
+        }
+        return out.toString("latin1");
+    }
+
+    // Exact rendered UTF-16 character count of a `[start, end]` 1-indexed hex byte-view body
+    // (`PacketBodyFormat.renderContentBody`), computed in O(1) without reading source bytes (#1891).
+    static renderedHexBodyChars(start: number, end: number): number {
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) return 0;
+        return (end - start + 1) * (String(end).length + 4) - 1;
     }
 
     static marker(marker: TextLineMarker | null): { marker: LineMarker | null } | { result: SchemeResult } {

@@ -481,7 +481,10 @@ test("{§binary-parity} public entry writes retain bytes for ordinary byte READs
         assert.equal(written.status, 201);
         const read = await readThroughScheme("notes", new Notes(), readStmt(parsePath("notes:///binary"), { marks: [1, -1] }), ctx);
         assert.equal(read.status, 200);
-        assert.equal(read.content, "00\nff\n80\n41");
+        assert.equal(read.content, "application/octet-stream, 4 bytes");
+        const readHex = await readThroughScheme("notes", new Notes(), readStmt(parsePath("notes:///binary#bytes"), { marks: [1, -1] }), ctx);
+        assert.equal(readHex.status, 200);
+        assert.equal(readHex.content, "00\nff\n80\n41");
         assert.equal((await caps.read("/binary")).entry?.channels.body.mimetype, "application/octet-stream");
     } finally { await db.close(); }
 });
@@ -771,7 +774,10 @@ test("{§skills-sources} live trees preserve authority isolation, pattern compos
         ]);
         const unknownType = await dispatch(copyStmt(parsePath("skill://alpha/binary.bin")!, parsePath("workspace:///copied.bin")!));
         assert.equal(unknownType.status, 201, JSON.stringify(unknownType));
-        const unknownBytes = await dispatch(readStmt(parsePath("workspace:///copied.bin"), { marks: [1, -1] }));
+        const unknownSummary = await dispatch(readStmt(parsePath("workspace:///copied.bin"), { marks: [1, -1] }));
+        assert.equal(unknownSummary.status, 200);
+        assert.equal(unknownSummary.content, "application/octet-stream, 3 bytes");
+        const unknownBytes = await dispatch(readStmt(parsePath("workspace:///copied.bin#bytes"), { marks: [1, -1] }));
         assert.equal(unknownBytes.status, 200);
         assert.equal(unknownBytes.content, "00\nff\n80", "{§copy} an untyped destination preserves every source byte");
         assert.equal((await find("workspace:///copied.bin"))[0]?.mimetype, "application/octet-stream");
@@ -932,7 +938,9 @@ test("{§skills-module} a model discovers a skill and reads its original tree th
         assert.ok(binaryRequest >= 0, "the complete binary READ replays with its turn, before the turn's results");
         const reads = provider.packets[2].slice(binaryRequest).split(/\n\n(?=### log:\/\/\/)/).filter((section) => /^### log:\/\/\/1\/3\/\d+\/read \(skill:\/\/sample\/\S+\) · \d+$/m.test(section));
         assert.equal(reads.length, 3, "the turn's READ receipts follow it, in program order");
-        assert.match(reads.at(-1)!, /\n1:00\n2:ff\n3:81/, "binary assets use the ordinary byte projection");
+        const lastRead = reads.at(-1);
+        assert.ok(lastRead !== undefined);
+        assert.match(lastRead, /\n1:application\/octet-stream, 3 bytes/u, "default binary READ projects concise summary facts (#1891)");
     });
 });
 });

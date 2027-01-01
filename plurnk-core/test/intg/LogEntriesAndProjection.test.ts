@@ -299,7 +299,7 @@ test("{§log-kill-scope}: a byte-view receipt is readable text, not a second bin
         workspaceId: ids.workspaceId, pathname: "/data.bin",
         content: Buffer.from([0, 1, 2, 3]).toString("base64"), mimetype: "application/octet-stream",
     });
-    const sourceRead = await dispatch("await plurnk.read({\"path\":\"workspace:///data.bin\",\"range\":\"1,-1\"});");
+    const sourceRead = await dispatch("await plurnk.read({\"path\":\"workspace:///data.bin#bytes\",\"range\":\"1,-1\"});");
     assert.equal(sourceRead.status, 200);
     assert.equal(sourceRead.projection, "hex");
     assert.equal(sourceRead.mimetype, "application/octet-stream");
@@ -317,7 +317,7 @@ test("{§log-kill-scope}: a byte-view receipt is readable text, not a second bin
     assert.equal((await dispatch(`await plurnk.copy({"from":"${target}","to":"workspace:///hex.txt"});`)).status, 201);
     const copied = await dispatch("await plurnk.read({\"path\":\"workspace:///hex.txt\",\"range\":\"1,-1\"});");
     assert.equal(copied.content, "00\n02\n03");
-    const repeatedSource = await dispatch("await plurnk.read({\"path\":\"workspace:///data.bin\",\"range\":\"1,-1\"});");
+    const repeatedSource = await dispatch("await plurnk.read({\"path\":\"workspace:///data.bin#bytes\",\"range\":\"1,-1\"});");
     assert.equal(repeatedSource.content, sourceRead.content, "the binary source still contains every original byte");
     const original = await db.log_read_by_coordinate.get<{ rx: string }>({ session_id: ids.sessionId, loop_seq: 1, turn_seq: 1, sequence: 1 });
     assert.deepEqual(JSON.parse(original!.rx), sourceRead, "the source mimetype and original byte receipt remain intact in forensic history");

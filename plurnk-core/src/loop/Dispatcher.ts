@@ -49,6 +49,7 @@ import TurnSourceWriter from "../packet/TurnSourceWriter.ts";
 import { detectWaitDeadlock, pendingCompletionEvidence, respondToMessage } from "../session/MessageResponseAndPending.ts";
 import { normalizeModelStatements } from "./StatementNormalization.ts";
 import { LineAnchors } from "../content/index.ts";
+import { contentWeight } from "../sql/content-weight.ts";
 
 export interface NumericEditBatchEntry {
     readonly lead: EditStatement;
@@ -1053,16 +1054,13 @@ export default class Dispatcher {
         return { ...execution, result };
     }
 
-    // {§tokenomics} — a result the model asked for arrives whole when it fits the remaining budget
-    // (and any configured PLURNK_SERVICE_READ_MAX_TOKENS ceiling); otherwise the row is its size
-    // and address — a READ of lines above a single-page fitting prefix — and the result stays where
-    // it was read from.
-    async #fitResult(context: DispatchContext, statement: PlurnkStatement, result: DispatchResult): Promise<DispatchResult> {
-        if (statement.op !== "read" && statement.op !== "find") return result;
-        if (result.status >= 300 || typeof result.content !== "string" || result.content.length === 0) return result;
+    async #resolveReadLimit(
+        context: Pick<DispatchContext, "origin" | "workspaceId" | "fit">,
+        op: PlurnkStatement["op"],
+    ): Promise<{ limit: number | null; remaining: number | null; readCap: number | null }> {
         const remaining = context.fit === undefined ? null : await context.fit.remaining();
         let readCap: number | null = null;
-        if (statement.op === "read" && context.origin === "model") {
+        if (op === "read" && context.origin === "model") {
             const rawCap = await WorkspaceConfig.readEffectiveKey(this.#db, context.workspaceId, "PLURNK_SERVICE_READ_MAX_TOKENS");
             if (rawCap !== undefined && rawCap.length > 0) {
                 const parsed = Number.parseInt(rawCap, 10);
@@ -1072,9 +1070,49 @@ export default class Dispatcher {
         const limit = remaining === null
             ? readCap
             : (readCap === null ? remaining : Math.min(remaining, readCap));
-        if (limit === null) return result;
-        const tokens = await this.#rowTokens(context, statement, result);
-        if (tokens <= limit) return result;
+        return { limit, remaining, readCap };
+    }
+
+    // {§tokenomics} — a result the model asked for arrives whole when it fits the remaining budget
+    // (and any configured PLURNK_SERVICE_READ_MAX_TOKENS ceiling); otherwise the row is its size
+    // and address — a READ of lines above a single-page fitting prefix — and the result stays where
+    // it was read from.
+    static #stripUnmaterialized(
+        source: DispatchResult & { readonly unmaterializedByteWindow?: unknown },
+    ): DispatchResult {
+        const { unmaterializedByteWindow: _omitted, ...rest } = source;
+        return rest;
+    }
+
+    async #fitResult(context: DispatchContext, statement: PlurnkStatement, rawResult: DispatchResult): Promise<DispatchResult> {
+        const rawWindow = "unmaterializedByteWindow" in rawResult ? rawResult.unmaterializedByteWindow : undefined;
+        const unmaterialized: readonly [number, number] | null = Array.isArray(rawWindow)
+            && rawWindow.length === 2
+            && typeof rawWindow[0] === "number"
+            && typeof rawWindow[1] === "number"
+            ? [rawWindow[0], rawWindow[1]]
+            : null;
+        const result: DispatchResult = unmaterialized === null
+            ? rawResult
+            : Dispatcher.#stripUnmaterialized(rawResult);
+        if (statement.op !== "read" && statement.op !== "find") return result;
+        if (result.status >= 300 || typeof result.content !== "string" || result.content.length === 0) return result;
+        const { limit, remaining, readCap } = await this.#resolveReadLimit(context, statement.op);
+        if (limit === null) {
+            if (unmaterialized !== null) {
+                throw new Error("Unmaterialized byte-window placeholder reached #fitResult without an active token limit.");
+            }
+            return result;
+        }
+        const tokens = unmaterialized === null
+            ? await this.#rowTokens(context, statement, result)
+            : await this.#byteWindowRowTokens(context, statement, result, unmaterialized[0], unmaterialized[1]);
+        if (tokens <= limit) {
+            if (unmaterialized !== null) {
+                throw new Error("Unmaterialized byte-window placeholder fit within the active token limit.");
+            }
+            return result;
+        }
         const readMaxTokens: number | undefined = readCap !== null && (remaining === null || readCap < remaining)
             ? readCap
             : undefined;
@@ -1117,6 +1155,23 @@ export default class Dispatcher {
             folded: LogVisibility.serialize(LogVisibility.OPEN), producer: origin === "model" ? "model" : "_plurnk",
         };
         return PacketWire.rowTokens(PacketWire.entryView(row), this.#weighContent, { projectRoot: await this.#workspaceRoot(workspaceId) });
+    }
+
+    async #byteWindowRowTokens(
+        { workspaceId, sessionId, loopId, turnId, sequence, origin }: DispatchContext,
+        statement: PlurnkStatement,
+        result: DispatchResult,
+        start: number,
+        end: number,
+    ): Promise<number> {
+        const record = await this.#logWriter.record({ statement, result, workspaceId, sessionId, loopId, turnId, sequence, origin, curationPlan: null, modelCallId: null });
+        const seqs = await this.#db.engine_loop_turn_seqs.get<{ loop_seq: number; turn_seq: number }>({ loop_id: loopId, turn_id: turnId });
+        if (seqs === undefined) throw new Error(`Dispatcher.#byteWindowRowTokens: loop_turn_seqs returned no row for loop=${loopId} turn=${turnId}`);
+        const row: StoredLogRow = {
+            ...record, id: null, loop_seq: seqs.loop_seq, turn_seq: seqs.turn_seq,
+            folded: LogVisibility.serialize(LogVisibility.OPEN), producer: origin === "model" ? "model" : "_plurnk",
+        };
+        return PacketWire.byteWindowRowTokens(PacketWire.entryView(row), start, end, this.#weighContent, { projectRoot: await this.#workspaceRoot(workspaceId) });
     }
 
     async #notifySettled(context: DispatchContext, logEntryId: number): Promise<void> {
@@ -1206,9 +1261,10 @@ export default class Dispatcher {
     // and never re-derive.
     #buildSchemeCtx(ids: {
         workspaceId: number; sessionId: number; loopId: number; turnId: number; sequence?: number; origin: WriterTier;
+        statement?: PlurnkStatement; fit?: ContextFit;
         client?: { readonly contextSessionId: number | null; readonly actor?: string; readonly capabilityScope?: readonly string[] | null };
     }): PlurnkSchemeContext {
-        const { workspaceId, sessionId, loopId, turnId, sequence, origin, client } = ids;
+        const { workspaceId, sessionId, loopId, turnId, sequence, origin, statement, fit, client } = ids;
         const context: PlurnkSchemeContext = {
             db: this.#db,
             workspaceId, sessionId, loopId, turnId,
@@ -1217,7 +1273,7 @@ export default class Dispatcher {
             ...(client === undefined ? {} : { client }),
             resources: { capture: (targets) => ResourceBindings.using(this.#schemes, context,
                 (bound) => this.#resourceSelector.capture(targets, bound)) },
-            replyToMessage: (statement) => this.#respond(statement, context, loopId),
+            replyToMessage: (replyStmt) => this.#respond(replyStmt, context, loopId),
             signal: this.#loopSignal(loopId),
             streamEventNotify: this.#notify.streamEventNotify,
             wakeSessionNotify: this.#notify.wakeSessionNotify,
@@ -1226,6 +1282,9 @@ export default class Dispatcher {
             injectSession: this.#notify.injectSession,
             mimetypes: this.#mimetypes,
             weigh: this.#weighContent,
+            ...(this.#weighContent === contentWeight && statement?.op === "read"
+                ? { readTokenLimit: async () => (await this.#resolveReadLimit({ origin, workspaceId, fit }, "read")).limit }
+                : {}),
             // {§exec-stream} — a runtime scheme's default channel is its own (stdout), never the
             // catalog fallback `body`; resolved through the same registry the writable gate reads.
             defaultChannelFor: (scheme) => this.#schemes.defaultChannelFor(scheme, context.workspaceId),
