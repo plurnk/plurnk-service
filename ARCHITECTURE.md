@@ -9,6 +9,14 @@ workspace address space, statement AST, consent gate, and causal journal, whethe
 standard ACPv2, MCPv2, Agent Skills, OAuth 2.1, OpenTelemetry, and SSE (`/notifications`). Package
 specifications own behavior; design history lives in Git and Forge issues.
 
+## Specification-first constitution
+
+| Law | Contract |
+| --- | --- |
+| **Falsification-Fence Law** | `plurnk-service`, `plurnk`, `plurnk-web`, `plurnkbot`, `funishments`, and `plurnk-bench` are adversarial falsification witnesses against the Plurnk Specification (in the lineage of Plan 9, SQLite, RFCs, and TeX's `TRIP` test), never downstream customers appeased with local workarounds. Fix the owning primitive or algebra; never patch a wrapper, smuggle state into synthetic strings, or tack an `if` branch onto an overlay. |
+| **Two-Zone Firewall** | Only `plurnk-parser` (RENO, {§reno}) absorbs empirical LLM mess — and only for recurring structural equivalence classes. Everything behind `plurnk-parser` (`plurnk-contracts`, `plurnk-core`, `plurnk-acp`, `plurnk-mcp`, `plurnk-schedule`) is the specification zone: minimal, orthogonal, single-authority, and under unconditional *damnatio memoriae*. |
+| **Anti-Bondo Veto** | Never propose "quick workaround now, real primitive later" — even mid-release or mid-benchmark. A held release or paused benchmark costs nothing; a single leaked workaround degrades the specification's interlocking symmetry. |
+
 ## The seven virtual-machine claims
 
 | Claim | VM contract | What this forbids |

@@ -87,23 +87,23 @@ Name every unpublished dependency candidate passed to `release:check`; remaining
 
 ### Major releases
 
-**Major-bump restraint & next-major retirement ledger:**
+**`MAJOR` boundary and unconditional erasure:**
 
-- Within an active major line (such as `v14.x`), public stability is an explicit requirement: fix spec-violating or broken behaviors directly as `fix` releases, land standards alignments and new capabilities additively as `feat` minors, and never cut a major release for cosmetic wire renames, harmless RFC-permitted extension properties, or ledger housekeeping.
-- A major release is cut **only** on explicit operator alignment for a substantive contract change that could plausibly break an external consumer; the count of deferred items on the next-major ledger (#1854) never triggers a major on its own.
-- When retaining a legacy wire property, query fallback, or environment alias avoids a gratuitous major bump, ship its canonical replacement on the active major line first and record the retained form (owner, files, canonical replacement, and grep/test witness) on the standing next-major retirement ledger (#1854) rather than leaving `TODO` comments in source.
+- `MAJOR` is reserved strictly for real external operator or standards breaks: SQLite in-place upgradeability, documented `PLURNK_*` operator config keys, CLI invocation, the 14-verb VM ISA, and standards-compliant ACPv2 / MCPv2 exterior contracts.
+- Internal lockstep monorepo seams (`ApplicationPort`, `plurnk-core` ↔ `plurnk-acp` internals), bugfixes on spec-violating behavior, and erasing non-standard warts or footguns land immediately as normal `minor`/`fix` changes with total erasure — never retained as dual paths or deferred-retirement ledgers.
+- A major release is cut **only** on explicit operator alignment for a substantive external contract break.
 
 **Major-only maintenance classes:**
 
 - Protocol face or dependency retirements.
 - SQLite migration-chain re-founding ({§db-migrations}).
-- Breaking client- or model-visible wire contract removals or incompatible shape changes (envelopes, receipts, events).
-- Configuration key removals or renames ({§operator-config-precedence}).
-- Model-observable teaching or materialized-address removals.
+- Breaking external operator- or standards-visible wire contract removals or incompatible shape changes (envelopes, receipts, events).
+- Documented external operator `PLURNK_*` configuration key removals or renames ({§operator-config-precedence}).
+- Model-observable 14-verb VM ISA or materialized-address removals.
 
 **The per-major sweep** (executed in order):
 
-1. **Retired-forms ledger drained & grep clean**: drain and close the standing next-major retirement ledger (#1854, opening the empty ledger for the following major) and verify no code, specification, doc, test, migration, comment, or diagnostic names a retired form (`AGENTS.md` § Changes).
+1. **Retired-forms grep clean**: verify no code, specification, doc, test, migration, comment, or diagnostic names a retired form (`AGENTS.md` § Changes).
 2. **Migration baseline flattened**: baseline squashed to the previous major's terminal schema, shape hashes re-frozen, and `plurnk-core/test/intg/machine-process.test.ts` scoped to the new floor ({§db-migrations}).
 3. **Clients migrated**: `test:client-conformance` and `test:web-conformance` green at the release commits ({§acp-first-party-client-conformance}).
 4. **Bench lanes relocked**: `../plurnk-bench` lanes relocked to the release commits (`relock.sh`).
