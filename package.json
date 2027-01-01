@@ -59,6 +59,7 @@
         "audit:unused": "knip --config scripts/audit/knip.json --no-progress --no-config-hints",
         "audit:clones": "node scripts/audit/clones.mjs",
         "audit:reno": "node --conditions=plurnk-dev scripts/reno-census.mjs",
+        "spec:parity": "node scripts/spec-clause-parity.mjs",
         "source:check": "oxlint --type-aware --report-unused-disable-directives .",
         "docs:check": "markdownlint-cli2",
         "changelog": "node scripts/changelog.mjs",
