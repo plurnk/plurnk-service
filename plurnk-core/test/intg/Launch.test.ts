@@ -589,12 +589,12 @@ for (const order of ["the consumer set up first", "plurnk-auth set up first"] as
             resource: string;
             authorization_servers: string[];
             client_id?: string;
-            redirect_uri: string;
+            redirect_uri?: string;
         };
         assert.equal(metadata.resource, base);
         assert.deepEqual(metadata.authorization_servers, ["https://id.example.com"]);
-        assert.equal(metadata.client_id, "plurnk-web");
-        assert.equal(metadata.redirect_uri, `${base}/auth/callback`);
+        assert.equal(metadata.client_id, undefined);
+        assert.equal(metadata.redirect_uri, undefined);
     });
 }
 });

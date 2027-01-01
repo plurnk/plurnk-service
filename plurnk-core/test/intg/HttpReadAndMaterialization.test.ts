@@ -658,8 +658,9 @@ test("{§http-lifecycle} a direct PDF retains its complete bytes beside facts an
 
         const reread = await readHttp(http, statement({ marks: [1] }, "/paper.pdf"), ctx);
         assert.equal(reread.status, 200);
-        assert.equal(reread.content, "25");
-        assert.equal(reread.mimetype, "application/pdf");
+        assert.match(reread.content ?? "", /^PDF document, 1 page, \d+ bytes$/u);
+        assert.equal(reread.mimetype, "text/markdown");
+        assert.equal(reread.sourceMimetype, "application/pdf");
         const facts = await readHttp(http, parsedRead("https://93.184.216.34/paper.pdf#readable"), ctx);
         assert.equal(facts.status, 200);
         assert.match(facts.content ?? "", /^PDF document, 1 page, \d+ bytes$/u);
