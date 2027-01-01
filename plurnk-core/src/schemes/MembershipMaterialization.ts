@@ -171,7 +171,9 @@ export default class MembershipMaterialization {
             ? null : await FileSnapshot.acquire(path, sourceMaterialization.maximumBytes);
         if (sourceMaterialization.disposition !== "input-limit"
             && (acquired === null || acquired.bytes === null || acquired.canonical !== canonical
-                || acquired.fingerprint !== observed.fingerprint)) return null;
+                || acquired.fingerprint !== observed.fingerprint)) {
+            return MembershipMaterialization.#materializeMoving(pathname, path, canonical, ctx, identities);
+        }
         const revision = acquired?.revision ?? { canonical, fingerprint: observed.fingerprint, hash: null };
         const sig = JSON.stringify(revision);
         const unchanged = known !== undefined && known.synced_sig === sig;
@@ -201,7 +203,7 @@ export default class MembershipMaterialization {
                     content: "", mimetype, producerResult: FileMaterialization.failure(pathname, sourceMaterialization),
                 } },
                 attributes: FileMaterialization.attributes(sourceMaterialization),
-            }, ctx, ageSettledBeforeAcquire ? cacheKey : null);
+            }, ctx, ageSettledBeforeAcquire ? cacheKey : null, identities);
         }
         if (acquired === null || acquired.bytes === null) throw new Error("File materialization has no acquired source bytes.");
         if (await MimetypeBinary.isBinaryMimetype(mimetype, ctx.mimetypes)) {
@@ -211,12 +213,12 @@ export default class MembershipMaterialization {
                 ctx,
                 identities,
             );
-            return MembershipMaterialization.#publish(pathname, path, revision, entry, ctx, ageSettledBeforeAcquire ? cacheKey : null);
+            return MembershipMaterialization.#publish(pathname, path, revision, entry, ctx, ageSettledBeforeAcquire ? cacheKey : null, identities);
         }
         return MembershipMaterialization.#publish(pathname, path, revision, {
             channels: { body: { content: acquired.bytes.toString("utf8"), mimetype } },
             attributes: FileMaterialization.attributes(sourceMaterialization),
-        }, ctx, ageSettledBeforeAcquire ? cacheKey : null);
+        }, ctx, ageSettledBeforeAcquire ? cacheKey : null, identities);
     }
 
 
@@ -284,6 +286,90 @@ export default class MembershipMaterialization {
     }
 
 
+    static async #materializeMoving(
+        pathname: string,
+        path: string,
+        canonical: string,
+        ctx: PlurnkSchemeContext,
+        identities: Map<string, Promise<string>>,
+    ): Promise<FsDivergence | null> {
+        return FileSnapshot.serialize(canonical, () =>
+            MembershipMaterialization.#materializeMovingLocked(pathname, path, canonical, ctx, identities));
+    }
+
+    // {§file-snapshot-revision} (#1892): when concurrent external writes prevent stamping a settled
+    // FileRevision and SQLite does not already hold the current on-disk revision, publish a bounded
+    // point-in-time prefix with `synced_sig = NULL` so READ/FIND succeed while EDIT/KILL stay 409.
+    static async #materializeMovingLocked(
+        pathname: string,
+        path: string,
+        canonical: string,
+        ctx: PlurnkSchemeContext,
+        identities: Map<string, Promise<string>>,
+        knownPrior?: { synced_sig: string | null; content: string | null },
+    ): Promise<FsDivergence | null> {
+        const observed = await FileSnapshot.observe(path);
+        if (observed === null || !observed.stats.isFile() || observed.canonical !== canonical) {
+            return null;
+        }
+        const prior = knownPrior ?? await ctx.db.crud_read_file_snapshot.get<{
+            synced_sig: string | null; content: string | null;
+        }>({ workspace_id: ctx.workspaceId, pathname });
+        const previous = FileSnapshot.decode(prior?.synced_sig ?? null);
+        if (previous !== null && previous.canonical === observed.canonical && previous.fingerprint === observed.fingerprint) {
+            return null;
+        }
+        const maximumBytes = FileMaterialization.maximumBytes();
+        const moving = await FileSnapshot.acquireMovingPrefix(path, maximumBytes);
+        if (moving === null || moving.canonical !== canonical) return null;
+        const afterRead = await FileSnapshot.observe(path);
+        if (previous !== null && afterRead !== null && previous.canonical === afterRead.canonical && previous.fingerprint === afterRead.fingerprint) {
+            return null;
+        }
+        const sourceMaterialization = FileMaterialization.classify(moving.observedBytes);
+        const bytes = moving.bytes;
+        const source: ByteSource | null = bytes === null ? null : {
+            size: async () => bytes.length,
+            read: async (start, end) => bytes.subarray(start - 1, end),
+        };
+        const mimetype = source === null
+            ? await FileMaterialization.detectMimetype(moving.canonical, ctx.mimetypes)
+            : await FileMaterialization.detectSourceMimetype(moving.canonical, source, ctx.mimetypes);
+        let entry: EntryData;
+        if (sourceMaterialization.disposition === "input-limit") {
+            entry = {
+                channels: { body: {
+                    content: "", mimetype, producerResult: FileMaterialization.failure(pathname, sourceMaterialization),
+                } },
+                attributes: FileMaterialization.attributes(sourceMaterialization),
+            };
+        } else if (bytes === null) {
+            return null;
+        } else if (await MimetypeBinary.isBinaryMimetype(mimetype, ctx.mimetypes)) {
+            entry = await MembershipMaterialization.#binaryEntry(
+                { path: moving.canonical, content: bytes },
+                mimetype,
+                ctx,
+                identities,
+            );
+        } else {
+            entry = {
+                channels: { body: { content: bytes.toString("utf8"), mimetype } },
+                attributes: FileMaterialization.attributes(sourceMaterialization),
+            };
+        }
+        MembershipMaterialization.invalidate(ctx.db, ctx.workspaceId, pathname);
+        const result = await EntryCrud.writeEntry({ authority: "", pathname }, entry, ctx, "file");
+        const content = entry.channels.body?.content ?? "";
+        const projection = entry.attributes?.sourceProjection;
+        const changed = prior?.content != null && prior.content !== content
+            && (projection === undefined || (isRecord(projection) && projection.disposition === "projected"));
+        if ((changed || prior?.synced_sig === ABSENT_SIG) && result.entryId !== null) {
+            return { pathname, entryId: result.entryId, channel: "body", before: prior?.content ?? "", after: content };
+        }
+        return null;
+    }
+
     // {§env-delta}: only settled source changes produce divergence evidence.
     static async #publish(
         pathname: string,
@@ -292,6 +378,7 @@ export default class MembershipMaterialization {
         entry: EntryData,
         ctx: PlurnkSchemeContext,
         settledCacheKey: string | null = null,
+        identities: Map<string, Promise<string>> = new Map(),
     ): Promise<FsDivergence | null> {
         const canonical = revision?.canonical ?? await FileSnapshot.prospectivePath(path);
         return FileSnapshot.serialize(canonical, async () => {
@@ -299,10 +386,21 @@ export default class MembershipMaterialization {
                 if (await FileSnapshot.observe(path) !== null || await FileSnapshot.prospectivePath(path) !== canonical) return null;
             } else if (revision.hash === null) {
                 const current = await FileSnapshot.observe(path);
-                if (current?.canonical !== canonical || current.fingerprint !== revision.fingerprint) return null;
+                if (current?.canonical !== canonical || current.fingerprint !== revision.fingerprint) {
+                    return MembershipMaterialization.#materializeMovingLocked(pathname, path, canonical, ctx, identities);
+                }
             } else {
                 const current = await FileSnapshot.acquire(path, null);
-                if (current === null || !FileSnapshot.matches(revision, current.revision)) return null;
+                if (current === null || !FileSnapshot.matches(revision, current.revision)) {
+                    const prior = await ctx.db.crud_read_file_snapshot.get<{
+                        synced_sig: string | null; content: string | null;
+                    }>({ workspace_id: ctx.workspaceId, pathname });
+                    const previous = FileSnapshot.decode(prior?.synced_sig ?? null);
+                    if (current !== null && previous !== null && FileSnapshot.matches(previous, current.revision)) {
+                        return null;
+                    }
+                    return MembershipMaterialization.#materializeMovingLocked(pathname, path, canonical, ctx, identities, prior);
+                }
             }
             const prior = await ctx.db.crud_read_file_snapshot.get<{
                 synced_sig: string | null; content: string | null;

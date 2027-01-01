@@ -21,6 +21,12 @@ export interface AcquiredFile extends FileObservation {
     readonly bytes: Buffer | null;
 }
 
+export interface MovingFilePrefix {
+    readonly canonical: string;
+    readonly observedBytes: number;
+    readonly bytes: Buffer | null;
+}
+
 // {§file-snapshot-revision}, {§file-snapshot-revision}, {§file-snapshot-revision}
 export default class FileSnapshot {
     static readonly #commits = new Map<string, Promise<void>>();
@@ -122,6 +128,44 @@ export default class FileSnapshot {
             ...observed,
             revision: { canonical: observed.canonical, fingerprint: observed.fingerprint, hash: hash.digest("hex") },
             bytes: maximumBytes !== null ? Buffer.concat(chunks, length) : null,
+        };
+    }
+
+    // Read a bounded point-in-time prefix from one descriptor when concurrent external appends
+    // prevent capturing an immutable FileRevision (#1892).
+    static async acquireMovingPrefix(path: string, maximumBytes: number | null): Promise<MovingFilePrefix | null> {
+        const observed = await FileSnapshot.observe(path);
+        if (observed === null || !observed.stats.isFile()) return null;
+        let handle;
+        try {
+            handle = await fs.open(observed.canonical, "r");
+        } catch (cause) {
+            if (errnoCode(cause) === "ENOENT") return null;
+            throw cause;
+        }
+        await using descriptor = handle;
+        const initial = await descriptor.stat({ bigint: true });
+        if (!initial.isFile() || initial.dev !== observed.stats.dev || initial.ino !== observed.stats.ino) return null;
+        const observedBytes = Number(initial.size);
+        if (maximumBytes !== null && maximumBytes >= 0 && initial.size > BigInt(maximumBytes)) {
+            return { canonical: observed.canonical, observedBytes, bytes: null };
+        }
+        const chunks: Buffer[] = [];
+        let length = 0;
+        if (initial.size > 0n && maximumBytes !== null) {
+            for await (const chunk of descriptor.createReadStream({ autoClose: false, start: 0, end: Number(initial.size) - 1 })) {
+                if (!Buffer.isBuffer(chunk)) throw new TypeError("A file snapshot read a chunk that is not a Buffer.");
+                const bytes = chunk;
+                length += bytes.length;
+                chunks.push(bytes);
+            }
+        }
+        const final = await descriptor.stat({ bigint: true });
+        if (!final.isFile() || final.dev !== initial.dev || final.ino !== initial.ino) return null;
+        return {
+            canonical: observed.canonical,
+            observedBytes,
+            bytes: maximumBytes === null ? null : Buffer.concat(chunks, length),
         };
     }
 }

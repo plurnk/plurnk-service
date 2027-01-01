@@ -17,6 +17,7 @@ import DbProjectionCaps from "./caps/DbProjectionCaps.ts";
 import NativeContent from "./NativeContent.ts";
 import FileAddress from "../sql/FileAddress.ts";
 import ToolResources from "../teaching/ToolResources.ts";
+import MembershipMaterialization from "./MembershipMaterialization.ts";
 
 // Shared static-method helpers for workspace entry-bearing schemes.
 // Each scheme passes its manifest; helpers extract scheme name, channels,
@@ -513,12 +514,23 @@ export default class EntryOps {
         const visible = (scheme === "mcp" || scheme === "plurnk" || scheme === "workspace") && ctx.referenceVisibility !== undefined
             ? await ctx.referenceVisibility(scheme)
             : undefined;
-        const storedMeta = visible !== undefined && !visible(pathname)
+        let storedMeta = visible !== undefined && !visible(pathname)
             ? { status: 404, entryId: null, channels: {} }
             : await EntryCrud.readEntryMeta({ authority, pathname }, ctx, scheme);
+        if (
+            storedMeta.entryId !== null
+            && scheme === "file"
+            && Object.keys(storedMeta.channels).length === 0
+            && projectRoot !== null
+            && ctx.mimetypes !== undefined
+            && ctx.weigh !== undefined
+        ) {
+            await MembershipMaterialization.materializeMember(pathname, projectRoot, ctx, new Map());
+            storedMeta = await EntryCrud.readEntryMeta({ authority, pathname }, ctx, scheme);
+        }
         // {§read} + {§fs-namespace} — ENOENT carries its fact, the RESOLVED name in wire
         // canon: the model distinguishes wrong-address from wrong-range by the strings alone.
-        if (storedMeta.entryId === null) {
+        if (storedMeta.entryId === null || (scheme === "file" && Object.keys(storedMeta.channels).length === 0)) {
             const extensions = missExtensions(scheme, path);
             const recovery = storedMeta.problem?.recovery;
             return failure(
