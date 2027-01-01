@@ -31,7 +31,7 @@ import {
 } from "../session-commands.ts";
 import {
     assertPeerSessionCeiling,
-    computeEffectiveSessionOwnerPosture,
+    OWNER_ADDRESS,
     evaluatePeerCapabilities,
     extractPlurnkMeta,
     parseRequestedSessionScope,
@@ -226,36 +226,25 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     plurnkMeta.tools !== undefined ||
                     existingBound.control !== true)
             ) {
-                const priorFallback =
-                    existingBound.control === true &&
-                    existingBound.ownerInteractive !== undefined &&
-                    existingBound.ownerTools !== undefined
-                        ? {
-                              interactive: existingBound.ownerInteractive,
-                              tools: existingBound.ownerTools,
-                          }
-                        : undefined;
-                const peerPosture = resolveAcpOwnerPosture(plurnkMeta, priorFallback);
+                const peerPosture = resolveAcpOwnerPosture(plurnkMeta);
                 existingBound.control = true;
-                existingBound.ownerInteractive = peerPosture.interactive;
-                existingBound.ownerTools = peerPosture.tools;
-                const effectivePosture = computeEffectiveSessionOwnerPosture(
-                    peerPosture,
-                    peer,
-                    bound.workspaceId,
-                    bound.sessionId,
-                    peers,
-                );
-                await seam.registerSessionOwner(bound.workspaceId, {
-                    address: effectivePosture.address,
-                    tools: [...effectivePosture.tools],
-                    interactive: effectivePosture.interactive,
-                });
-                await seam.claimSessionOwner({
-                    workspaceId: bound.workspaceId,
-                    sessionId: bound.sessionId,
-                    owner: effectivePosture.address,
-                });
+                if (typeof seam.acquireSessionControl === "function") {
+                    await seam.acquireSessionControl({
+                        workspaceId: bound.workspaceId,
+                        sessionId: bound.sessionId,
+                        controllerId: peer.controllerId,
+                        owner: OWNER_ADDRESS,
+                        interactive: peerPosture.interactive,
+                        tools: [...peerPosture.tools],
+                    });
+                } else {
+                    await seam.claimSessionOwner({
+                        workspaceId: bound.workspaceId,
+                        sessionId: bound.sessionId,
+                        owner: OWNER_ADDRESS,
+                        posture: { interactive: peerPosture.interactive, tools: [...peerPosture.tools] },
+                    });
+                }
             }
             const callerIdentity = resolveCallerIdentity(
                 seam,

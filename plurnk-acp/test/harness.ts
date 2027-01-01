@@ -457,6 +457,8 @@ export const createHarness = async (options?: {
             },
         ],
     ]);
+    const sessionOwnerPostures = new Map<string, { readonly interactive: boolean; readonly tools: readonly string[] }>();
+    const sessionControlLeases = new Map<string, Map<string, { readonly owner: string; readonly interactive: boolean; readonly tools: readonly string[] }>>();
 
     const port: Harness["port"] = {
         workspaces,
@@ -538,7 +540,18 @@ export const createHarness = async (options?: {
                 interactive: owner.interactive,
             });
         },
-        claimSessionOwner: async ({ workspaceId, sessionId, owner }) => {
+        readSessionOwner: async ({ workspaceId, sessionId }) => {
+            const sess = sessions.find((s) => s.workspaceId === workspaceId && s.id === sessionId);
+            const owner = sess?.owner ?? "acp://operator";
+            const registered = sessionOwners.get(`${workspaceId}\0${owner}`);
+            const override = sessionOwnerPostures.get(`${workspaceId}:${sessionId}`);
+            return {
+                address: owner,
+                tools: override !== undefined ? [...override.tools] : (registered !== undefined ? [...registered.tools] : ["request_approval", "question", "mcp_input_required"]),
+                interactive: override !== undefined ? override.interactive : (registered?.interactive ?? true),
+            };
+        },
+        claimSessionOwner: async ({ workspaceId, sessionId, owner, posture }) => {
             const subtree = new Set<number>([sessionId]);
             let changed = true;
             while (changed) {
@@ -558,6 +571,14 @@ export const createHarness = async (options?: {
             for (const s of sessions) {
                 if (s.workspaceId === workspaceId && subtree.has(s.id)) {
                     s.owner = owner;
+                    if (posture !== undefined) {
+                        sessionOwnerPostures.set(`${workspaceId}:${s.id}`, {
+                            interactive: posture.interactive,
+                            tools: [...posture.tools],
+                        });
+                    } else {
+                        sessionOwnerPostures.delete(`${workspaceId}:${s.id}`);
+                    }
                 }
             }
             for (let i = 0; i < interactions.length; i += 1) {
@@ -569,9 +590,59 @@ export const createHarness = async (options?: {
             const registered = sessionOwners.get(`${workspaceId}\0${owner}`);
             return {
                 address: owner,
-                tools: registered !== undefined ? [...registered.tools] : ["request_approval", "question", "mcp_input_required"],
-                interactive: registered?.interactive ?? true,
+                tools: posture !== undefined ? [...posture.tools] : (registered !== undefined ? [...registered.tools] : ["request_approval", "question", "mcp_input_required"]),
+                interactive: posture !== undefined ? posture.interactive : (registered?.interactive ?? true),
             };
+        },
+        acquireSessionControl: async ({ workspaceId, sessionId, controllerId, owner, interactive, tools }) => {
+            const key = `${workspaceId}:${sessionId}`;
+            let leases = sessionControlLeases.get(key);
+            if (leases === undefined) {
+                leases = new Map();
+                sessionControlLeases.set(key, leases);
+            }
+            leases.set(controllerId, { owner, interactive, tools: [...tools] });
+            let effInteractive = false;
+            const effTools = new Set<string>();
+            for (const lease of leases.values()) {
+                if (lease.interactive) effInteractive = true;
+                for (const t of lease.tools) effTools.add(t);
+            }
+            return port.claimSessionOwner({
+                workspaceId,
+                sessionId,
+                owner,
+                posture: { interactive: effInteractive, tools: [...effTools] },
+            });
+        },
+        releaseSessionControl: async ({ controllerId, workspaceId, sessionId }) => {
+            for (const [key, leases] of [...sessionControlLeases.entries()]) {
+                if (!leases.has(controllerId)) continue;
+                const [wsText, sessText] = key.split(":");
+                const wsId = Number(wsText);
+                const sId = Number(sessText);
+                if (workspaceId !== undefined && wsId !== workspaceId) continue;
+                if (sessionId !== undefined && sId !== sessionId) continue;
+                leases.delete(controllerId);
+                if (leases.size === 0) {
+                    sessionControlLeases.delete(key);
+                    continue;
+                }
+                let effOwner = "acp://operator";
+                let effInteractive = false;
+                const effTools = new Set<string>();
+                for (const lease of leases.values()) {
+                    effOwner = lease.owner;
+                    if (lease.interactive) effInteractive = true;
+                    for (const t of lease.tools) effTools.add(t);
+                }
+                await port.claimSessionOwner({
+                    workspaceId: wsId,
+                    sessionId: sId,
+                    owner: effOwner,
+                    posture: { interactive: effInteractive, tools: [...effTools] },
+                });
+            }
         },
         configurationNotices: () => [],
         listClientDisplayCapabilities: async () => [],

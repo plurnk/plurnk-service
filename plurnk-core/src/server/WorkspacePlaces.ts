@@ -42,7 +42,7 @@ import ProjectRootPolicy from "../config/ProjectRootPolicy.ts";
 import Results from "../sql/results.ts";
 import RuntimeSession from "../session/RuntimeSession.ts";
 import { SessionNameConflictError } from "../session/SessionName.ts";
-import SessionOwners from "../session/SessionOwners.ts";
+import SessionOwners, { SessionControlLeases } from "../session/SessionOwners.ts";
 import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 import { observed } from "../observe/spans.ts";
 import ClientInput from "./client-input.ts";
@@ -160,18 +160,90 @@ export default class WorkspacePlaces {
         }
     }
 
+    readonly #controlLeases = new SessionControlLeases();
+
+    clearControlLeases(): void {
+        this.#controlLeases.clear();
+    }
+
+    clearWorkspaceControlLeases(workspaceId: number): void {
+        this.#controlLeases.clearWorkspace(workspaceId);
+    }
+
+    clearSessionControlLeases(workspaceId: number, sessionId: number): void {
+        this.#controlLeases.clearSession(workspaceId, sessionId);
+    }
+
     async registerSessionOwner(workspaceId: number, owner: SessionOwner): Promise<void> {
         const id = ClientInput.assertId("registerSessionOwner", "workspaceId", workspaceId);
         await SessionOwners.register(this.#db, id, owner);
     }
 
-    async claimSessionOwner(args: { workspaceId: number; sessionId: number; owner: string }): Promise<SessionOwner> {
+    async readSessionOwner(args: { readonly workspaceId: number; readonly sessionId: number }): Promise<SessionOwner> {
+        const workspaceId = ClientInput.assertId("readSessionOwner", "workspaceId", args.workspaceId);
+        const sessionId = ClientInput.assertId("readSessionOwner", "sessionId", args.sessionId);
+        const session = await this.readSession({ workspaceId, identity: { id: sessionId } });
+        if (session === null) throw daemonFailure("session:owner", "session-not-found", 404,
+            `Session ${sessionId} does not belong to workspace ${workspaceId}.`, { workspaceId, sessionId });
+        return SessionOwners.read(this.#db, sessionId);
+    }
+
+    async claimSessionOwner(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly owner: string;
+        readonly posture?: { readonly interactive: boolean; readonly tools: readonly string[] };
+    }): Promise<SessionOwner> {
         const workspaceId = ClientInput.assertId("claimSessionOwner", "workspaceId", args.workspaceId);
         const sessionId = ClientInput.assertId("claimSessionOwner", "sessionId", args.sessionId);
         const session = await this.readSession({ workspaceId, identity: { id: sessionId } });
         if (session === null) throw daemonFailure("session:owner", "session-not-found", 404,
             `Session ${sessionId} does not belong to workspace ${workspaceId}.`, { workspaceId, sessionId });
-        return SessionOwners.claim(this.#db, workspaceId, sessionId, args.owner);
+        return SessionOwners.claim(this.#db, workspaceId, sessionId, args.owner, args.posture);
+    }
+
+    async acquireSessionControl(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly controllerId: string;
+        readonly owner: string;
+        readonly interactive: boolean;
+        readonly tools: readonly string[];
+    }): Promise<SessionOwner> {
+        const workspaceId = ClientInput.assertId("acquireSessionControl", "workspaceId", args.workspaceId);
+        const sessionId = ClientInput.assertId("acquireSessionControl", "sessionId", args.sessionId);
+        const controllerId = typeof args.controllerId === "string" ? args.controllerId.trim() : "";
+        if (controllerId.length === 0) {
+            throw daemonFailure("session:owner", "controller-id-required", 400,
+                "acquireSessionControl requires a non-empty controllerId.", { workspaceId, sessionId });
+        }
+        const session = await this.readSession({ workspaceId, identity: { id: sessionId } });
+        if (session === null) throw daemonFailure("session:owner", "session-not-found", 404,
+            `Session ${sessionId} does not belong to workspace ${workspaceId}.`, { workspaceId, sessionId });
+        return this.#controlLeases.acquire(this.#db, {
+            workspaceId,
+            sessionId,
+            controllerId,
+            owner: args.owner,
+            interactive: args.interactive,
+            tools: args.tools,
+        });
+    }
+
+    async releaseSessionControl(args: {
+        readonly controllerId: string;
+        readonly workspaceId?: number;
+        readonly sessionId?: number;
+    }): Promise<void> {
+        const controllerId = typeof args.controllerId === "string" ? args.controllerId.trim() : "";
+        if (controllerId.length === 0) return;
+        const workspaceId = args.workspaceId === undefined ? undefined : ClientInput.assertId("releaseSessionControl", "workspaceId", args.workspaceId);
+        const sessionId = args.sessionId === undefined ? undefined : ClientInput.assertId("releaseSessionControl", "sessionId", args.sessionId);
+        await this.#controlLeases.release(this.#db, {
+            controllerId,
+            ...(workspaceId === undefined ? {} : { workspaceId }),
+            ...(sessionId === undefined ? {} : { sessionId }),
+        });
     }
 
     async ensureRuntimeSession(workspaceId: number): Promise<number> {
@@ -675,6 +747,7 @@ export default class WorkspacePlaces {
             deletedFiles,
             reclaimedBytes: reclaimed.reclaimedBytes,
         };
+        this.clearWorkspaceControlLeases(workspaceId);
         // {§notifications}
         this.#broadcast("all", "xyz.plurnk.workspace.deleted", result);
         return result;
@@ -691,6 +764,7 @@ export default class WorkspacePlaces {
         const deletion = await Places.deleteSession(this.#db, (id) => this.#placeGates(id), workspaceId, sessionId);
         for (const removedId of deletion.sessionIds) {
             this.#explicitVisibilitySessions.delete(removedId);
+            this.clearSessionControlLeases(workspaceId, removedId);
         }
         const reclaimed = storage === null || storage === undefined
             ? null

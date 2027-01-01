@@ -1097,14 +1097,14 @@ test("{§db-migrations}: a database from before the 13.0.0 support floor or from
             new RegExp(`database schema \\(version ${version}\\) precedes the 13\\.0\\.0 support floor \\(schema version 41\\); point PLURNK_SERVICE_DB_PATH at a new file or move the database`),
         );
     }
-    for (const futureVersion of [44, 99]) {
+    for (const futureVersion of [45, 99]) {
         const newerPath = await baseline(t, V13_0_0_BASELINE);
         const raw = new DatabaseSync(newerPath);
         try { raw.exec(`PRAGMA user_version = ${futureVersion};`); }
         finally { raw.close(); }
         await assert.rejects(
             () => openMigrated(newerPath),
-            new RegExp(`database schema \\(version ${futureVersion}\\) is newer than this build \\(schema version 43\\); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file`),
+            new RegExp(`database schema \\(version ${futureVersion}\\) is newer than this build \\(schema version 44\\); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file`),
         );
     }
 });
@@ -1112,7 +1112,7 @@ test("{§db-migrations}: a database from before the 13.0.0 support floor or from
 test("{§db-migrations}: versions are consecutive from the 13.0.0 baseline and a fresh database lands on the last", async () => {
     const versions = SqlRiteCore.loadChunks({ dir: MIGRATIONS_DIR }).MIGRATE.map(({ version }) => version);
     assert.deepEqual(versions, versions.map((_, index) => index + V13_0_0_BASELINE.version), "versions are numbered consecutively from the 13.0.0 baseline with no gaps");
-    assert.equal(versions.at(-1), 43, "the latest chapter version is present");
+    assert.equal(versions.at(-1), 44, "the latest chapter version is present");
     const db = await openMigrated();
     try {
         const row = await db.test_schema_version.get<{ v: number }>({});
@@ -1139,8 +1139,12 @@ test("{§db-migrations}: tagged 13.0.0 (v41) keeps its released shape and a boot
         before.exec(`
             PRAGMA foreign_keys = ON;
             INSERT INTO workspaces (id, name) VALUES (1, 'prod-v13');
-            INSERT OR IGNORE INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
-            INSERT INTO sessions (id, workspace_id, name, origin, capability_scope) VALUES (1, 1, 'root', 'model', '["files:read"]');
+            INSERT OR IGNORE INTO session_owners (workspace_id, address, tools, interactive) VALUES
+                (1, '_plurnk', '[]', 0),
+                (1, 'acp://operator/noninteractive?tools=request_approval', '["request_approval"]', 0);
+            INSERT INTO sessions (id, workspace_id, name, origin, owner, capability_scope) VALUES
+                (1, 1, 'root', 'model', '_plurnk', '["files:read"]'),
+                (2, 1, 'legacy-room', 'model', 'acp://operator/noninteractive?tools=request_approval', NULL);
             INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
                 (1, 1, 1, 200, 'hello', -1, '{"status":200}');
             INSERT INTO contents (id, hash, content) VALUES (1, '${itemHash}', '${itemText}');
@@ -1168,7 +1172,19 @@ test("{§db-migrations}: tagged 13.0.0 (v41) keeps its released shape and a boot
 
     const after = new DatabaseSync(path, { readOnly: true });
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 43);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 44);
+        const migratedRoom = after.prepare("SELECT owner, owner_interactive, owner_tools FROM sessions WHERE id = 2").get() as {
+            owner: string;
+            owner_interactive: number | null;
+            owner_tools: string | null;
+        };
+        assert.deepEqual({ ...migratedRoom }, {
+            owner: "acp://operator",
+            owner_interactive: 0,
+            owner_tools: '["request_approval"]',
+        }, "migration 044 normalizes legacy synthetic owner addresses into sessions.owner_interactive/owner_tools");
+        const syntheticLeft = (after.prepare("SELECT COUNT(*) AS n FROM session_owners WHERE address LIKE 'acp://operator/%' OR address LIKE 'acp://operator?%'").get() as { n: number }).n;
+        assert.equal(syntheticLeft, 0, "migration 044 deletes synthetic session_owners rows");
         const inlineLeft = (after.prepare("SELECT COUNT(*) AS n FROM turns WHERE packet IS NOT NULL AND json_type(packet, '$.assistantReplay') IS NOT NULL").get() as { n: number }).n;
         assert.equal(inlineLeft, 0, "migration 043 strips inline assistantReplay from turns.packet");
         const replayRows = (after.prepare("SELECT COUNT(*) AS total, COUNT(DISTINCT content_id) AS distinctContents FROM turn_assistant_replays").get() as { total: number; distinctContents: number });

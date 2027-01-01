@@ -150,8 +150,6 @@ export interface BoundSession {
     capabilityScope: SessionCapabilityScope;
     visibility: SessionVisibility;
     control?: boolean;
-    ownerInteractive?: boolean;
-    ownerTools?: readonly string[];
     isolatedActorId?: string;
     deliveredMessageIds?: Set<string>;
     readonly translator: SessionTranslator;
@@ -161,6 +159,7 @@ export interface BoundSession {
 }
 
 export interface AcpPeer extends Partial<AdmittedBearerIdentity> {
+    readonly controllerId: string;
     readonly sessions: Map<string, BoundSession>;
     readonly closedSessions?: Set<string>;
     client: AgentContext | null;
@@ -1491,110 +1490,26 @@ export const lookupSessionTarget = async (
 };
 
 export interface AcpOwnerPosture {
-    readonly address: string;
     readonly interactive: boolean;
     readonly tools: readonly string[];
 }
 
 const ACP_INTERACTIVE_OWNER_TOOLS = ["request_approval", "question", "mcp_input_required"] as const;
 
-export const isAcpOwnerAddress = (address: string): boolean =>
-    address === OWNER_ADDRESS ||
-    address.startsWith(`${OWNER_ADDRESS}/`) ||
-    address.startsWith(`${OWNER_ADDRESS}?`);
-
-const formatAcpOwnerAddress = (interactive: boolean, tools: readonly string[]): string => {
-    const uniqueSorted = [...new Set(tools)].toSorted();
-    if (
-        interactive &&
-        uniqueSorted.length === ACP_INTERACTIVE_OWNER_TOOLS.length &&
-        ACP_INTERACTIVE_OWNER_TOOLS.every((tool) => uniqueSorted.includes(tool))
-    ) {
-        return OWNER_ADDRESS;
-    }
-    const base = interactive ? OWNER_ADDRESS : `${OWNER_ADDRESS}/noninteractive`;
-    if (uniqueSorted.length === 0) {
-        return base;
-    }
-    return `${base}?tools=${uniqueSorted.map((t) => encodeURIComponent(t)).join(",")}`;
-};
-
 export const resolveAcpOwnerPosture = (
     plurnkMeta: { readonly interactive?: boolean; readonly tools?: readonly string[] },
-    fallback?: { readonly interactive: boolean; readonly tools: readonly string[] },
 ): AcpOwnerPosture => {
-    const interactive = plurnkMeta.interactive ?? fallback?.interactive ?? true;
+    const interactive = plurnkMeta.interactive ?? true;
     const clientTools =
         plurnkMeta.tools ??
-        (plurnkMeta.interactive === undefined && fallback !== undefined
-            ? fallback.tools
-            : interactive
-              ? ["question", "mcp_input_required"]
-              : []);
+        (interactive ? ["question", "mcp_input_required"] : []);
     const tools = interactive
         ? ["request_approval", ...new Set(clientTools.filter((t) => t !== "request_approval"))]
         : [...new Set(clientTools)];
     return {
-        address: formatAcpOwnerAddress(interactive, tools),
         interactive,
         tools,
     };
-};
-
-export const computeEffectiveSessionOwnerPosture = (
-    peerPosture: AcpOwnerPosture,
-    peer: AcpPeer,
-    workspaceId: number,
-    sessionId: number | undefined,
-    peers?: Iterable<AcpPeer>,
-): AcpOwnerPosture => {
-    if (sessionId === undefined || peers === undefined) {
-        return peerPosture;
-    }
-    let interactive = peerPosture.interactive;
-    const toolSet = new Set<string>(peerPosture.tools);
-    for (const other of peers) {
-        if (other === peer || other.client === null) continue;
-        for (const bound of other.sessions.values()) {
-            if (
-                bound.workspaceId === workspaceId &&
-                bound.sessionId === sessionId &&
-                bound.control === true &&
-                bound.isolatedActorId === undefined
-            ) {
-                if (bound.ownerInteractive === true) {
-                    interactive = true;
-                }
-                for (const tool of bound.ownerTools ?? []) {
-                    toolSet.add(tool);
-                }
-            }
-        }
-    }
-    const tools = interactive
-        ? ["request_approval", ...[...toolSet].filter((t) => t !== "request_approval")]
-        : [...toolSet];
-    return {
-        address: formatAcpOwnerAddress(interactive, tools),
-        interactive,
-        tools,
-    };
-};
-
-export const resolveCurrentAcpOwnerAddress = async (
-    seam: ApplicationPort,
-    workspaceId: number,
-    sessionId: number,
-    fallbackAddress?: string,
-): Promise<string> => {
-    const current = await seam.readSession({ workspaceId, identity: { id: sessionId } }).catch(() => null);
-    if (current !== null && typeof current.owner === "string" && isAcpOwnerAddress(current.owner)) {
-        return current.owner;
-    }
-    if (typeof fallbackAddress === "string" && isAcpOwnerAddress(fallbackAddress)) {
-        return fallbackAddress;
-    }
-    return OWNER_ADDRESS;
 };
 
 export const resolveSessionBinding = async (
@@ -1819,7 +1734,6 @@ export const resolveSessionBinding = async (
     }
 
     let peerControl = false;
-    let peerOwnerPosture: AcpOwnerPosture | undefined;
     let session: ApplicationSessionProjection | null;
     if (actorOnly) {
         if (allowCreate || plurnkMeta.create === true) {
@@ -1869,36 +1783,19 @@ export const resolveSessionBinding = async (
                       (s) => s.workspaceId === workspaceId && s.sessionId === session!.id,
                   )
                 : undefined;
-        const priorFallback =
-            existingPeerSession?.control === true &&
-            existingPeerSession.ownerInteractive !== undefined &&
-            existingPeerSession.ownerTools !== undefined
-                ? {
-                      interactive: existingPeerSession.ownerInteractive,
-                      tools: existingPeerSession.ownerTools,
-                  }
-                : undefined;
-        const peerPosture = resolveAcpOwnerPosture(plurnkMeta, priorFallback);
-        const effectivePosture = computeEffectiveSessionOwnerPosture(
-            peerPosture,
-            peer,
-            workspaceId,
-            session?.id,
-            bindingOptions?.peers,
-        );
+        const explicitPosture = plurnkMeta.interactive !== undefined || plurnkMeta.tools !== undefined;
+        const peerPosture = resolveAcpOwnerPosture(plurnkMeta);
         if (takeControl) {
             peerControl = true;
-            peerOwnerPosture = peerPosture;
             if (plurnkMeta.activate === true) {
                 await seam.activateWorkspace({ workspaceId });
             }
             await seam.registerSessionOwner(workspaceId, {
-                address: effectivePosture.address,
-                tools: [...effectivePosture.tools],
-                interactive: effectivePosture.interactive,
+                address: OWNER_ADDRESS,
+                tools: [...ACP_INTERACTIVE_OWNER_TOOLS],
+                interactive: true,
             });
         }
-
         if (session === null) {
             if (!allowCreate) {
                 const label = rawSessionId ?? requestedSessionName ?? "unknown";
@@ -1907,11 +1804,30 @@ export const resolveSessionBinding = async (
             const created = await seam.createSession({
                 workspaceId,
                 ...(requestedSessionName !== undefined ? { name: requestedSessionName } : {}),
-                ...(takeControl ? { owner: effectivePosture.address } : {}),
+                ...(takeControl ? { owner: OWNER_ADDRESS } : {}),
                 ...(plurnkMeta.persona !== undefined ? { persona: plurnkMeta.persona } : {}),
                 ...(requestedScope !== null ? { capabilityScope: requestedScope } : {}),
                 ...(plurnkMeta.visibility !== undefined ? { visibility: plurnkMeta.visibility } : {}),
             });
+            if (takeControl) {
+                if (typeof seam.acquireSessionControl === "function") {
+                    await seam.acquireSessionControl({
+                        workspaceId,
+                        sessionId: created.sessionId,
+                        controllerId: peer.controllerId,
+                        owner: OWNER_ADDRESS,
+                        interactive: peerPosture.interactive,
+                        tools: [...peerPosture.tools],
+                    });
+                } else {
+                    await seam.claimSessionOwner({
+                        workspaceId,
+                        sessionId: created.sessionId,
+                        owner: OWNER_ADDRESS,
+                        posture: { interactive: peerPosture.interactive, tools: [...peerPosture.tools] },
+                    });
+                }
+            }
             session = await seam.readSession({
                 workspaceId,
                 identity: { id: created.sessionId },
@@ -2038,11 +1954,25 @@ export const resolveSessionBinding = async (
                         archived: false,
                     });
                 }
-                await seam.claimSessionOwner({
-                    workspaceId,
-                    sessionId: session.id,
-                    owner: effectivePosture.address,
-                });
+                if (existingPeerSession?.control !== true || explicitPosture) {
+                    if (typeof seam.acquireSessionControl === "function") {
+                        await seam.acquireSessionControl({
+                            workspaceId,
+                            sessionId: session.id,
+                            controllerId: peer.controllerId,
+                            owner: OWNER_ADDRESS,
+                            interactive: peerPosture.interactive,
+                            tools: [...peerPosture.tools],
+                        });
+                    } else {
+                        await seam.claimSessionOwner({
+                            workspaceId,
+                            sessionId: session.id,
+                            owner: OWNER_ADDRESS,
+                            posture: { interactive: peerPosture.interactive, tools: [...peerPosture.tools] },
+                        });
+                    }
+                }
             }
         }
 
@@ -2110,12 +2040,6 @@ export const resolveSessionBinding = async (
         capabilityScope: session.capabilityScope ?? null,
         visibility,
         control: peerControl,
-        ...(peerOwnerPosture !== undefined
-            ? {
-                  ownerInteractive: peerOwnerPosture.interactive,
-                  ownerTools: peerOwnerPosture.tools,
-              }
-            : {}),
         ...(isolatedActorId !== undefined ? { isolatedActorId } : {}),
         ...(existingBound?.deliveredMessageIds !== undefined
             ? { deliveredMessageIds: existingBound.deliveredMessageIds }

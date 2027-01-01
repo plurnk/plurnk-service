@@ -119,18 +119,19 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 assert.ok(Array.isArray(resumedDescendants) && resumedDescendants.length === 1);
                 assert.equal(`1#${resumedDescendants[0]?.name ?? ""}`, forked.sessionId);
 
-                const registeredOwners: Array<{ interactive?: boolean; tools: readonly string[] }> = [];
-                const origRegister = h.port.registerSessionOwner;
-                h.port.registerSessionOwner = async (workspaceId, owner) => {
-                    registeredOwners.push({ interactive: owner.interactive, tools: owner.tools });
-                    return origRegister(workspaceId, owner);
+                const acquiredLeases: Array<{ owner: string; interactive: boolean; tools: readonly string[] }> = [];
+                const origAcquire = h.port.acquireSessionControl!;
+                h.port.acquireSessionControl = async (args) => {
+                    acquiredLeases.push({ owner: args.owner, interactive: args.interactive, tools: args.tools });
+                    return origAcquire(args);
                 };
                 await ctx.request(methods.agent.session.resume, {
                     sessionId: "1#alice",
                     cwd: "/workspace/alpha",
                     _meta: { plurnk: { interactive: false, tools: [] } },
                 });
-                assert.deepEqual(registeredOwners.at(-1), {
+                assert.deepEqual(acquiredLeases.at(-1), {
+                    owner: "acp://operator",
                     interactive: false,
                     tools: [],
                 });
@@ -140,7 +141,8 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                     cwd: "/workspace/alpha",
                     _meta: { plurnk: { interactive: false, tools: ["request_approval"] } },
                 });
-                assert.deepEqual(registeredOwners.at(-1), {
+                assert.deepEqual(acquiredLeases.at(-1), {
+                    owner: "acp://operator",
                     interactive: false,
                     tools: ["request_approval"],
                 });
@@ -150,7 +152,8 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                     cwd: "/workspace/alpha",
                     _meta: { plurnk: { interactive: true } },
                 });
-                assert.deepEqual(registeredOwners.at(-1), {
+                assert.deepEqual(acquiredLeases.at(-1), {
+                    owner: "acp://operator",
                     interactive: true,
                     tools: ["request_approval", "question", "mcp_input_required"],
                 });

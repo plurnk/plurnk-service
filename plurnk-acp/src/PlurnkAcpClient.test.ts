@@ -2444,28 +2444,24 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             const dmSession = h.port.sessions.find((s) => s.name === "dm");
             const roomSession = h.port.sessions.find((s) => s.name === "room");
             const inlineSession = h.port.sessions.find((s) => s.name === "inline");
-            assert.equal(dmSession?.owner, "acp://operator");
-            assert.equal(roomSession?.owner, "acp://operator/noninteractive?tools=request_approval");
-            assert.equal(inlineSession?.owner, "acp://operator/noninteractive");
-
-            assert.deepEqual(h.port.sessionOwners.get("1\0acp://operator"), {
-                workspaceId: 1,
+            assert.ok(dmSession);
+            assert.ok(roomSession);
+            assert.ok(inlineSession);
+            assert.equal(dmSession.owner, "acp://operator");
+            assert.equal(roomSession.owner, "acp://operator");
+            assert.equal(inlineSession.owner, "acp://operator");
+            assert.deepEqual(await h.port.readSessionOwner!({ workspaceId: 1, sessionId: dmSession.id }), {
                 address: "acp://operator",
                 tools: ["request_approval", "question", "mcp_input_required"],
                 interactive: true,
             });
-            assert.deepEqual(
-                h.port.sessionOwners.get("1\0acp://operator/noninteractive?tools=request_approval"),
-                {
-                    workspaceId: 1,
-                    address: "acp://operator/noninteractive?tools=request_approval",
-                    tools: ["request_approval"],
-                    interactive: false,
-                },
-            );
-            assert.deepEqual(h.port.sessionOwners.get("1\0acp://operator/noninteractive"), {
-                workspaceId: 1,
-                address: "acp://operator/noninteractive",
+            assert.deepEqual(await h.port.readSessionOwner!({ workspaceId: 1, sessionId: roomSession.id }), {
+                address: "acp://operator",
+                tools: ["request_approval"],
+                interactive: false,
+            });
+            assert.deepEqual(await h.port.readSessionOwner!({ workspaceId: 1, sessionId: inlineSession.id }), {
+                address: "acp://operator",
                 tools: [],
                 interactive: false,
             });
@@ -2477,11 +2473,30 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 sessionId: "1#dm",
                 interactive: false,
             });
-            assert.equal(
-                dmSession?.owner,
-                "acp://operator",
+            assert.deepEqual(
+                await h.port.readSessionOwner!({ workspaceId: 1, sessionId: dmSession.id }),
+                {
+                    address: "acp://operator",
+                    tools: ["request_approval", "question", "mcp_input_required"],
+                    interactive: true,
+                },
                 "active interactive control peer protects 1#dm from auxiliary interactive:false downgrade",
             );
+
+            // 2b. When the interactive peer disconnects while `inlineClient` (`interactive: false`) remains bound,
+            interactiveClient.close();
+            const deadline = Date.now() + 2_000;
+            while (
+                (await h.port.readSessionOwner!({ workspaceId: 1, sessionId: dmSession.id })).interactive &&
+                Date.now() < deadline
+            ) {
+                await new Promise((r) => setTimeout(r, 10));
+            }
+            assert.deepEqual(await h.port.readSessionOwner!({ workspaceId: 1, sessionId: dmSession.id }), {
+                address: "acp://operator",
+                tools: [],
+                interactive: false,
+            });
 
             // 3. Force WebSocket disconnect on `roomClient` and wake: `#reconnectTrackedSessions` preserves
             //    `interactive: false, tools: ["request_approval"]` instead of dropping `tools`!
@@ -2491,14 +2506,19 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             roomClient.onDisconnect(() => {
                 roomDisconnected = true;
             });
-            // Mutate roomSession.owner temporarily to prove reconnect `session/resume` re-claims the exact posture!
-            roomSession.owner = "acp://operator/noninteractive";
+            // Mutate roomSession posture temporarily to prove reconnect `session/resume` re-acquires the exact posture!
+            await h.port.claimSessionOwner({
+                workspaceId: 1,
+                sessionId: roomSession.id,
+                owner: "acp://operator",
+                posture: { interactive: false, tools: [] },
+            });
             roomSock.close();
             await waitFor(() => roomDisconnected);
             await roomClient.wake();
-            assert.equal(
-                roomSession?.owner,
-                "acp://operator/noninteractive?tools=request_approval",
+            assert.deepEqual(
+                await h.port.readSessionOwner!({ workspaceId: 1, sessionId: roomSession.id }),
+                { address: "acp://operator", interactive: false, tools: ["request_approval"] },
                 "auto-reconnect session/resume preserves tracked tools: ['request_approval']",
             );
 
@@ -2509,17 +2529,26 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 prompt: [{ type: "text", text: "Switch room to unattended." }],
                 _meta: { plurnk: { interactive: false, tools: [] } },
             });
-            assert.equal(roomSession.owner, "acp://operator/noninteractive");
-            roomSession.owner = "acp://operator";
+            assert.deepEqual(await h.port.readSessionOwner!({ workspaceId: 1, sessionId: roomSession.id }), {
+                address: "acp://operator",
+                interactive: false,
+                tools: [],
+            });
+            await h.port.claimSessionOwner({
+                workspaceId: 1,
+                sessionId: roomSession.id,
+                owner: "acp://operator",
+                posture: { interactive: true, tools: ["request_approval", "question", "mcp_input_required"] },
+            });
             const reconnectedRoomSock = openedSockets.at(-1);
             assert.ok(reconnectedRoomSock);
             roomDisconnected = false;
             reconnectedRoomSock.close();
             await waitFor(() => roomDisconnected);
             await roomClient.wake();
-            assert.equal(
-                roomSession?.owner,
-                "acp://operator/noninteractive",
+            assert.deepEqual(
+                await h.port.readSessionOwner!({ workspaceId: 1, sessionId: roomSession.id }),
+                { address: "acp://operator", interactive: false, tools: [] },
                 "prompt()-updated owner posture persists across subsequent reconnect",
             );
 
@@ -2534,10 +2563,14 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
             });
             const actorRoomId = await actorRoomSession.open();
             assert.equal(actorRoomId, "1#actor-room");
-            assert.equal(
-                h.port.sessions.find((s) => s.name === "actor-room")?.owner,
-                "acp://operator/noninteractive?tools=request_approval",
-            );
+            const actorRoom = h.port.sessions.find((s) => s.name === "actor-room");
+            assert.ok(actorRoom);
+            assert.equal(actorRoom.owner, "acp://operator");
+            assert.deepEqual(await h.port.readSessionOwner!({ workspaceId: 1, sessionId: actorRoom.id }), {
+                address: "acp://operator",
+                interactive: false,
+                tools: ["request_approval"],
+            });
 
             actorRoomSession.close();
             inlineClient.close();

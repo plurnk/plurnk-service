@@ -1138,14 +1138,18 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             });
             const sessionName = forked.sessionName ?? forkedSession?.name ?? String(forked.sessionId);
             const newSessionId = formatSessionId(parent.workspaceId, sessionName);
+            const inheritedOwner =
+                parent.control === true &&
+                plurnkMeta.control !== false &&
+                plurnkMeta.interactive === undefined &&
+                plurnkMeta.tools === undefined &&
+                typeof seam.readSessionOwner === "function"
+                    ? await seam.readSessionOwner({ workspaceId: parent.workspaceId, sessionId: forked.sessionId }).catch(() => null)
+                    : null;
             const forkOwnerMeta = {
-                ...(parent.control === true && parent.ownerInteractive !== undefined
-                    ? { interactive: parent.ownerInteractive }
-                    : parent.control === false
-                      ? { control: false }
-                      : {}),
-                ...(parent.control === true && parent.ownerTools !== undefined
-                    ? { tools: [...parent.ownerTools] }
+                ...(parent.control === false && plurnkMeta.control === undefined ? { control: false } : {}),
+                ...(inheritedOwner !== null
+                    ? { interactive: inheritedOwner.interactive, tools: [...inheritedOwner.tools] }
                     : {}),
                 ...(plurnkMeta.control !== undefined ? { control: plurnkMeta.control } : {}),
                 ...(plurnkMeta.interactive !== undefined ? { interactive: plurnkMeta.interactive } : {}),
@@ -1324,6 +1328,13 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 }
                 const canonicalId = formatSessionId(bound.workspaceId, bound.sessionName);
                 removeBoundSubtree(gates, bound.workspaceId, new Set([bound.sessionId]), [peer]);
+                if (bound.control === true) {
+                    await seam.releaseSessionControl?.({
+                        controllerId: peer.controllerId,
+                        workspaceId: bound.workspaceId,
+                        sessionId: bound.sessionId,
+                    });
+                }
                 peer.closedSessions?.add(ctx.params.sessionId);
                 peer.closedSessions?.add(bound.acpSessionId);
                 peer.closedSessions?.add(canonicalId);
