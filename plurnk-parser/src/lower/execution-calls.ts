@@ -21,6 +21,12 @@ const FUNCTIONALITY_TOOLS: ReadonlySet<string> = new Set([
     "env", "mcp", "members", "personas", "schedule", "skills",
 ]);
 
+// {§reno} (#1901) Functionality families whose schema accepts `discover: string | object`
+// (not boolean `discover: true`): targetless `discover: true` / `discover: {}` normalizes uniformly to list `{}`.
+const NON_BOOLEAN_DISCOVER_FAMILIES: ReadonlySet<string> = new Set([
+    "env", "members", "skills",
+]);
+
 const SCHEDULE_DURATION_UNITS: Readonly<Record<string, string>> = {
     s: "s", sec: "s", secs: "s", second: "s", seconds: "s",
     m: "m", min: "m", mins: "m", minute: "m", minutes: "m",
@@ -345,9 +351,13 @@ const normalizePlurnkToolObject = (
         if (toolName === "schedule") {
             normalizeModelScheduleObject(out);
         } else if (
-            toolName === "skills"
+            NON_BOOLEAN_DISCOVER_FAMILIES.has(toolName)
             && out.source === undefined
             && out.alias === undefined
+            && out.path === undefined
+            && out.value === undefined
+            && out.remove === undefined
+            && out.enabled === undefined
             && (
                 out.discover === true
                 || (isRecord(out.discover) && Object.values(out.discover).every((v) => v === undefined))
