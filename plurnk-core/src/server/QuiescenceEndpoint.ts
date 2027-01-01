@@ -127,7 +127,6 @@ export default class QuiescenceEndpoint implements DaemonModule {
             return;
         }
         const admitted = await admitBearerRequest(this.#seam.credentials, req, {
-            allowQueryToken: false,
             domain: "daemon:quiescence",
             codePrefix: "daemon/quiescence",
             requiredScopes: ["acp"],

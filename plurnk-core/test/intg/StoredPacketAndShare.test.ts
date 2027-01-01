@@ -728,7 +728,7 @@ test("{§share} {§http-host} {§storage-quota}: GET /share streams sqlite and d
     const addr = listener.httpAddress();
     const baseUrl = `http://${addr.host}:${addr.port}`;
 
-    // 1. Auth enforcement: 401 without token, 200 with Authorization header or ?access_token=
+    // 1. Auth enforcement: 401 without token, 200 with Authorization: Bearer header
     const unauth = await fetch(`${baseUrl}/share`);
     assert.equal(unauth.status, 401);
 
@@ -747,7 +747,10 @@ test("{§share} {§http-host} {§storage-quota}: GET /share streams sqlite and d
     assert.match(badComboBody.type, /query-invalid$/u);
 
     // 3. Whole-DB sqlite export (`GET /share` default) + HEAD /share
-    const headSqlite = await fetch(`${baseUrl}/share?access_token=valid-share-token`, { method: "HEAD" });
+    const headSqlite = await fetch(`${baseUrl}/share`, {
+        method: "HEAD",
+        headers: { Authorization: "Bearer valid-share-token" },
+    });
     assert.equal(headSqlite.status, 200);
     assert.equal(headSqlite.headers.get("content-type"), "application/vnd.sqlite3");
     assert.equal(headSqlite.headers.get("x-plurnk-share-data"), "unredacted");
@@ -778,7 +781,9 @@ test("{§share} {§http-host} {§storage-quota}: GET /share streams sqlite and d
     setEnv("PLURNK_SERVICE_STORAGE_QUOTA_SCOPE", "state");
     setEnv("PLURNK_SERVICE_STORAGE_QUOTA_BYTES", "1");
 
-    const wsTarRes = await fetch(`${baseUrl}/share?workspace=alpha-share&access_token=valid-share-token`);
+    const wsTarRes = await fetch(`${baseUrl}/share?workspace=alpha-share`, {
+        headers: { Authorization: "Bearer valid-share-token" },
+    });
     assert.equal(wsTarRes.status, 200);
     assert.equal(wsTarRes.headers.get("content-type"), "application/gzip");
     assert.match(

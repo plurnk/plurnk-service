@@ -803,7 +803,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                   key === "channel" ||
                   key === "session" ||
                   key === "download" ||
-                  key === "access_token" ||
                   key === "assume_scope"
                 : key === "target" || key === "channel" || key === "session";
             if (!allowed) {
@@ -1551,11 +1550,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         const filesMatch = /^\/acp\/([1-9]\d*)\/files$/.exec(url.pathname);
         const isFileDownload = filesMatch !== null && (req.method === "GET" || req.method === "HEAD");
         const isFileUpload = filesMatch !== null && req.method === "PUT";
-        const admission = await admitRequest(
-            this.#seam.credentials,
-            req,
-            isEntryRead || isFileDownload || isEntriesRead || isScimRead,
-        );
+        const admission = await admitRequest(this.#seam.credentials, req, {
+            allowQueryAssumeScope: isEntryRead || isFileDownload || isEntriesRead || isScimRead,
+        });
         if (!admission.ok) {
             if (admission.challenge.length > 0) {
                 res.setHeader("www-authenticate", admission.challenge);
@@ -1639,7 +1636,6 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                         key !== "channel" &&
                         key !== "offset" &&
                         key !== "download" &&
-                        key !== "access_token" &&
                         key !== "assume_scope"
                     ) {
                         validEntryQuery = false;
@@ -2024,7 +2020,10 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             writeSocketProblem(socket, browserOrigin.problem);
             return;
         }
-        const admission = await admitRequest(this.#seam.credentials, req, true);
+        const admission = await admitRequest(this.#seam.credentials, req, {
+            allowWebSocketBearer: true,
+            allowQueryAssumeScope: true,
+        });
         if (!admission.ok) {
             writeSocketProblem(
                 socket,
@@ -2170,7 +2169,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             return;
         }
         for (const key of url.searchParams.keys()) {
-            if (key !== "path" && key !== "access_token" && key !== "assume_scope") {
+            if (key !== "path" && key !== "assume_scope") {
                 writeSocketProblem(
                     socket,
                     httpProblem("files-query-invalid", 400, `Unsupported query parameter '${key}'.`, {

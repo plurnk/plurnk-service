@@ -720,7 +720,7 @@ export const handleScimUsersRoute = async (args: ScimUsersRouteArgs): Promise<vo
 
     if (!isCollection) {
         for (const key of url.searchParams.keys()) {
-            if (key !== "access_token" && key !== "assume_scope") {
+            if (key !== "assume_scope") {
                 writeHttpProblem(
                     res,
                     httpProblem("scim-query-invalid", 400, `Unsupported query parameter '${key}'.`, {
@@ -766,7 +766,6 @@ export const handleScimUsersRoute = async (args: ScimUsersRouteArgs): Promise<vo
             key !== "startIndex" &&
             key !== "count" &&
             key !== "includeInactive" &&
-            key !== "access_token" &&
             key !== "assume_scope"
         ) {
             writeHttpProblem(

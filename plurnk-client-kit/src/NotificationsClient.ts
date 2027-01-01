@@ -35,7 +35,6 @@ export interface NotificationsUrlOptions {
     readonly events?: readonly DaemonNotificationEvent[];
     readonly sinceNow?: boolean;
     readonly passive?: boolean;
-    readonly accessToken?: string;
 }
 
 export type NotificationsConnectionState =
@@ -127,9 +126,6 @@ export const buildNotificationsUrl = (rawBaseUrl: string, options?: Notification
     }
     if (options?.passive === true) {
         parsed.searchParams.set("passive", "1");
-    }
-    if (options?.accessToken !== undefined && options.accessToken.length > 0) {
-        parsed.searchParams.set("access_token", options.accessToken);
     }
     return parsed.toString();
 };

@@ -459,8 +459,8 @@ test("{§application-session-observation} admitBearerRequest enforces async Bear
 
     const admitted = await Contracts.admitBearerRequest(
         activeCredentials,
-        { headers: {}, url: "/notifications?access_token=good-acp" },
-        { allowQueryToken: true },
+        { headers: { "sec-websocket-protocol": "acp, bearer.good-acp" }, url: "/acp" },
+        { allowWebSocketBearer: true },
     );
     assert.deepEqual(admitted, { ok: true, subject: "operator", scopes: ["openid"], expiresAt: 9999999999999 });
 });

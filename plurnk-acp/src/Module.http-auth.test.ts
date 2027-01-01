@@ -824,7 +824,7 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
         }
     });
 
-    test("{§acp-body-reference} {§acp-http-authorization}: /entry admits ?access_token= on GET/HEAD and streams decoded binary Buffer bytes without charset=utf-8", async () => {
+    test("{§acp-body-reference} {§acp-http-authorization}: /entry requires Authorization Bearer on GET/HEAD and streams decoded binary Buffer bytes without charset=utf-8", async () => {
         const h = await createHarness({ authMode: "oauth" });
         try {
             // Raw PNG header + non-UTF-8 bytes stored as base64 in channel content (matching ClientReads / EntryCrud)
@@ -843,17 +843,12 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
             assert.equal(unauthRes.status, 401);
             assert.equal(unauthRes.headers.get("cache-control"), "no-store");
 
-            // Invalid query token -> 401
-            const badTokenRes = await fetch(
-                `${h.baseUrl}/1/1/entry?target=${encodeURIComponent(pngTarget)}&access_token=invalid-token`,
-            );
+            // Invalid Bearer token -> 401
+            const badTokenRes = await fetch(`${h.baseUrl}/1/1/entry?target=${encodeURIComponent(pngTarget)}`, {
+                headers: { authorization: "Bearer invalid-token" },
+            });
             assert.equal(badTokenRes.status, 401);
-
-            // Non-/entry HTTP routes still reject ?access_token= without Authorization header
-            const messagesQueryToken = await fetch(`${h.baseUrl}/1/1/messages?access_token=valid-token`);
-            assert.equal(messagesQueryToken.status, 401);
-            assert.equal(messagesQueryToken.headers.get("cache-control"), "no-store");
-
+            assert.equal(badTokenRes.headers.get("cache-control"), "no-store");
             // Authenticated GET /messages and Streamable HTTP /acp (POST, GET SSE, DELETE) carry cache-control: no-store
             const messagesRes = await fetch(`${h.baseUrl}/1/1/messages`, {
                 headers: { authorization: "Bearer valid-token" },
@@ -902,10 +897,10 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
             assert.equal(delRes.status, 202);
             assert.equal(delRes.headers.get("cache-control"), "no-store");
 
-            // GET /entry with ?access_token= on binary image/png returns decoded bytes and exact content-type without charset
-            const pngGet = await fetch(
-                `${h.baseUrl}/1/1/entry?target=${encodeURIComponent(pngTarget)}&access_token=valid-token`,
-            );
+            // GET /entry with Authorization Bearer on binary image/png returns decoded bytes and exact content-type without charset
+            const pngGet = await fetch(`${h.baseUrl}/1/1/entry?target=${encodeURIComponent(pngTarget)}`, {
+                headers: { authorization: "Bearer valid-token" },
+            });
             assert.equal(pngGet.status, 200);
             assert.equal(pngGet.headers.get("content-type"), "image/png");
             assert.equal(pngGet.headers.get("content-length"), String(rawPngBytes.byteLength));
@@ -913,20 +908,20 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
             const fetchedBytes = Buffer.from(await pngGet.arrayBuffer());
             assert.deepEqual(fetchedBytes, rawPngBytes);
 
-            // HEAD /entry with ?access_token= returns exact headers and empty body
-            const pngHead = await fetch(
-                `${h.baseUrl}/1/1/entry?target=${encodeURIComponent(pngTarget)}&access_token=valid-token`,
-                { method: "HEAD" },
-            );
+            // HEAD /entry with Authorization Bearer returns exact headers and empty body
+            const pngHead = await fetch(`${h.baseUrl}/1/1/entry?target=${encodeURIComponent(pngTarget)}`, {
+                method: "HEAD",
+                headers: { authorization: "Bearer valid-token" },
+            });
             assert.equal(pngHead.status, 200);
             assert.equal(pngHead.headers.get("content-type"), "image/png");
             assert.equal(pngHead.headers.get("content-length"), String(rawPngBytes.byteLength));
             assert.equal((await pngHead.arrayBuffer()).byteLength, 0);
 
-            // GET /entry with ?access_token= on textual channel retains `; charset=utf-8`
-            const mdGet = await fetch(
-                `${h.baseUrl}/1/1/entry?target=${encodeURIComponent(mdTarget)}&access_token=valid-token`,
-            );
+            // GET /entry with Authorization Bearer on textual channel retains `; charset=utf-8`
+            const mdGet = await fetch(`${h.baseUrl}/1/1/entry?target=${encodeURIComponent(mdTarget)}`, {
+                headers: { authorization: "Bearer valid-token" },
+            });
             assert.equal(mdGet.status, 200);
             assert.equal(mdGet.headers.get("content-type"), "text/markdown; charset=utf-8");
             assert.equal(await mdGet.text(), mdText);

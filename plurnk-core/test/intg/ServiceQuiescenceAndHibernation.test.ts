@@ -349,13 +349,10 @@ describe("Daemon.service-quiescence", () => {
             });
             const unauth = await fetch(`${baseUrl}/quiescence`);
             assert.equal(unauth.status, 401);
-            const queryAttempt = await fetch(`${baseUrl}/quiescence?access_token=secret-quiescence-token`);
-            assert.equal(queryAttempt.status, 401, "GET /quiescence refuses query-string bearer tokens");
             const authed = await getQuiescence(baseUrl, { authorization: "Bearer secret-quiescence-token" });
             assert.equal(authed.status, 200);
             assert.equal(authed.body.idle, true);
             assert.equal((await fetch(`${baseUrl}/storage`)).status, 401);
-            assert.equal((await fetch(`${baseUrl}/storage?access_token=secret-quiescence-token`)).status, 401);
             assert.equal(
                 (await fetch(`${baseUrl}/storage`, { headers: { authorization: "Bearer secret-quiescence-token" } })).status,
                 200,

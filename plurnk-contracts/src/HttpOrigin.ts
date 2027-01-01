@@ -357,7 +357,8 @@ export const admitBrowserOrigin = (
 };
 
 export interface BearerAdmissionOptions {
-    readonly allowQueryToken?: boolean;
+    readonly allowWebSocketBearer?: boolean;
+    readonly allowQueryAssumeScope?: boolean;
     readonly domain?: string;
     readonly codePrefix?: string;
     readonly scopesSupported?: readonly string[];
@@ -473,13 +474,13 @@ const extractWsProtocolBearer = (rawProtocol: string | readonly string[] | undef
 
 const extractRequestedAssumeScope = (
     req: RequestHeaders & { readonly url?: string | undefined },
-    allowQueryToken: boolean,
+    allowQueryAssumeScope: boolean,
 ): string | null => {
     const headerVal = findHeaderIgnoreCase(req.headers, HEADER_ASSUME_SCOPE);
     if (headerVal !== undefined) {
         return headerVal.trim();
     }
-    if (allowQueryToken && typeof req.url === "string" && req.url.length > 0) {
+    if (allowQueryAssumeScope && typeof req.url === "string" && req.url.length > 0) {
         try {
             const url = new URL(req.url, "http://listener");
             const values = url.searchParams.getAll(QUERY_ASSUME_SCOPE);
@@ -555,9 +556,9 @@ const applyAssumeScopeAttenuation = (args: {
 
 /**
  * {§credential-authority} {§http-host} {§http-admission} Verifies an HTTP/WebSocket request against the daemon's
- * `CredentialAuthority` using `Authorization: Bearer <token>` (or `Sec-WebSocket-Protocol: bearer.<token>` /
- * `?access_token=<token>` when `allowQueryToken` is set) and applies optional monotonic request capability
- * attenuation (`Plurnk-Assume-Scope` or `?assume_scope=` when `allowQueryToken` is set), returning the admitted
+ * `CredentialAuthority` using `Authorization: Bearer <token>` (or `Sec-WebSocket-Protocol: bearer.<token>`
+ * when `allowWebSocketBearer` is set) and applies optional monotonic request capability attenuation
+ * (`Plurnk-Assume-Scope`, or `?assume_scope=` when `allowQueryAssumeScope` is set), returning the admitted
  * principal `subject` and effective `scopes`, or an RFC 9457 Problem and RFC 6750 / RFC 9728 `WWW-Authenticate` challenge.
  */
 export const admitBearerRequest = async (
@@ -567,7 +568,7 @@ export const admitBearerRequest = async (
 ): Promise<BearerAdmission> => {
     const domain = options.domain ?? "daemon:http";
     const codePrefix = options.codePrefix;
-    const rawAssumeScope = extractRequestedAssumeScope(req, options.allowQueryToken === true);
+    const rawAssumeScope = extractRequestedAssumeScope(req, options.allowQueryAssumeScope === true);
     const face = credentials.face();
     const rawResourceOrigin = face?.issuer(req);
     if (face === null || rawResourceOrigin === undefined) {
@@ -624,13 +625,8 @@ export const admitBearerRequest = async (
         const match = /^Bearer(?:\s+(.*))?$/iu.exec(header);
         if (match !== null) token = (match[1] ?? "").trim();
     }
-    if (token === null && options.allowQueryToken === true) {
+    if (token === null && options.allowWebSocketBearer === true) {
         token = extractWsProtocolBearer(req.headers["sec-websocket-protocol"]);
-        if (token === null) {
-            const url = new URL(req.url ?? "/", "http://listener");
-            const queryToken = url.searchParams.get("access_token");
-            if (queryToken !== null) token = queryToken.trim();
-        }
     }
     if (token === null) {
         return {

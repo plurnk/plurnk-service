@@ -85,12 +85,12 @@ export const admitAcpBrowserOrigin = (
 export const admitRequest = (
     credentials: CredentialAuthority,
     req: IncomingMessage,
-    allowQueryToken = false,
+    options: { readonly allowWebSocketBearer?: boolean; readonly allowQueryAssumeScope?: boolean } = {},
 ): Promise<BearerAdmission> =>
     admitBearerRequest(credentials, req, {
         domain: "acp:http",
         codePrefix: "acp/http",
-        allowQueryToken,
+        ...options,
     });
 
 export const assertIsolatedEntryAccess = async (args: {
@@ -468,7 +468,6 @@ export const handleEntryRoute = async (
             key !== "channel" &&
             key !== "offset" &&
             key !== "download" &&
-            key !== "access_token" &&
             key !== "assume_scope"
         ) {
             writeHttpProblem(
@@ -685,7 +684,7 @@ export const handleWorkspaceFileDownloadRoute = async (
         return;
     }
     for (const key of url.searchParams.keys()) {
-        if (key !== "path" && key !== "download" && key !== "access_token" && key !== "assume_scope") {
+        if (key !== "path" && key !== "download" && key !== "assume_scope") {
             writeHttpProblem(
                 res,
                 httpProblem("files-query-invalid", 400, `Unsupported query parameter '${key}'.`, {

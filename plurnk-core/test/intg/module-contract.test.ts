@@ -1581,7 +1581,7 @@ test("{§http-host} {§application-session-observation} GET /notifications[/<wor
     assert.equal(badParamProblem.code, "daemon/notifications/invalid-filter");
     assert.equal(
         badParamProblem.recovery,
-        "Supported query parameters: event, since, cwd, passive, access_token, assume_scope.",
+        "Supported query parameters: event, since, cwd, passive, assume_scope.",
     );
 
     const missingWs = await fetch(`${baseUrl}/999999`, { headers: authHeaders });
@@ -1600,17 +1600,20 @@ test("{§http-host} {§application-session-observation} GET /notifications[/<wor
     const wsStream = await openNotificationsStream(
         t,
         port,
-        `/${encodedWs}?access_token=${encodeURIComponent(validToken)}&event=session/created`,
+        `/${encodedWs}?event=session/created`,
+        authHeaders,
     );
     const sessionStream = await openNotificationsStream(
         t,
         port,
-        `/${wsA}/target-session?access_token=${encodeURIComponent(validToken)}&event=notice/event`,
+        `/${wsA}/target-session?event=notice/event`,
+        authHeaders,
     );
     const sessionByIdStream = await openNotificationsStream(
         t,
         port,
-        `/${wsA}/${targetSessionId}?access_token=${encodeURIComponent(validToken)}&event=notice/event`,
+        `/${wsA}/${targetSessionId}?event=notice/event`,
+        authHeaders,
     );
 
     await namedModelSession(daemon, wsB, "ignored-session");

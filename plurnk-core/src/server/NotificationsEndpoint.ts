@@ -217,7 +217,7 @@ export default class NotificationsEndpoint implements DaemonModule {
         }
 
         const admitted = await admitBearerRequest(this.#seam.credentials, req, {
-            allowQueryToken: true,
+            allowQueryAssumeScope: true,
             domain: "daemon:notifications",
             codePrefix: "daemon/notifications",
         });
@@ -940,7 +940,6 @@ export default class NotificationsEndpoint implements DaemonModule {
                 key !== "event" &&
                 key !== "since" &&
                 key !== "cwd" &&
-                key !== "access_token" &&
                 key !== "assume_scope" &&
                 key !== "passive"
             ) {
@@ -953,7 +952,7 @@ export default class NotificationsEndpoint implements DaemonModule {
                         {
                             parameter: key,
                             stage: "validation",
-                            recovery: "Supported query parameters: event, since, cwd, passive, access_token, assume_scope.",
+                            recovery: "Supported query parameters: event, since, cwd, passive, assume_scope.",
                             retryable: false,
                         },
                     ),

@@ -364,21 +364,6 @@ export const normalizeOAuthReturnTo = (raw: unknown): string => {
 };
 
 /**
- * {§client-oauth-pkce} Appends `?access_token=<token>` onto a URL for transports that cannot send
- * custom HTTP headers (such as browser `WebSocket` or `<img>`), returning `urlString` unchanged when empty.
- */
-export const withOAuthAccessTokenQuery = (
-    urlString: string,
-    accessToken: string | null | undefined,
-    baseOrigin = "http://127.0.0.1",
-): string => {
-    if (typeof accessToken !== "string" || accessToken.length === 0) return urlString;
-    const url = new URL(urlString, baseOrigin);
-    url.searchParams.set("access_token", accessToken);
-    return url.href;
-};
-
-/**
  * {§client-oauth-pkce} Per-key single-flight coordinator so concurrent 401 retries share one
  * OAuth refresh-token exchange instead of racing and invalidating rotated grants.
  */

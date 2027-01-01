@@ -129,7 +129,6 @@ export default class StorageEndpoint implements DaemonModule {
             return;
         }
         const admitted = await admitBearerRequest(this.#seam.credentials, req, {
-            allowQueryToken: false,
             domain: "daemon:storage",
             codePrefix: "daemon/storage",
             requiredScopes: ["acp"],

@@ -16,7 +16,6 @@ import {
     parseWwwAuthenticateResourceMetadata,
     resolveTokenExpiresAt,
     selectOAuthBearerToken,
-    withOAuthAccessTokenQuery,
     type OAuthLockCoordinator,
     type OAuthStorageLike,
 } from "./OAuthClient.ts";
@@ -189,12 +188,6 @@ test("{§client-oauth-pkce} BrowserOAuthClient coordinates PKCE S256 login, /aut
     ] as const) {
         assert.equal(normalizeOAuthReturnTo(raw), expected);
     }
-
-    assert.equal(
-        withOAuthAccessTokenQuery("/notifications", "jwt.tok.sig", "https://plurnk.example.com"),
-        "https://plurnk.example.com/notifications?access_token=jwt.tok.sig",
-    );
-    assert.equal(withOAuthAccessTokenQuery("/notifications", null, "https://plurnk.example.com"), "/notifications");
 
     const sharedLocal = createMemoryStorage();
     const tabASession = createMemoryStorage();

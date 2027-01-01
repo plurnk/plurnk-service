@@ -32,7 +32,7 @@ const shareProblem = (
         ...fields,
     });
 
-const ALLOWED_QUERY_KEYS = new Set(["format", "workspace", "workspaceId", "session", "access_token", "assume_scope"]);
+const ALLOWED_QUERY_KEYS = new Set(["format", "workspace", "workspaceId", "session", "assume_scope"]);
 
 export default class ShareEndpoint implements DaemonModule {
     readonly mounts: readonly string[] = Object.freeze(["/share"]);
@@ -142,7 +142,7 @@ export default class ShareEndpoint implements DaemonModule {
             return;
         }
         const admitted = await admitBearerRequest(this.#seam.credentials, req, {
-            allowQueryToken: true,
+            allowQueryAssumeScope: true,
             domain: "daemon:share",
             codePrefix: "daemon/share",
             requiredScopes: ["acp"],

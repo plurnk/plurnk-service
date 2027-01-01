@@ -141,22 +141,7 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
         await admitBearerRequest(
             active,
             { headers: { "sec-websocket-protocol": "acp, bearer.valid-jwt" }, url: "/acp" },
-            { allowQueryToken: true },
-        ),
-        {
-            ok: true,
-            subject: "auth0|507f1f77",
-            handle: "alice",
-            name: "Alice Smith",
-            scopes: ["openid", "profile", "email"],
-            expiresAt: 9_999_999_999_999,
-        },
-    );
-    assert.deepEqual(
-        await admitBearerRequest(
-            active,
-            { headers: {}, url: "/acp?access_token=valid-jwt" },
-            { allowQueryToken: true },
+            { allowWebSocketBearer: true },
         ),
         {
             ok: true,
@@ -277,11 +262,11 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
         await admitBearerRequest(
             unconfigured,
             { headers: {}, url: "/notifications?assume_scope=files%3Awrite%3Aalpha" },
-            { allowQueryToken: true },
+            { allowQueryAssumeScope: true },
         ),
         { ok: true, subject: null, scopes: ["files:write:alpha"] },
     );
-    // Query assume_scope is ignored when allowQueryToken is false/omitted.
+    // Query assume_scope is ignored when allowQueryAssumeScope is false/omitted.
     assert.deepEqual(
         await admitBearerRequest(unconfigured, {
             headers: {},

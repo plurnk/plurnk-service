@@ -43,9 +43,8 @@ test("{§notifications} buildNotificationsUrl normalizes origins, /acp URLs, ws:
             events: ["session/replied", "service/hibernating"],
             sinceNow: true,
             passive: true,
-            accessToken: "tok-1",
         }),
-        "https://portal.example.com/tenant/notifications/my%2Fws/main?event=session%2Freplied%2Cservice%2Fhibernating&since=now&passive=1&access_token=tok-1",
+        "https://portal.example.com/tenant/notifications/my%2Fws/main?event=session%2Freplied%2Cservice%2Fhibernating&since=now&passive=1",
     );
 });
 

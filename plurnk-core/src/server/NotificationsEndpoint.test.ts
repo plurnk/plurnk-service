@@ -318,8 +318,6 @@ test("{§notifications} {§credential-authority} {§http-host} /notifications en
         assert.equal(okHead.status, 200, `token ${token} is admitted`);
     }
 
-    const okQuery = await fetch(`${baseUrl}?access_token=acp-token`, { method: "HEAD" });
-    assert.equal(okQuery.status, 200);
 });
 
 test("{§notifications} {§http-host} PLURNK_SERVICE_NOTIFICATIONS_ALLOW_ORIGIN governs OPTIONS preflight and CORS headers", async (t) => {

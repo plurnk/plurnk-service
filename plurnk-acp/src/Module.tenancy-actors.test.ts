@@ -1500,13 +1500,6 @@ describe("{§acp-actor-directory} {§acp-actor-isolation} plurnk-acp tenancy, SC
             });
             assert.equal(dupLeo.status, 409);
 
-            const postQueryTok = await fetch(`${h.baseUrl}/gookie/scim/v2/Users?access_token=steward-gookie`, {
-                method: "POST",
-                headers: { "content-type": "application/scim+json" },
-                body: JSON.stringify({ id: "kid-zoe", userName: "zoe" }),
-            });
-            assert.equal(postQueryTok.status, 401);
-
             const badMediaPost = await fetch(`${h.baseUrl}/gookie/scim/v2/Users`, {
                 method: "POST",
                 headers: {
